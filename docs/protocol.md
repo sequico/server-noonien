@@ -36,8 +36,7 @@ consensus, only eventual completeness.
   **candidates**. A candidate is adopted into the membership only after it answers `GET /info`; the
   node id always comes from that answer, never from the discovery source, so a device on the network
   that does not run `nooniend` is never adopted.
-- Every request carries the caller's identity in three request headers, so a peer that is reached can
-  mark a caller it already knows alive:
+- Every request carries the caller's identity in three request headers:
 
   | Header              | Meaning                                |
   | ------------------- | -------------------------------------- |
@@ -45,7 +44,9 @@ consensus, only eventual completeness.
   | `x-noonien-address` | The caller's advertised `host:port`.   |
   | `x-noonien-version` | The caller's integer version.          |
 
-  A caller that is **not** a member yet is never adopted from these headers. It is offered as a
+  A header never revives a peer's liveness on its own — only a client certificate does that, since any
+  host that can open a socket can send a header — and it never decides where the node dials next. A
+  caller that is **not** a member yet is never adopted from these headers. It is offered as a
   discovery candidate instead: the **host the request came from** with the port it announced — never
   its advertised host, so an announced address cannot point the dialer elsewhere — and the candidate
   joins the membership only after answering `GET /info`, which is also where its node id comes from.

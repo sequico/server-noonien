@@ -708,7 +708,9 @@ batch fails. Every parameter carries a description too, so a client shows the sh
 
 The same nine tools ([Tools](#tools)), so it slots under the `memory` server name with no agent
 changes. The extension tools sit beside them: a client written for the official server never calls
-them and never notices they are there.
+them and never notices they are there. A `create_entities` call that names an entity already present
+returns only what it created and says which names it skipped, with the same notice as the official
+server, so an agent does not read a skipped observation as stored.
 
 The `initialize` result also carries `instructions` naming the extension tools and when to prefer
 them over composing `delete_*` + `create_*` (and each extension's description says what it replaces).

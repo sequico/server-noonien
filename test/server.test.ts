@@ -177,9 +177,15 @@ describe("memory MCP server", () => {
     expect(created.structuredContent).toEqual({ entities: [ada, bob] })
     expect(created.content?.[0]?.text).toBe(JSON.stringify([ada, bob], null, 2))
 
+    const again = await client.callTool("create_entities", { entities: [ada] })
+    expect(again.structuredContent).toEqual({ entities: [], skipped: ["Ada"] })
+    expect(again.content?.[1]?.text).toBe(
+      "Skipped 1 entity that already exists: Ada. Its observations were not added; " +
+        "use add_observations for existing entities.",
+    )
     expect(
-      (await client.callTool("create_entities", { entities: [ada] })).structuredContent,
-    ).toEqual({ entities: [] })
+      (await client.callTool("create_entities", { entities: [bob, bob] })).structuredContent,
+    ).toEqual({ entities: [], skipped: ["Bob", "Bob"] })
 
     expect(
       (await client.callTool("create_relations", { relations: [relation] })).structuredContent,
@@ -319,7 +325,7 @@ describe("memory MCP server", () => {
     const byName = new Map(tools.map((tool) => [tool.name, tool]))
 
     const expected: Record<string, { input: string[]; output: string[] }> = {
-      create_entities: { input: ["entities"], output: ["entities"] },
+      create_entities: { input: ["entities"], output: ["entities", "skipped"] },
       create_relations: { input: ["relations"], output: ["relations"] },
       add_observations: { input: ["observations"], output: ["results"] },
       delete_entities: { input: ["entityNames"], output: ["message", "success"] },

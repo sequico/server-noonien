@@ -7,6 +7,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import type { MemoryGraph } from "./graph/graph.js"
 import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
+import type { Entity } from "./graph/types.js"
 
 /** The resource URI the official memory server exposes the whole graph at. */
 export const GRAPH_RESOURCE_URI = "memory://knowledge-graph"
@@ -53,6 +54,22 @@ function textResult(text: string): { type: "text"; text: string } {
   return { type: "text", text }
 }
 
+/** The requested names `create_entities` did not create: already present, or repeated in the batch. */
+function skippedEntityNames(requested: readonly Entity[], created: readonly Entity[]): string[] {
+  const createdNames = new Set(created.map((entity) => entity.name))
+  return requested.filter((entity) => !createdNames.has(entity.name)).map((entity) => entity.name)
+}
+
+/** What the model is told about the entities `create_entities` skipped, as the official server does. */
+function skippedEntitiesNotice(skipped: readonly string[]): string {
+  const one = skipped.length === 1
+  return (
+    `Skipped ${skipped.length} ${one ? "entity that already exists" : "entities that already exist"}: ` +
+    `${skipped.join(", ")}. ${one ? "Its" : "Their"} observations were not added; ` +
+    "use add_observations for existing entities."
+  )
+}
+
 /**
  * Register the nine drop-in memory tools, the extension tools beside them and the
  * knowledge-graph resource on a server, backed by the given graph. The nine
@@ -69,21 +86,30 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Create Entities",
       description:
-        "Create multiple new entities in the knowledge graph. A name that already exists is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned. Observations are stored exactly as given, duplicate contents included.",
+        "Create multiple new entities in the knowledge graph. A name that already exists is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned; the response names the ones it skipped. Observations are stored exactly as given, duplicate contents included.",
       inputSchema: z.object({
         entities: z
           .array(EntitySchema)
           .describe("The entities to create, each with its name, type and observations"),
       }),
-      outputSchema: z.object({ entities: z.array(EntitySchema) }),
+      outputSchema: z.object({
+        entities: z.array(EntitySchema),
+        skipped: z.array(z.string()).optional(),
+      }),
       annotations: annotationsAdd,
     },
     async ({ entities }) => {
       const created = await graph.createEntities(entities)
       onMutate()
+      const skipped = skippedEntityNames(entities, created)
+      const content = [textResult(JSON.stringify(created, null, 2))]
+      if (skipped.length > 0) {
+        content.push(textResult(skippedEntitiesNotice(skipped)))
+      }
       return {
-        content: [textResult(JSON.stringify(created, null, 2))],
-        structuredContent: { entities: created },
+        content,
+        structuredContent:
+          skipped.length > 0 ? { entities: created, skipped } : { entities: created },
       }
     },
   )
@@ -117,7 +143,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Add Observations",
       description:
-        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, while duplicates within one request are kept as separate occurrences; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use update_observations, to remove one use delete_observations.",
+        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, and a content repeated within one request is stored once; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use update_observations, to remove one use delete_observations.",
       inputSchema: z.object({
         observations: z
           .array(

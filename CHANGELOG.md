@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **`create_entities` reports the names it skipped**, with the official server's notice, instead of
+  returning the created entities alone.
 - **`add_observations` collapses a content repeated in one request**, as the official server does;
   `create_entities` still preserves the duplicate contents it is given.
 

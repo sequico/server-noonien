@@ -43,6 +43,10 @@ try {
   cpSync(join(root, "assets", "icon.png"), join(bundle, "icon.png"))
   cpSync(join(root, "package.json"), join(server, "package.json"))
   cpSync(join(root, "package-lock.json"), join(server, "package-lock.json"))
+  // The licence text travels with the package: the bundle is a distribution of the code,
+  // and the MPL-2.0 and the notice must accompany it as they do in the npm tarball.
+  cpSync(join(root, "LICENSE"), join(server, "LICENSE"))
+  cpSync(join(root, "NOTICE"), join(server, "NOTICE"))
   cpSync(join(root, "dist"), join(server, "dist"), { recursive: true })
   // The bundle is self-contained: the production dependencies travel inside it.
   run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], server)
@@ -50,6 +54,8 @@ try {
     "manifest.json",
     "icon.png",
     "server/dist/index.js",
+    "server/LICENSE",
+    "server/NOTICE",
     "server/node_modules",
   ]) {
     if (!existsSync(join(bundle, required))) {

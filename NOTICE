@@ -6,9 +6,10 @@ Copyright © 2026 Sequi Company.
 Source code and documentation — Mozilla Public License 2.0
 ---------------------------------------------------------
 All source code in this repository (`src/`, `test/` and the build configuration) and every
-document except the report — the documentation at the repository root (`README.md`, `PLAN.md`,
-`SCALING.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`) and the
-bibliography `docs/references.bib` — are licensed under the Mozilla Public License, version 2.0.
+document except the report — the documentation at the repository root (`README.md`, `CONTRIBUTING.md`,
+`SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`), the design docs under `docs/` (`docs/plan.md`,
+`docs/protocol.md`, `docs/wayforward/`) and the bibliography `docs/references.bib` — are licensed
+under the Mozilla Public License, version 2.0.
 The full text is in `LICENSE`, and every TypeScript file carries the MPL-2.0 notice.
 
 The report `docs/paper.md` — CC BY 4.0

@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **Every distribution carries the licence**: the MCPB bundle stages `LICENSE` and `NOTICE`, and the
+  container image copies them; the notice now names the documents that exist.
 - **A daemon that fails to start leaves no ownership record**: the file written before the listener
   opens is removed when binding fails, so a port clash can no longer stop the server and
   `noonien compact` from collecting for ever.

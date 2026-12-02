@@ -169,7 +169,7 @@ describe("set_observations", () => {
     await seed(graph)
     await graph.setObservations([{ entityName: "Ada", key: "version", value: "1.2" }])
     const again = await graph.setObservations([{ entityName: "Ada", key: "version", value: "1.2" }])
-    expect(again.results[0]?.action).toBe("replaced")
+    expect(again.results[0]?.action).toBe("unchanged")
     const read = await graph.openNodes(["Ada"])
     expect(read.entities[0]?.observations).toContain("version: 1.2")
   })

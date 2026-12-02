@@ -910,7 +910,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Set Observations",
       description:
-        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive. Use it instead of update_observations when the value changes over time — a version, a status — and you should not have to remember its previous text. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does: create it with create_entities first.",
+        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it instead of update_observations when the value changes over time — a version, a status — and you should not have to remember its previous text. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does: create it with create_entities first.",
       inputSchema: z.object({
         entries: z
           .array(
@@ -930,7 +930,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
             entityName: z.string(),
             key: z.string(),
             content: z.string(),
-            action: z.enum(["added", "replaced"]),
+            action: z.enum(["added", "replaced", "unchanged"]),
           }),
         ),
       }),

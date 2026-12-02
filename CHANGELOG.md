@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **`set_observations` reports `unchanged` when the key already holds the value**, instead of claiming a
+  replacement that never happened.
 - **`find_nodes` keeps a field ahead of a word position**: a name prefix at any position still beats
   an exact type match, and a type prefix still beats an observation, as the ranking promises.
 - **Every distribution carries the licence**: the MCPB bundle stages `LICENSE` and `NOTICE`, and the

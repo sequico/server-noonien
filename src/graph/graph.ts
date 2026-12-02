@@ -245,7 +245,8 @@ export interface SetObservationResult {
   readonly entityName: string
   readonly key: string
   readonly content: string
-  readonly action: "added" | "replaced"
+  /** What the write did: the key was new, its value changed, or it already held this one. */
+  readonly action: "added" | "replaced" | "unchanged"
 }
 
 export interface MemoryGraphOptions {
@@ -1571,6 +1572,7 @@ function planObservationSet(
   if (observations === undefined) {
     throw new Error(`Entity with name ${entry.entityName} not found`)
   }
+  const opening = drafts.length
   const prefix = `${entry.key}: `
   const owned = observations.filter(
     (content) => content === entry.key || content.startsWith(prefix),
@@ -1594,7 +1596,7 @@ function planObservationSet(
     entityName: entry.entityName,
     key: entry.key,
     content,
-    action: owned.length === 0 ? "added" : "replaced",
+    action: owned.length === 0 ? "added" : drafts.length > opening ? "replaced" : "unchanged",
   }
 }
 

@@ -7,7 +7,7 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 1.3.1 (2026-12-03)
 
 - **The `memory://changes{?since}` resource refuses a malformed moment**, as the tool does, instead of
   answering it with the default window.

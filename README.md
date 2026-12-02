@@ -289,7 +289,7 @@ How it behaves:
   deleted elements are frozen (`noonien_gossip_frozen_elements`) — plus a per-shard stable
   watermark (the minimum high-water mark reached on every contactable peer, a conservative
   causal-stability bound), and status and graph routes for probes and operators — see [The daemon
-  HTTP API](#the-daemon-http-api).
+HTTP API](#the-daemon-http-api).
 
 Under systemd, a user unit:
 

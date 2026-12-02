@@ -25,6 +25,7 @@ across hosts through pluggable sync backends.
 ### Data model
 
 Same as the official server:
+
 - **Entity**: `{ name, entityType, observations[] }`
 - **Relation**: `{ from, to, relationType }`
 - Observations are strings; relations are `from`/`to`/`relationType` triples. Relations are
@@ -48,6 +49,7 @@ Represent every mutation as an operation in an append-only log. The merged state
   deleting an observation removes every occurrence of that content.
 
 Properties required and tested:
+
 - **Idempotent**: applying the same op twice changes nothing.
 - **Commutative**: order of ops across shards does not matter.
 - **Associative**: folding shards in any grouping yields the same graph.
@@ -92,6 +94,7 @@ backends converge through a **shared area** — a replicated directory or a shar
 merges the shards, it does not move them. The `gossip` transport is **not** a backend: it is the
 companion daemon **`nooniend`**, which removes the shared-area requirement by replicating the
 shards peer to peer, needing only IP reachability.
+
 - `file` — any directory; pairs with Syncthing / Dropbox / git / a shared mount. No server.
 - `s3` — S3-compatible object storage (AWS S3, R2, Contabo, MinIO): one object per shard, written
   with versioned conditional writes that are retried on contention.
@@ -285,6 +288,7 @@ opens a `subscriptions/listen` stream instead. The server speaks both.
 The package ships three commands. `server-noonien` is the MCP server — with no argument (or `serve`)
 it serves over stdio, so the package name and the client entry are the same. The maintenance CLI is
 `noonien`, and the replication daemon is `nooniend`.
+
 - `server-noonien` / `server-noonien serve` — run the MCP server over stdio.
 - `noonien import <memory.jsonl>` — migrate an existing official-server graph (writes its own
   `<node>-import` shard, so it runs online; the shard is pruned by `import` and by `compact` — it

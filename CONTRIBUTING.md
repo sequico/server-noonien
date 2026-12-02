@@ -21,11 +21,13 @@ npm install
 npm run gate       # audit + check + typecheck + test + build
 ```
 
-`npm run gate` must pass with **zero errors, zero warnings and zero residual issues** before a
-change is done. The five commands are `npm run audit` (`npm audit --audit-level=high`), `npm run
-check` (Biome), `npm run typecheck` (tsc), `npm run test` (Vitest) and `npm run build` (tsc →
-`dist/`). The same audit and the same commands run in CI, so a dependency advisory fails there even
-if it was not run by hand.
+`npm run gate` must pass with **zero errors, zero warnings and zero residual issues** on the tree
+that is pushed. It is not run after every change: work is committed in finished units and judged by
+a review as it goes, while the gate runs once before a push (and before a release) — see
+[`AGENTS.md`](AGENTS.md), which is authoritative. The five commands are `npm run audit`
+(`npm audit --audit-level=high`), `npm run check` (Biome), `npm run typecheck` (tsc), `npm run test`
+(Vitest) and `npm run build` (tsc → `dist/`). The same audit and the same commands run in CI, so a
+dependency advisory fails there even if it was not run by hand.
 
 ## Making a change
 
@@ -44,5 +46,6 @@ if it was not run by hand.
 
 Small, conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`). Open a pull
 request against `main`; CI runs the whole gate on Node 22, 24 and 26 on `main` (Node 24 on a pull
-request), verifies the packed tarball ships the entry points, and lints and security-checks the
+request), verifies the packed tarball ships the entry points, checks that every documentation link
+resolves and that the README documents every registered tool, and lints and security-checks the
 workflows. Keep a pull request focused, and describe what changed and why.

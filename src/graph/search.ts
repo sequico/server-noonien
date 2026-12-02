@@ -33,8 +33,10 @@ function position(all: readonly string[], term: string): number {
   return first
 }
 
-// Field weights are far apart so a better field always outranks a better position;
-// the position only breaks ties inside one field, which is what it is for.
+// Field weights are far apart so a better field always outranks a better position; the
+// position only breaks ties inside one field, which is what it is for. Each position bonus
+// therefore stops one point above the next field's maximum, never at it: a name prefix at
+// any word still beats an exact type match, and a type prefix still beats an observation.
 const NAME_EXACT = 400
 const NAME_PREFIX = 300
 const TYPE = 200
@@ -58,12 +60,14 @@ export function scoreEntity(entity: Entity, queryTerms: readonly string[]): numb
     const inName = position(nameWords, term)
     if (inName >= 0) {
       total +=
-        nameWords[inName] === term ? NAME_EXACT : NAME_PREFIX - Math.min(inName, NAME_PREFIX - TYPE)
+        nameWords[inName] === term
+          ? NAME_EXACT
+          : NAME_PREFIX - Math.min(inName, NAME_PREFIX - TYPE - 1)
       continue
     }
     const inType = position(typeWords, term)
     if (inType >= 0) {
-      total += TYPE - Math.min(inType, TYPE - OBSERVATION)
+      total += TYPE - Math.min(inType, TYPE - OBSERVATION - 1)
       continue
     }
     const inObservation = position(observationWords, term)

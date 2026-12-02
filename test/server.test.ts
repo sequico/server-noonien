@@ -616,5 +616,10 @@ describe("memory MCP server", () => {
       }),
     )
     expect(JSON.parse(windowed.contents[0]?.text ?? "{}").entities.length).toBeGreaterThan(0)
+
+    // The tool rejects a malformed moment; the resource must not answer it with the default
+    // window instead, or the two disagree on the same input.
+    const malformed = await client.request("resources/read", { uri: "memory://changes?since=junk" })
+    expect("error" in malformed).toBe(true)
   })
 })

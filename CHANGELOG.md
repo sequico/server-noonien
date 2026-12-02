@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **The `memory://changes{?since}` resource refuses a malformed moment**, as the tool does, instead of
+  answering it with the default window.
 - **A puller that truncates a page cannot stall or crash the daemon**: a page that carries no
   complete operation is refused with a named error instead of a silent empty pull, and a connection
   that breaks mid-response is the connection's error, not the process's.

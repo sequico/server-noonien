@@ -40,6 +40,7 @@ reachability over a VPN or a LAN.
 - [How it works](#how-it-works)
   - [Compaction](#compaction)
   - [Deletion and collection](#deletion-and-collection)
+  - [Metrics](#metrics)
 - [Tools](#tools)
 - [Drop-in compatibility](#drop-in-compatibility)
 - [Security](#security)

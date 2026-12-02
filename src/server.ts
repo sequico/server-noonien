@@ -970,7 +970,13 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
 
   const readChanges = async (uri: URL) => {
     const since = uri.searchParams.get("since")
-    const value = await graph.changes(since === null ? undefined : new Date(since))
+    const at = since === null ? undefined : new Date(since)
+    // The tool refuses a since that is not ISO-8601 in its schema; the resource must not
+    // answer the same input with the default window, or the two disagree silently.
+    if (at !== undefined && Number.isNaN(at.getTime())) {
+      throw new Error(`since must be an ISO-8601 timestamp, got ${JSON.stringify(since)}`)
+    }
+    const value = await graph.changes(at)
     return {
       contents: [
         {

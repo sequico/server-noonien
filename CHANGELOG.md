@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **The read tools take the official server's own options** — `entityTypes` on `read_graph` and
+  `observationLimit` on `read_graph`, `search_nodes` and `open_nodes`, which adds `observationCount`
+  to each entity.
 - **`create_entities` reports the names it skipped**, with the official server's notice, instead of
   returning the created entities alone.
 - **`add_observations` collapses a content repeated in one request**, as the official server does;

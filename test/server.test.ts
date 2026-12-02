@@ -331,14 +331,17 @@ describe("memory MCP server", () => {
       delete_entities: { input: ["entityNames"], output: ["message", "success"] },
       delete_observations: { input: ["deletions"], output: ["message", "success"] },
       delete_relations: { input: ["relations"], output: ["message", "success"] },
-      // Paging and the type filter are the optional extras the project added; nothing
-      // else on the nine may move.
-      read_graph: { input: ["limit", "offset"], output: ["entities", "relations"] },
-      search_nodes: {
-        input: ["entityType", "limit", "offset", "query"],
+      // Paging and the single-type filter are the project's extras; entityTypes and
+      // observationLimit are the official server's own read options. Nothing else moves.
+      read_graph: {
+        input: ["entityTypes", "limit", "observationLimit", "offset"],
         output: ["entities", "relations"],
       },
-      open_nodes: { input: ["names"], output: ["entities", "relations"] },
+      search_nodes: {
+        input: ["entityType", "limit", "observationLimit", "offset", "query"],
+        output: ["entities", "relations"],
+      },
+      open_nodes: { input: ["names", "observationLimit"], output: ["entities", "relations"] },
     }
     for (const [name, shape] of Object.entries(expected)) {
       const tool = byName.get(name)
@@ -362,6 +365,40 @@ describe("memory MCP server", () => {
       await client.request("tools/call", { name: "search_nodes", arguments: { query: "person" } }),
     )
     expect(searched.structuredContent.entities.map((entity) => entity.name)).toEqual(["Ada", "Zoe"])
+  })
+
+  it("takes the official read options: entityTypes and observationLimit", async () => {
+    const client = start()
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [
+        { name: "Ada", entityType: "person", observations: ["a", "b"] },
+        { name: "Bob", entityType: "person", observations: [] },
+        { name: "Disk", entityType: "device", observations: ["sdb"] },
+      ],
+    })
+    await client.callTool("create_relations", {
+      relations: [{ from: "Ada", to: "Disk", relationType: "uses" }],
+    })
+    const page = result<{
+      structuredContent: {
+        entities: { name: string; entityType: string; observations: string[] }[]
+        relations: { from: string; to: string; relationType: string }[]
+      }
+    }>(
+      await client.request("tools/call", {
+        name: "read_graph",
+        arguments: { entityTypes: ["person"], observationLimit: 1 },
+      }),
+    )
+    expect(page.structuredContent.entities).toEqual([
+      { name: "Ada", entityType: "person", observations: ["a"], observationCount: 2 },
+      { name: "Bob", entityType: "person", observations: [], observationCount: 0 },
+    ])
+    // The relation touching a filtered entity is kept, its other endpoint included.
+    expect(page.structuredContent.relations).toEqual([
+      { from: "Ada", to: "Disk", relationType: "uses" },
+    ])
   })
 
   it("names the extension tools in the instructions it hands the model", async () => {

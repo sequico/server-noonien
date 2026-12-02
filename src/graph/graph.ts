@@ -128,6 +128,12 @@ export interface PageOptions {
   readonly offset?: number | undefined
 }
 
+/** A whole-graph read, with the official server's type filter on top of the page. */
+export interface ReadGraphOptions extends PageOptions {
+  /** Only entities of these exact types; absent means every type. */
+  readonly entityTypes?: readonly string[] | undefined
+}
+
 export interface SearchOptions extends PageOptions {
   /** Only entities of this exact type; absent means any type. */
   readonly entityType?: string | undefined
@@ -965,9 +971,13 @@ export class MemoryGraph {
     return { conflicts }
   }
 
-  async readGraph(options: PageOptions = {}): Promise<KnowledgeGraph> {
+  async readGraph(options: ReadGraphOptions = {}): Promise<KnowledgeGraph> {
     const graph = await this.currentGraph()
-    const entities = page(graph.entities, options)
+    const matched =
+      options.entityTypes === undefined
+        ? graph.entities
+        : graph.entities.filter((entity) => options.entityTypes?.includes(entity.entityType))
+    const entities = page(matched, options)
     return { entities, relations: incidentRelations(graph, entities) }
   }
 

@@ -751,7 +751,10 @@ leaves behind clear on the next `noonien compact` from any node, which prunes ev
 shard. `read_graph` and
 `search_nodes` accept an optional `limit`/`offset` (and `search_nodes` an `entityType` filter) so a
 large graph is read a page at a time — a page carries the relations touching its entities — and
-without those arguments the answer is byte-for-byte the one they gave before.
+without those arguments the answer is byte-for-byte the one they gave before. The official reads'
+own options are there too: `read_graph` takes `entityTypes` and every read takes `observationLimit`,
+which returns the first observations of each entity and adds `observationCount`, so a graph is read
+as an overview first and in full only where it is needed.
 
 ## Security
 

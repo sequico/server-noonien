@@ -7,7 +7,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import type { MemoryGraph } from "./graph/graph.js"
 import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
-import type { Entity } from "./graph/types.js"
+import type { Entity, KnowledgeGraph } from "./graph/types.js"
 
 /** The resource URI the official memory server exposes the whole graph at. */
 export const GRAPH_RESOURCE_URI = "memory://knowledge-graph"
@@ -35,6 +35,39 @@ const annotationsDelete = {
   idempotentHint: true,
   openWorldHint: false,
 } as const
+
+/**
+ * An entity as a drop-in read returns it: `observationCount` appears only when the call
+ * gave `observationLimit`, and a count above `observations.length` says observations were
+ * left out.
+ */
+const ReadEntitySchema = EntitySchema.extend({
+  observationCount: z.number().int().min(0).optional(),
+})
+
+/** The graph shape a drop-in read returns. */
+const ReadGraphSchema = z.object({
+  entities: z.array(ReadEntitySchema),
+  relations: z.array(RelationSchema),
+})
+
+/** The same optional inputs the official server's reads take. */
+const ObservationLimitSchema = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount; 0 gives names, types and counts only. Omit to return every observation.",
+  )
+
+const EntityTypesSchema = z
+  .array(z.string())
+  .min(1)
+  .optional()
+  .describe(
+    "Return only entities whose entityType is one of these (exact match), and only the relations that touch one of them. Omit to return every entity.",
+  )
 
 // An edit tombstones what it replaces — the old name, the old relation key, the old
 // content — so `destructiveHint` stays true: the MCP definition of `false` is *only
@@ -68,6 +101,21 @@ function skippedEntitiesNotice(skipped: readonly string[]): string {
     `${skipped.join(", ")}. ${one ? "Its" : "Their"} observations were not added; ` +
     "use add_observations for existing entities."
   )
+}
+
+/** Cut each entity to its first `limit` observations and report the total, as the official server does. */
+function limitObservations(graph: KnowledgeGraph, limit: number | undefined): KnowledgeGraph {
+  if (limit === undefined) {
+    return graph
+  }
+  return {
+    entities: graph.entities.map((entity) => ({
+      ...entity,
+      observations: entity.observations.slice(0, limit),
+      observationCount: entity.observations.length,
+    })),
+    relations: graph.relations,
+  }
 }
 
 /**
@@ -458,8 +506,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph, or a page of it: the optional limit and offset take a slice of the entities in name order. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one node wrote use read_conflicts. A page carries the relations that touch its entities. To read only what changed since your last visit, use read_changes.",
+        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one node wrote use read_conflicts. To read only what changed since your last visit, use read_changes.",
       inputSchema: z.object({
+        entityTypes: EntityTypesSchema,
+        observationLimit: ObservationLimitSchema,
         limit: z
           .number()
           .int()
@@ -473,11 +523,14 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .optional()
           .describe("How many entities to skip before the page; omit for none"),
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ limit, offset }) => {
-      const graphValue = await graph.readGraph({ limit, offset })
+    async ({ entityTypes, observationLimit, limit, offset }) => {
+      const graphValue = limitObservations(
+        await graph.readGraph({ entityTypes, limit, offset }),
+        observationLimit,
+      )
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -502,6 +555,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .string()
           .optional()
           .describe("Only entities of this exact type; omit to match every type"),
+        observationLimit: ObservationLimitSchema,
         limit: z
           .number()
           .int()
@@ -515,11 +569,14 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .optional()
           .describe("How many matches to skip before the page; omit for none"),
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ query, entityType, limit, offset }) => {
-      const graphValue = await graph.searchNodes(query, { entityType, limit, offset })
+    async ({ query, entityType, observationLimit, limit, offset }) => {
+      const graphValue = limitObservations(
+        await graph.searchNodes(query, { entityType, limit, offset }),
+        observationLimit,
+      )
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -535,12 +592,13 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
         "Open specific nodes in the knowledge graph by their names. Names that do not exist are omitted rather than failing, and the result carries every relation touching the entities returned, including relations to entities outside it. Use it when the names are known; for a query use search_nodes, for everything use read_graph.",
       inputSchema: z.object({
         names: z.array(z.string()).describe("An array of entity names to retrieve"),
+        observationLimit: ObservationLimitSchema,
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ names }) => {
-      const graphValue = await graph.openNodes(names)
+    async ({ names, observationLimit }) => {
+      const graphValue = limitObservations(await graph.openNodes(names), observationLimit)
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -1010,7 +1068,8 @@ const INSTRUCTIONS =
   "replace an observation content with update_observations, change a relation's type or " +
   "endpoints with update_relations, and combine two entities with merge_entities, which takes " +
   "a dryRun when you want to see the bill first. For a large graph, page read_graph and " +
-  "search_nodes with limit/offset, and filter search_nodes by entityType. " +
+  "search_nodes with limit/offset, filter read_graph by entityTypes or search_nodes by entityType, " +
+  "and cut observations with observationLimit. " +
   "find_nodes searches the way a query is written — every word must match, results are " +
   "ranked — while search_nodes is the literal substring. read_changes reads what moved in a " +
   "window instead of the whole graph, expand_nodes walks a neighbourhood out from the entities " +

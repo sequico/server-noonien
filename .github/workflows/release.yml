@@ -39,23 +39,38 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
+      # `prs_created` is true only when release-please creates or rewrites the PR: when the PR
+      # already exists and is current — a re-run after a failed gate, or a commit it does not
+      # version — it is false, and conditioning on it skipped the gate and the merge for ever.
+      # The open PR is the durable statement, and its branch name is one release-please always
+      # generates, so it is found here whatever the action's outputs say.
+      - name: Find the open Release PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          row=$(gh pr list --state open --limit 100 --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release-please--")) | "\(.number) \(.headRefName)"] | first // ""')
+          echo "number=${row%% *}" >> "$GITHUB_OUTPUT"
+          echo "branch=${row#* }" >> "$GITHUB_OUTPUT"
       # A release that does not pass the gate must never be merged: check out the
       # Release PR head and run the full gate first. The merge is what lands the version
       # bump on main, so gating here keeps a broken bump off main and keeps
       # release-please from ever tagging a tree that fails (no orphan tag/Release).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: ${{ steps.open.outputs.prs_created == 'true' }}
+        if: ${{ steps.pr.outputs.number != '' }}
         with:
-          ref: ${{ fromJSON(steps.open.outputs.pr).headBranchName }}
+          ref: ${{ steps.pr.outputs.branch }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: ${{ steps.open.outputs.prs_created == 'true' }}
+        if: ${{ steps.pr.outputs.number != '' }}
         with:
           node-version-file: .nvmrc
           # A publishing chain: never cache, so a poisoned cache cannot reach the tag.
           package-manager-cache: false
       - name: Gate the Release PR head
-        if: ${{ steps.open.outputs.prs_created == 'true' }}
+        if: ${{ steps.pr.outputs.number != '' }}
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run gate
@@ -65,22 +80,21 @@ jobs:
       # exactly that version. A hand-cut heading that disagrees has to fail here — before
       # the merge, the tag and the publish — not after them.
       - name: Release preflight
-        if: ${{ steps.open.outputs.prs_created == 'true' }}
+        if: ${{ steps.pr.outputs.number != '' }}
         run: npm run release:check
       # The gate is green; merge the version bump. The branch is left in place: the
       # release-please PR is the same branch every release, and deleting it in the same
       # run makes the pull_request CI run fail to start ("workflow file issue").
       - name: Merge the Release PR
-        if: ${{ steps.open.outputs.prs_created == 'true' }}
+        if: ${{ steps.pr.outputs.number != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ steps.open.outputs.pr }}
+          NUMBER: ${{ steps.pr.outputs.number }}
         run: |
-          number=$(echo "$PR" | jq -r '.number')
-          gh pr merge "$number" --squash
+          gh pr merge "$NUMBER" --squash
           for _ in $(seq 1 30); do
-            [ "$(gh pr view "$number" --json state --jq '.state')" = "MERGED" ] && break
+            [ "$(gh pr view "$NUMBER" --json state --jq '.state')" = "MERGED" ] && break
             sleep 2
           done
       # The merge is on main and passes the gate; release-please tags the version and

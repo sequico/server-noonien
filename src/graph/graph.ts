@@ -8,7 +8,7 @@ import type { CollectionGuard, OperationLog, PruneResult } from "../store/log.js
 import { normaliseName, scorePair, tokenSet } from "./duplicates.js"
 import { foldOperations } from "./fold.js"
 import type { Operation, OperationDraft } from "./operations.js"
-import { describeElement, elementGroup, observationContentKey, relationKey } from "./operations.js"
+import { describeElement, elementGroup, relationKey } from "./operations.js"
 import { scoreEntity, terms } from "./search.js"
 import type { Entity, KnowledgeGraph, Relation } from "./types.js"
 
@@ -290,16 +290,15 @@ function observationDeletes(
 }
 
 /**
- * Plan the additions of one request against the running known-content sets. The
- * official server checks each content against the observations present *before*
- * the request, so duplicate contents in one call are all added; each gets a
- * distinct slot so it stays a distinct element and survives the fold.
+ * Plan the additions of one request against the running known-content sets. Like the
+ * official server, a content the entity already holds is skipped, and a content
+ * repeated within one request is added once. A new content is written at slot 0: it
+ * is absent from the fold, so no occurrence of it can be live.
  */
 function planAdditions(
   entity: Entity,
   input: ObservationInput,
   known: Map<string, Set<string>>,
-  slots: Map<string, number>,
   drafts: OperationDraft[],
 ): AddedObservations {
   let present = known.get(input.entityName)
@@ -312,14 +311,9 @@ function planAdditions(
     if (present.has(content)) {
       continue
     }
-    const slotKey = observationContentKey(input.entityName, content)
-    const slot = slots.get(slotKey) ?? 0
-    slots.set(slotKey, slot + 1)
-    added.push(content)
-    drafts.push({ type: "observation.add", entityName: input.entityName, content, slot })
-  }
-  for (const content of added) {
     present.add(content)
+    added.push(content)
+    drafts.push({ type: "observation.add", entityName: input.entityName, content })
   }
   return { entityName: input.entityName, addedObservations: added }
 }
@@ -728,14 +722,13 @@ export class MemoryGraph {
       const graph = await this.currentGraph()
       const byName = new Map(graph.entities.map((entity) => [entity.name, entity]))
       const known = new Map<string, Set<string>>()
-      const slots = new Map<string, number>()
       const drafts: OperationDraft[] = []
       const results = observations.map((input) => {
         const entity = byName.get(input.entityName)
         if (entity === undefined) {
           throw new Error(`Entity with name ${input.entityName} not found`)
         }
-        return planAdditions(entity, input, known, slots, drafts)
+        return planAdditions(entity, input, known, drafts)
       })
       await this.commit(drafts)
       return results

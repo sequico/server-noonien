@@ -44,9 +44,9 @@ Represent every mutation as an operation in an append-only log. The merged state
   whose add is older than it.
 - `delete_entities` also tombstones the deleted entity's observations and its incident relations.
 - Observations match the official server: `create_entities` preserves duplicate contents as given
-  (each occurrence is its own element), `add_observations` adds every requested occurrence that is
-  not already present — so duplicate contents within a single request are preserved too — and
-  deleting an observation removes every occurrence of that content.
+  (each occurrence is its own element), `add_observations` adds each content that is not already
+  present and collapses a content repeated within one request, and deleting an observation removes
+  every occurrence of that content.
 
 Properties required and tested:
 

@@ -121,18 +121,18 @@ describe("MemoryGraph", () => {
     expect((await graph.readGraph()).entities[0]?.observations).toEqual(["x"])
   })
 
-  it("adds observations, preserving duplicates within one call", async () => {
+  it("adds observations, collapsing a content repeated within one call", async () => {
     const graph = newGraph()
     await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }])
-    // Duplicate contents in a single call are all added, like the official server.
+    // A repeat within a single call is stored and reported once, like the official server.
     expect(await graph.addObservations([{ entityName: "Ada", contents: ["a", "a", "b"] }])).toEqual(
-      [{ entityName: "Ada", addedObservations: ["a", "a", "b"] }],
+      [{ entityName: "Ada", addedObservations: ["a", "b"] }],
     )
     // A later call sees the additions of the earlier ones.
     expect(await graph.addObservations([{ entityName: "Ada", contents: ["b", "c"] }])).toEqual([
       { entityName: "Ada", addedObservations: ["c"] },
     ])
-    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["a", "a", "b", "c"])
+    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["a", "b", "c"])
   })
 
   it("rejects observations for a missing entity", async () => {

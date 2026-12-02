@@ -723,8 +723,8 @@ receive `notifications/resources/updated` whenever a mutation changes the graph 
 clients and `server/discover` for 2026-07-28 clients.
 
 Entities are keyed by name. Observations behave like the official server: `add_observations` has no
-effect when the content is already present, but preserves duplicate contents within a single
-request, `create_entities` preserves duplicate contents as given, and deleting an observation
+effect when the content is already present and collapses a content repeated within one request,
+`create_entities` preserves duplicate contents as given, and deleting an observation
 removes every occurrence of that content. Relations are sets: adding the same relation twice has no
 effect. `delete_entities` also removes the entity's observations and its incident relations. The
 tombstones cover what the deleting node could see: an observation added concurrently on another node

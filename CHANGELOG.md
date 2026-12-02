@@ -7,6 +7,11 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **`add_observations` collapses a content repeated in one request**, as the official server does;
+  `create_entities` still preserves the duplicate contents it is given.
+
 ## 1.3.0 (2026-11-10)
 
 - **Seven new tools.** `read_changes` reads only what moved in a window, with the names deleted in

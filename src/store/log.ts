@@ -8,6 +8,7 @@ import { Hlc } from "../graph/hlc.js"
 import type { Operation, OperationDraft } from "../graph/operations.js"
 import {
   compareOperations,
+  describeElement,
   elementEffect,
   elementGroup,
   hlcOf,
@@ -93,8 +94,8 @@ export interface DoctorReport {
   readonly parseErrors: number
   /** Files whose last line has no newline: a write cut short. */
   readonly tornLines: number
-  /** Relations whose endpoint is not in the folded graph. */
-  readonly orphanRelations: number
+  /** Relations whose winning operation is an add but whose endpoint is gone. */
+  readonly orphanRelations: readonly string[]
   /** Shards nobody has touched for longer than the window; informational. */
   readonly unmovedShards: readonly string[]
   readonly foldMilliseconds: number
@@ -385,6 +386,30 @@ function keep(op: Operation, index: ElementIndex, plan: CollectionPlan): boolean
 }
 
 /**
+ * The relations whose winning operation is an add while an endpoint is gone: an operation
+ * that can never show, and the one thing worth calling an orphan. A relation that was added
+ * and then properly deleted is not one, and a relation the fold hides because its endpoint
+ * vanished is exactly what this finds.
+ */
+function findOrphanRelations(ops: readonly Operation[], present: ReadonlySet<string>): string[] {
+  const latest = new Map<string, Operation>()
+  for (const op of ops) {
+    if (op.type !== "relation.add" && op.type !== "relation.delete") {
+      continue
+    }
+    const key = relationKey(op)
+    const current = latest.get(key)
+    if (current === undefined || compareOperations(op, current) > 0) {
+      latest.set(key, op)
+    }
+  }
+  return [...latest.values()]
+    .filter((op) => op.type === "relation.add" && (!present.has(op.from) || !present.has(op.to)))
+    .map(describeElement)
+    .sort()
+}
+
+/**
  * The per-node operation log. Each node writes only its own `<node>.jsonl`
  * shard; reads merge every shard the backend exposes. The per-node sequence
  * counter never restarts, so an operation id is unique even across restarts.
@@ -462,18 +487,7 @@ export class ShardLog implements OperationLog {
     const graph = foldOperations(ops)
     const foldMilliseconds = Math.round(performance.now() - start)
     const present = new Set(graph.entities.map((entity) => entity.name))
-    // The fold only returns a relation while both endpoints exist, so an orphan never
-    // appears in it: what is worth reporting is a relation *written* whose endpoint is
-    // gone — a line that does nothing and tells the operator something went missing.
-    const written = new Map<string, { from: string; to: string }>()
-    for (const op of ops) {
-      if (op.type === "relation.add") {
-        written.set(relationKey(op), { from: op.from, to: op.to })
-      }
-    }
-    const orphanRelations = [...written.values()].filter(
-      (relation) => !present.has(relation.from) || !present.has(relation.to),
-    ).length
+    const orphanRelations = findOrphanRelations(ops, present)
     return {
       shards: names.length,
       operations: ops.length,

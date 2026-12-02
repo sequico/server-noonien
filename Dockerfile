@@ -24,6 +24,8 @@ FROM node:24-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
+# The licence and the notice travel with every distribution, the image included.
+COPY LICENSE NOTICE ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 # The `node` user shipped with the image owns the state directory (`NOONIEN_DIR`,

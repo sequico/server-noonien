@@ -1,7 +1,7 @@
 ---
 
-name: server-noonien development description: How to work on the server-noonien repository — layout,
-commands, CRDT rules and gates. Use when editing, adding tools, or reviewing code in this project.
+name: server-noonien development
+description: How to work on the server-noonien repository — layout, commands, CRDT rules and gates. Use when editing, adding tools, or reviewing code in this project.
 ---
 
 # server-noonien development
@@ -49,7 +49,9 @@ npm run release:check   # release preflight: versions, packaged bins, changelog 
 npm run mcpb            # build server-noonien-<version>.mcpb
 ```
 
-Run `npm run gate` before claiming any work done. Zero errors, zero warnings.
+Build and test commands: run the gate **once, on the tree that is pushed** (and once before a
+release) — never after every change; a review judges each change, the gate judges the push. Zero
+errors, zero warnings, zero residual issues.
 
 ## Adding or changing a tool
 

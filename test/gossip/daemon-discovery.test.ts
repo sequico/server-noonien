@@ -2,10 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { rm } from "node:fs/promises"
+import { access, rm } from "node:fs/promises"
 import { createServer } from "node:net"
 import { afterEach, describe, expect, it } from "vitest"
 import { type GossipHandle, startGossip } from "../../src/gossip/daemon.js"
+import { peersPath } from "../../src/gossip/knowledge.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
 import { createTempDirectory } from "../support/tmp.js"
@@ -105,6 +106,27 @@ afterEach(async () => {
 })
 
 describe("discovery candidates", () => {
+  it("leaves no knowledge file behind when the listener cannot start", async () => {
+    // The record is what tells the server and `noonien compact` that a daemon owns the
+    // directory: left behind by a start that failed (a port already in use), it would keep
+    // their whole view for ever, with no daemon to collect.
+    const directory = await tempDirectory()
+    const port = await freePort()
+    const blocker = createServer()
+    await new Promise<void>((resolve, reject) => {
+      blocker.on("error", reject)
+      blocker.listen(port, "127.0.0.1", () => resolve())
+    })
+    try {
+      await expect(startDaemon("blocked", directory, port, "127.0.0.1:1")).rejects.toThrow()
+      await expect(access(peersPath(directory))).rejects.toThrow()
+    } finally {
+      await new Promise<void>((resolve) => {
+        blocker.close(() => resolve())
+      })
+    }
+  })
+
   it("never adopts a bare seed that does not answer `/info`", async () => {
     const port = await freePort()
     const dead = await freePort()

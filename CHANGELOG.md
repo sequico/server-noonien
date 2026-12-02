@@ -7,6 +7,42 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
+## 1.3.1 (2026-12-03)
+
+- **The `memory://changes{?since}` resource refuses a malformed moment**, as the tool does, instead of
+  answering it with the default window.
+- **A puller that truncates a page cannot stall or crash the daemon**: a page that carries no
+  complete operation is refused with a named error instead of a silent empty pull, and a connection
+  that breaks mid-response is the connection's error, not the process's.
+- **`set_observations` reports `unchanged` when the key already holds the value**, instead of claiming a
+  replacement that never happened.
+- **`find_nodes` keeps a field ahead of a word position**: a name prefix at any position still beats
+  an exact type match, and a type prefix still beats an observation, as the ranking promises.
+- **Every distribution carries the licence**: the MCPB bundle stages `LICENSE` and `NOTICE`, and the
+  container image copies them; the notice now names the documents that exist.
+- **A daemon that fails to start leaves no ownership record**: the file written before the listener
+  opens is removed when binding fails, so a port clash can no longer stop the server and
+  `noonien compact` from collecting for ever.
+- **A peer frontier may only name a safe node id**: an unsafe author would be merged into the
+  retired frontier and make the next daemon start refuse the file it had written; such a record now
+  keeps a blanket instead.
+- **`export --keep` validates its value**: a typo is refused instead of silently disabling retention,
+  `0` keeps every snapshot, and `noonien help` documents the flag.
+- **A shard is served in sequence order, so a paged pull cannot skip an operation**: the gossip
+  route pages by the last sequence received, and the fold order could let a recovered or legacy
+  operation with a higher sequence sort earlier and be skipped for ever.
+- **`doctor` reports a real orphan, not a stale one**: a relation added and then properly deleted no
+  longer counts, and the relation itself is named instead of a bare count.
+- **A malformed last line that ends with a newline is corruption, not a torn append**: a rewrite
+  now refuses to erase it, as it does for corruption anywhere else in the shard.
+- **The read tools take the official server's own options** — `entityTypes` on `read_graph` and
+  `observationLimit` on `read_graph`, `search_nodes` and `open_nodes`, which adds `observationCount`
+  to each entity.
+- **`create_entities` reports the names it skipped**, with the official server's notice, instead of
+  returning the created entities alone.
+- **`add_observations` collapses a content repeated in one request**, as the official server does;
+  `create_entities` still preserves the duplicate contents it is given.
+
 ## 1.3.0 (2026-11-10)
 
 - **Seven new tools.** `read_changes` reads only what moved in a window, with the names deleted in

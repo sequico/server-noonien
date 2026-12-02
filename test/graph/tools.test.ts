@@ -64,6 +64,18 @@ describe("find_nodes", () => {
     expect(word.entities.map((entity) => entity.name)).not.toContain("Helpdesk")
   })
 
+  it("keeps a field ahead of a position: a late name prefix still beats a type match", async () => {
+    const { graph } = newGraph()
+    const late = `${Array.from({ length: 120 }, (_unused, index) => `w${index}`).join(" ")} ports`
+    await graph.createEntities([
+      { name: late, entityType: "note", observations: [] },
+      // Its entityType is the term itself, the best a type field can do.
+      { name: "Zed", entityType: "port", observations: [] },
+    ])
+    const found = await graph.findNodes("port")
+    expect(found.entities[0]?.name).toBe(late)
+  })
+
   it("ranks a name hit above an observation hit", async () => {
     const { graph } = newGraph()
     await seed(graph)
@@ -157,7 +169,7 @@ describe("set_observations", () => {
     await seed(graph)
     await graph.setObservations([{ entityName: "Ada", key: "version", value: "1.2" }])
     const again = await graph.setObservations([{ entityName: "Ada", key: "version", value: "1.2" }])
-    expect(again.results[0]?.action).toBe("replaced")
+    expect(again.results[0]?.action).toBe("unchanged")
     const read = await graph.openNodes(["Ada"])
     expect(read.entities[0]?.observations).toContain("version: 1.2")
   })

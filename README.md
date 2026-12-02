@@ -40,6 +40,7 @@ reachability over a VPN or a LAN.
 - [How it works](#how-it-works)
   - [Compaction](#compaction)
   - [Deletion and collection](#deletion-and-collection)
+  - [Metrics](#metrics)
 - [Tools](#tools)
 - [Drop-in compatibility](#drop-in-compatibility)
 - [Security](#security)
@@ -188,7 +189,7 @@ nothing else.
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `noonien serve`                           | run the MCP memory server over stdio (the same as `server-noonien`)                                                                                                                                                                                                                           |
 | `noonien import <file>`                   | import an official `server-memory` JSONL file (writes its own `<node>-import` shard, so it runs online)                                                                                                                                                                                       |
-| `noonien export [--out <dir> --keep <n>]` | print the folded graph as JSON, or write a dated snapshot (`graph-<ISO>.json`) and delete the oldest beyond `n` (7 by default); `--dry-run` prints what it would do and a snapshot never clobbers another                                                                                     |
+| `noonien export [--out <dir> --keep <n>]` | print the folded graph as JSON, or write a dated snapshot (`graph-<ISO>.json`) and delete the oldest beyond `n` (7 by default, `0` keeps every one); `--dry-run` prints what it would do and a snapshot never clobbers another                                                                |
 | `noonien merge`                           | fold every shard and report the merged state                                                                                                                                                                                                                                                  |
 | `noonien compact`                         | maintain this node's shard now — prune shadowed operations and, only where it is safe, physically delete its tombstones (the server's own rule: `NOONIEN_GC`; a daemon that owns the directory keeps the whole view and the shard) — and prune **every** `*-import` shard the directory holds |
 | `noonien query <text>`                    | search entities and print the matching subgraph                                                                                                                                                                                                                                               |
@@ -269,9 +270,10 @@ How it behaves:
   `NOONIEND_DISCOVER_INTERVAL` seconds, so a joiner is found without a restart. Liveness comes from the exchange results — suspect
   after `NOONIEND_SUSPECT_AFTER` failures, dead after `NOONIEND_DEAD_AFTER`, retried after
   `NOONIEND_DEAD_RETRY`, and forgotten after `NOONIEND_MEMBERSHIP_TTL`. A peer that reaches this
-  node is marked alive — its certificate names it under mTLS, otherwise the id it announces on the
-  request — so a peer that recovers is re-engaged at once instead of waiting out
-  `NOONIEND_DEAD_RETRY`. A caller that is **not** a peer yet is never adopted from its headers: nothing it
+  node with a **client certificate** naming it is marked alive at once, so it is re-engaged without
+  waiting out `NOONIEND_DEAD_RETRY`; a request header alone never does, because any host that can
+  open a socket can send one, and reviving on a claim would keep a dead member reachable for ever —
+  and hold collection open with it. A caller that is **not** a peer yet is never adopted from its headers: nothing it
   sends becomes membership, and its id is never taken on trust. It is offered as a discovery candidate
   instead — the host the request came from, the port it announces — and the daemon confirms it on
   `/info`, exactly like a Tailscale or DNS candidate. That is how a statically-seeded joiner is
@@ -584,9 +586,9 @@ the receiver's **post-push** high-water mark, so a tombstone that is collectable
 at all; the other authors' work such a peer may hold is reported by the peer that relayed it, and a
 mark this node lacks blocks on its own. An **inbound** push is recorded the same way, at once: the
 pusher authored what it pushed, so it holds it — which keeps the elements it delivered frozen even
-if it never answers again, and puts a pusher from outside the membership under the gate. A peer
-that reaches this node with a push also stays reachable, so the round suspends until an exchange has
-recorded the rest of its frontier. The peers tolerated this way are
+if it never answers again, and puts a pusher from outside the membership under the gate. Under mTLS
+a peer that reaches this node with a push also stays reachable, so the round suspends until an
+exchange has recorded the rest of its frontier. The peers tolerated this way are
 published as `noonien_gossip_unreached_peers`.
 
 Each peer's knowledge frontier — the greatest sequence it has been seen to hold of every author's
@@ -695,7 +697,7 @@ batch fails. Every parameter carries a description too, so a client shows the sh
 | `update_observations` | replace observation contents on existing entities                                                        |
 | `update_relations`    | change the type of existing relations and/or repoint their endpoints                                     |
 | `merge_entities`      | merge an entity into another, with an optional `dryRun` that reports the consequences without writing    |
-| `read_conflicts`      | list the elements more than one node has written, with what each node left and when                      |
+| `read_conflicts`      | list the elements more than one author has written, with what each author left and when                  |
 | `resolve_conflict`    | settle a contested element: keep it or drop it, with a stamp newer than anything in the log              |
 | `read_changes`        | read only what changed in a window, with the names deleted in it                                         |
 | `find_nodes`          | search the way a query is written: every word must match, a word matches a prefix, results are ranked    |
@@ -708,7 +710,9 @@ batch fails. Every parameter carries a description too, so a client shows the sh
 
 The same nine tools ([Tools](#tools)), so it slots under the `memory` server name with no agent
 changes. The extension tools sit beside them: a client written for the official server never calls
-them and never notices they are there.
+them and never notices they are there. A `create_entities` call that names an entity already present
+returns only what it created and says which names it skipped, with the same notice as the official
+server, so an agent does not read a skipped observation as stored.
 
 The `initialize` result also carries `instructions` naming the extension tools and when to prefer
 them over composing `delete_*` + `create_*` (and each extension's description says what it replaces).
@@ -723,8 +727,8 @@ receive `notifications/resources/updated` whenever a mutation changes the graph 
 clients and `server/discover` for 2026-07-28 clients.
 
 Entities are keyed by name. Observations behave like the official server: `add_observations` has no
-effect when the content is already present, but preserves duplicate contents within a single
-request, `create_entities` preserves duplicate contents as given, and deleting an observation
+effect when the content is already present and collapses a content repeated within one request,
+`create_entities` preserves duplicate contents as given, and deleting an observation
 removes every occurrence of that content. Relations are sets: adding the same relation twice has no
 effect. `delete_entities` also removes the entity's observations and its incident relations. The
 tombstones cover what the deleting node could see: an observation added concurrently on another node
@@ -743,13 +747,18 @@ settles per element by last-writer-wins, exactly like the rest of the graph.
 on: every occurrence of the old goes, the new is added once). `merge_entities` combines two entities
 — the union of their observations, their relations repointed — which is the operation a rename onto
 an existing name refuses to guess at; it is the way to un-do a duplicate a concurrent rename left
-behind. `read_conflicts` lists exactly those elements more than one node has written, with the
+behind. `read_conflicts` lists exactly those elements more than one author has written, with the
 authors, so a last-writer-wins resolution is visible instead of silent — and the ones a migration
 leaves behind clear on the next `noonien compact` from any node, which prunes every `*-import`
-shard. `read_graph` and
+shard. An `import` writes its own `<node>-import` shard, so it is a distinct author: a migration's
+addition and a later deletion on the same machine appear as a conflict between those two authors,
+which the fold already settles by time. `read_graph` and
 `search_nodes` accept an optional `limit`/`offset` (and `search_nodes` an `entityType` filter) so a
 large graph is read a page at a time — a page carries the relations touching its entities — and
-without those arguments the answer is byte-for-byte the one they gave before.
+without those arguments the answer is byte-for-byte the one they gave before. The official reads'
+own options are there too: `read_graph` takes `entityTypes` and every read takes `observationLimit`,
+which returns the first observations of each entity and adds `observationCount`, so a graph is read
+as an overview first and in full only where it is needed.
 
 ## Security
 

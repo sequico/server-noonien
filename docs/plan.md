@@ -44,9 +44,9 @@ Represent every mutation as an operation in an append-only log. The merged state
   whose add is older than it.
 - `delete_entities` also tombstones the deleted entity's observations and its incident relations.
 - Observations match the official server: `create_entities` preserves duplicate contents as given
-  (each occurrence is its own element), `add_observations` adds every requested occurrence that is
-  not already present — so duplicate contents within a single request are preserved too — and
-  deleting an observation removes every occurrence of that content.
+  (each occurrence is its own element), `add_observations` adds each content that is not already
+  present and collapses a content repeated within one request, and deleting an observation removes
+  every occurrence of that content.
 
 Properties required and tested:
 
@@ -157,9 +157,10 @@ on a specific provider.
   and a mixed mesh never breaks. `NOONIEND_CHANNELS` can move membership onto its own channel, so
   the full peer list is not piggybacked on every data exchange.
 - **Membership as a gossiped CRDT; no SWIM, Consul, etcd or mDNS** — the live peer set is an LWW-set
-  propagated over the same channel with suspect/timeout liveness and an inbound rule — a peer that
-  reaches us is alive at once (a recovered peer is re-engaged without waiting out its retry
-  backoff), and an unknown joiner is offered as a discovery candidate built from the host it reached
+  propagated over the same channel with suspect/timeout liveness and an inbound rule — a caller whose
+  **client certificate** names a peer marks it alive at once (a recovered peer is re-engaged without
+  waiting out its retry backoff), while a request header alone never does, since any host that can
+  open a socket can send one — and an unknown joiner is offered as a discovery candidate built from the host it reached
   us from, so a single seed suffices for the membership to converge in both directions (the joiner
   joins only on its own `/info` answer): no external dependency, it fits the CRDT model and works on
   any underlay. SWIM's canonical implementation is Go (a sidecar) and the Node options are
@@ -266,8 +267,9 @@ The nine official tools are drop-in. The `update_*`, `merge_entities`, `read_con
 `resolve_conflict`, `read_changes`, `find_nodes`, `expand_nodes`, `find_duplicates`, `read_history`
 and `set_observations` extensions are additions the official server does not have: an edit, a merge,
 a settle or a `key: value` write is a tombstone of what it replaces plus an add of what it becomes,
-so they introduce no operation type and leave the nine unchanged. `read_graph`/`search_nodes` take
-optional paging (and a type filter) that default to the official behaviour.
+so they introduce no operation type and leave the nine unchanged. `read_graph` and `search_nodes`
+take optional paging (and a single-type filter) beside the official server's own `entityTypes` and
+`observationLimit`, all of which default to the official behaviour.
 
 Two decisions shape this surface:
 

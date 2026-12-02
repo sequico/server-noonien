@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReplicaStore } from "../../src/gossip/replica.js"
 import { encodeOperation } from "../../src/graph/codec.js"
+import { encodeHlc } from "../../src/graph/hlc.js"
 import type { Operation, OperationDraft } from "../../src/graph/operations.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
@@ -53,6 +54,23 @@ describe("ReplicaStore", () => {
     expect((await store.opsAfter("peer", 0)).map((entry) => entry.seq)).toEqual([1])
     expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0, 1])
     expect(await store.opsAfter("missing", -1)).toEqual([])
+  })
+
+  it("serves a shard's operations in sequence order, whatever their clocks say", async () => {
+    const store = new ReplicaStore(directory, "me")
+    // A recovered or legacy shard can hold a lower sequence with a later stamp. The route
+    // pages by `after=<last seq received>`, so the order must follow the sequence: ordering
+    // by the fold's clock would let the page's last sequence overshoot and skip an operation.
+    const later = op(
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { node: "peer", seq: 0, ts: T2, hlc: encodeHlc(Date.parse(T2), 0) },
+    )
+    const earlier = op(
+      { type: "observation.add", entityName: "Ada", content: "math" },
+      { node: "peer", seq: 1, ts: T1, hlc: encodeHlc(Date.parse(T1), 0) },
+    )
+    await store.receive("peer", [later, earlier])
+    expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0, 1])
   })
 
   it("merges received operations, deduplicating by id", async () => {

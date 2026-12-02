@@ -8,7 +8,7 @@ import type { CollectionGuard, OperationLog, PruneResult } from "../store/log.js
 import { normaliseName, scorePair, tokenSet } from "./duplicates.js"
 import { foldOperations } from "./fold.js"
 import type { Operation, OperationDraft } from "./operations.js"
-import { describeElement, elementGroup, observationContentKey, relationKey } from "./operations.js"
+import { describeElement, elementGroup, relationKey } from "./operations.js"
 import { scoreEntity, terms } from "./search.js"
 import type { Entity, KnowledgeGraph, Relation } from "./types.js"
 
@@ -128,6 +128,12 @@ export interface PageOptions {
   readonly offset?: number | undefined
 }
 
+/** A whole-graph read, with the official server's type filter on top of the page. */
+export interface ReadGraphOptions extends PageOptions {
+  /** Only entities of these exact types; absent means every type. */
+  readonly entityTypes?: readonly string[] | undefined
+}
+
 export interface SearchOptions extends PageOptions {
   /** Only entities of this exact type; absent means any type. */
   readonly entityType?: string | undefined
@@ -140,7 +146,7 @@ export interface ConflictAuthor {
   readonly value: string
 }
 
-/** An element more than one node has written, and who wrote it with what. */
+/** An element more than one author has written, and who wrote it with what. */
 export interface ConflictEntry {
   readonly element: string
   readonly authors: readonly ConflictAuthor[]
@@ -239,7 +245,8 @@ export interface SetObservationResult {
   readonly entityName: string
   readonly key: string
   readonly content: string
-  readonly action: "added" | "replaced"
+  /** What the write did: the key was new, its value changed, or it already held this one. */
+  readonly action: "added" | "replaced" | "unchanged"
 }
 
 export interface MemoryGraphOptions {
@@ -290,16 +297,15 @@ function observationDeletes(
 }
 
 /**
- * Plan the additions of one request against the running known-content sets. The
- * official server checks each content against the observations present *before*
- * the request, so duplicate contents in one call are all added; each gets a
- * distinct slot so it stays a distinct element and survives the fold.
+ * Plan the additions of one request against the running known-content sets. Like the
+ * official server, a content the entity already holds is skipped, and a content
+ * repeated within one request is added once. A new content is written at slot 0: it
+ * is absent from the fold, so no occurrence of it can be live.
  */
 function planAdditions(
   entity: Entity,
   input: ObservationInput,
   known: Map<string, Set<string>>,
-  slots: Map<string, number>,
   drafts: OperationDraft[],
 ): AddedObservations {
   let present = known.get(input.entityName)
@@ -312,14 +318,9 @@ function planAdditions(
     if (present.has(content)) {
       continue
     }
-    const slotKey = observationContentKey(input.entityName, content)
-    const slot = slots.get(slotKey) ?? 0
-    slots.set(slotKey, slot + 1)
-    added.push(content)
-    drafts.push({ type: "observation.add", entityName: input.entityName, content, slot })
-  }
-  for (const content of added) {
     present.add(content)
+    added.push(content)
+    drafts.push({ type: "observation.add", entityName: input.entityName, content })
   }
   return { entityName: input.entityName, addedObservations: added }
 }
@@ -728,14 +729,13 @@ export class MemoryGraph {
       const graph = await this.currentGraph()
       const byName = new Map(graph.entities.map((entity) => [entity.name, entity]))
       const known = new Map<string, Set<string>>()
-      const slots = new Map<string, number>()
       const drafts: OperationDraft[] = []
       const results = observations.map((input) => {
         const entity = byName.get(input.entityName)
         if (entity === undefined) {
           throw new Error(`Entity with name ${input.entityName} not found`)
         }
-        return planAdditions(entity, input, known, slots, drafts)
+        return planAdditions(entity, input, known, drafts)
       })
       await this.commit(drafts)
       return results
@@ -933,10 +933,12 @@ export class MemoryGraph {
   }
 
   /**
-   * Every element more than one node has written, with what each node left and when it
+   * Every element more than one author has written, with what each author left and when it
    * last touched it. The fold is last-writer-wins and resolves a concurrent write in
    * silence; this reads the operation log instead, so an agent can see the two versions
-   * and settle them with `resolve_conflict`.
+   * and settle them with `resolve_conflict`. An author is a shard, so an `import` — which
+   * writes its own `<node>-import` shard — is one: its addition and a later deletion on
+   * the same machine show as a conflict between those two authors.
    */
   async conflicts(): Promise<ConflictReport> {
     const ops = await this.log.read()
@@ -972,9 +974,13 @@ export class MemoryGraph {
     return { conflicts }
   }
 
-  async readGraph(options: PageOptions = {}): Promise<KnowledgeGraph> {
+  async readGraph(options: ReadGraphOptions = {}): Promise<KnowledgeGraph> {
     const graph = await this.currentGraph()
-    const entities = page(graph.entities, options)
+    const matched =
+      options.entityTypes === undefined
+        ? graph.entities
+        : graph.entities.filter((entity) => options.entityTypes?.includes(entity.entityType))
+    const entities = page(matched, options)
     return { entities, relations: incidentRelations(graph, entities) }
   }
 
@@ -1566,6 +1572,7 @@ function planObservationSet(
   if (observations === undefined) {
     throw new Error(`Entity with name ${entry.entityName} not found`)
   }
+  const opening = drafts.length
   const prefix = `${entry.key}: `
   const owned = observations.filter(
     (content) => content === entry.key || content.startsWith(prefix),
@@ -1589,7 +1596,7 @@ function planObservationSet(
     entityName: entry.entityName,
     key: entry.key,
     content,
-    action: owned.length === 0 ? "added" : "replaced",
+    action: owned.length === 0 ? "added" : drafts.length > opening ? "replaced" : "unchanged",
   }
 }
 

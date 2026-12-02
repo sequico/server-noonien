@@ -31,7 +31,9 @@ The MCP memory server is \`server-noonien\` (with no command it serves over stdi
 Commands:
   serve              Run the MCP memory server over stdio
   import <file>      Import an official server-memory JSONL file (own shard, online)
-  export             Print the folded knowledge graph as JSON
+  export             Print the folded knowledge graph as JSON; --out <dir> --keep <n>
+                     writes a dated snapshot and prunes the oldest beyond <n> (7 by
+                     default, 0 keeps every one), --dry-run reports without writing
   merge              Fold every shard and report the merged state
   compact            Maintain this node's shards and every *-import shard now; delete
                      tombstones only where it is safe
@@ -56,6 +58,18 @@ Environment:
 
 /** How many dated snapshots `export --out` keeps when none is asked for. */
 const EXPORT_KEEP_DEFAULT = 7
+
+/** The `--keep` value: a whole number, `0` keeping every snapshot. A typo is refused. */
+function exportKeep(value: string | undefined): number {
+  if (value === undefined) {
+    return EXPORT_KEEP_DEFAULT
+  }
+  const keep = Number(value)
+  if (!Number.isInteger(keep) || keep < 0) {
+    throw new Error(`--keep must be a non-negative whole number, got ${JSON.stringify(value)}`)
+  }
+  return keep
+}
 
 /**
  * Import an official `server-memory` JSONL file into this node's `<node>-import` shard,
@@ -153,12 +167,14 @@ async function doctor(): Promise<number> {
   const report = await createShardLog().inspect()
   const lines = [
     `shards ${report.shards} · operations ${report.operations} · parse errors ${report.parseErrors} · torn lines ${report.tornLines}`,
-    `orphan relations ${report.orphanRelations} · unmoved shards ${report.unmovedShards.length}` +
+    `orphan relations ${report.orphanRelations.length}` +
+      (report.orphanRelations.length > 0 ? ` (${report.orphanRelations.join("; ")})` : ""),
+    `unmoved shards ${report.unmovedShards.length}` +
       (report.unmovedShards.length > 0 ? ` (${report.unmovedShards.join(", ")})` : ""),
     `fold ${report.foldMilliseconds} ms`,
   ]
   process.stdout.write(`${lines.join("\n")}\n`)
-  return report.parseErrors > 0 || report.tornLines > 0 || report.orphanRelations > 0 ? 1 : 0
+  return report.parseErrors > 0 || report.tornLines > 0 || report.orphanRelations.length > 0 ? 1 : 0
 }
 
 async function mergeShards(): Promise<void> {
@@ -288,11 +304,7 @@ export async function runCli(argv: string[]): Promise<void> {
       await importFile(rest[0])
       return
     case "export":
-      await exportGraph(
-        values.out,
-        parseInt(values.keep ?? String(EXPORT_KEEP_DEFAULT), 10),
-        values["dry-run"] === true,
-      )
+      await exportGraph(values.out, exportKeep(values.keep), values["dry-run"] === true)
       return
     case "stats":
       await stats(values.json === true)

@@ -430,14 +430,16 @@ reads. One command that says whether the store is sound, and exits non-zero when
 
 ```text
 shards 4 · operations 503 · parse errors 0 · torn lines 0
-orphan relations 0 · unknown payloads 0 · unmoved shards 1 (z600, 12 days)
+orphan relations 0
+unmoved shards 1 (z600)
 fold 4 ms
 ```
 
 - **Read-only.** Nothing is repaired, rewritten or quarantined: a tool that repairs is a tool that can
   destroy, and the repair decision is the owner's. `--fix-torn` may come later, as a separate command.
-- Checks: every shard parses line by line; a torn final line is reported as such; relations whose
-  endpoints are absent from the fold; any line the codec rejects, an unknown payload included; shards
+- Checks: every shard parses line by line; a torn final line is reported as such; a relation whose
+  winning operation is an add while an endpoint is absent from the fold; any line the codec rejects,
+  an unknown payload included; shards
   that have not moved in longer than a stated window; the fold time.
 - **A shard that has not moved is reported, not judged**: an idle node is not a defect, and `doctor`
   exits 0 on it. Only a parse failure or an operation the codec rejects is a defect.
@@ -532,7 +534,7 @@ Tests: the check fails on a fixture where one name is removed from the table, an
 
 ### 21 · Public docs review
 
-Each unit owns its own README/PLAN/CHANGELOG rows. What no unit owns is the rest of the public
+Each unit owns its own README, plan and changelog rows. What no unit owns is the rest of the public
 surface, reviewed once, with every feature already in the tree, as a **read** rather than a
 search-and-replace: every sentence that names a tool, counts them or names a command is compared with
 the tree, and a claim that cannot be checked there is rewritten or deleted.
@@ -550,7 +552,7 @@ the tree, and a claim that cannot be checked there is rewritten or deleted.
 | `server.json`                           | the registry listing carries no tool names; its version fields are bumped by release-please                                                                                                                                                                                                                | verify           |
 | `docs/protocol.md`                      | no wire message, header or route changed — `/watermark` is consumed, not altered                                                                                                                                                                                                                           | verify           |
 | `docs/paper.md`                         | **frozen at 1.0.0**: it says "the same nine tools", which stays true, and its mention of the plan is a name, not a link, so the move breaks nothing                                                                                                                                                        | do not touch     |
-| `docs/wayforward/tools.md`              | this file, deleted once its content lives in README and PLAN                                                                                                                                                                                                                                               | delete           |
+| `docs/wayforward/tools.md`              | this file, deleted once its content lives in the README and `docs/plan.md`                                                                                                                                                                                                                                 | delete           |
 
 The registries follow the release: npm renders the README from the tarball, the MCP Registry publishes
 the tagged `server.json`, and Glama re-syncs and re-scores on its own schedule.
@@ -708,8 +710,9 @@ touched:
 **`instructions`** — the tail of the constant in `src/server.ts`, replacing its last sentence rather
 than adding one (the backticks here are this document's; the string is plain text), core tools first:
 
-> … For a large graph, page `read_graph` and `search_nodes` with limit/offset, and filter
-> `search_nodes` by entityType. `find_nodes` searches the way a query is written — every word must
+> … For a large graph, page `read_graph` and `search_nodes` with limit/offset, filter `read_graph`
+> by entityTypes or `search_nodes` by entityType, and cut observations with observationLimit.
+> `find_nodes` searches the way a query is written — every word must
 > match, results are ranked — while `search_nodes` is the literal substring. `read_changes` reads what
 > moved in a window instead of the whole graph, `expand_nodes` walks a neighbourhood out from the
 > entities you name, and `find_duplicates` proposes pairs that look like the same thing. To settle

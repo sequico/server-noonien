@@ -105,6 +105,18 @@ describe("gossip HTTP service", () => {
     expect((await transport.opsAfter("ai", 0)).map((op) => op.seq)).toEqual([1])
   })
 
+  it("says so when a page cannot carry one operation, instead of a silent stall", async () => {
+    const node = await newNode("ai")
+    await author(node, [
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { type: "observation.add", entityName: "Ada", content: "x".repeat(1_000_000) },
+    ])
+    // The client's response cap is far below one operation, so a page truncates inside it and
+    // carries no newline: without a refusal this shard would never be pulled at all.
+    const transport = new HttpTransport(node.address, undefined, 10_000, undefined, 1024)
+    await expect(transport.opsAfter("ai", -1)).rejects.toThrow(/page budget/)
+  })
+
   it("does not revive a dead peer on a header alone", async () => {
     // A header is a claim, not proof. Reviving on one let any host that could open a
     // socket keep a member alive for good, and a peer that no longer answers then

@@ -22,11 +22,11 @@ import {
 import { type GossipConfig, loadGossipConfig } from "./config.js"
 import { type SyncResult, syncMembership, syncWith } from "./exchange.js"
 import { notifyHook } from "./hook.js"
-import { PeerKnowledge, peersPath } from "./knowledge.js"
+import { hasPeerKnowledge, PeerKnowledge, peersPath } from "./knowledge.js"
 import { Membership } from "./membership.js"
 import { ReplicaStore } from "./replica.js"
 import { seededRandom, selectPeers } from "./sampler.js"
-import { type ServerTls, startGossipServer } from "./server.js"
+import { type GossipServer, type ServerTls, startGossipServer } from "./server.js"
 import {
   BYTES_RECEIVED_METRIC,
   BYTES_SENT_METRIC,
@@ -194,6 +194,7 @@ export async function startGossip(
   }
 
   await mkdir(config.directory, { recursive: true })
+  const knowledgeExisted = await hasPeerKnowledge(config.directory)
   const knowledge = await PeerKnowledge.load(peersPath(config.directory))
   // Write the record from the start, even when it is empty: that file is how a daemon
   // announces it owns the directory, and the server and `noonien compact` consult it
@@ -250,23 +251,36 @@ export async function startGossip(
   let lastWatermark: Map<string, number> | undefined
   const random = seededRandom(config.nodeId)
   const startedAt = Date.now()
-  const server = await startGossipServer({
-    host: config.listenHost,
-    port: config.listenPort,
-    tls: tls?.server,
-    replica,
-    membership,
-    metrics,
-    watermark: () => Object.fromEntries(stable),
-    knowledge,
-    revoked: ignored,
-    // A caller that is not a member yet is probed on `/info` before it joins, on the
-    // same terms as a discovery candidate: its id comes from its own answer, and a host
-    // that does not answer never becomes a member and never blocks collection.
-    inboundCandidate: (address) => {
-      candidates.add([address])
-    },
-  })
+  let server: GossipServer
+  try {
+    server = await startGossipServer({
+      host: config.listenHost,
+      port: config.listenPort,
+      tls: tls?.server,
+      replica,
+      membership,
+      metrics,
+      watermark: () => Object.fromEntries(stable),
+      knowledge,
+      revoked: ignored,
+      // A caller that is not a member yet is probed on `/info` before it joins, on the
+      // same terms as a discovery candidate: its id comes from its own answer, and a host
+      // that does not answer never becomes a member and never blocks collection.
+      inboundCandidate: (address) => {
+        candidates.add([address])
+      },
+    })
+  } catch (error) {
+    // The record is written before the listener opens, so the server cannot collect while
+    // a daemon is about to replicate. A daemon that then fails to start — a port already in
+    // use — must not leave that record behind: it is what tells the server and
+    // `noonien compact` that a daemon owns the directory and will collect, so the whole
+    // view would be kept for ever with no daemon to maintain it.
+    if (!knowledgeExisted) {
+      await rm(peersPath(config.directory), { force: true })
+    }
+    throw error
+  }
 
   let running = false
   let pending = false

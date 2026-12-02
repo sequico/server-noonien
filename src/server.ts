@@ -6,6 +6,7 @@ import type { Implementation } from "@modelcontextprotocol/server"
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import type { MemoryGraph } from "./graph/graph.js"
+import type { Entity, KnowledgeGraph } from "./graph/types.js"
 import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
 
 /** The resource URI the official memory server exposes the whole graph at. */
@@ -35,6 +36,39 @@ const annotationsDelete = {
   openWorldHint: false,
 } as const
 
+/**
+ * An entity as a drop-in read returns it: `observationCount` appears only when the call
+ * gave `observationLimit`, and a count above `observations.length` says observations were
+ * left out.
+ */
+const ReadEntitySchema = EntitySchema.extend({
+  observationCount: z.number().int().min(0).optional(),
+})
+
+/** The graph shape a drop-in read returns. */
+const ReadGraphSchema = z.object({
+  entities: z.array(ReadEntitySchema),
+  relations: z.array(RelationSchema),
+})
+
+/** The same optional inputs the official server's reads take. */
+const ObservationLimitSchema = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount; 0 gives names, types and counts only. Omit to return every observation.",
+  )
+
+const EntityTypesSchema = z
+  .array(z.string())
+  .min(1)
+  .optional()
+  .describe(
+    "Return only entities whose entityType is one of these (exact match), and only the relations that touch one of them. Omit to return every entity.",
+  )
+
 // An edit tombstones what it replaces — the old name, the old relation key, the old
 // content — so `destructiveHint` stays true: the MCP definition of `false` is *only
 // additive updates*, which this is not, and the hint's job is to warn, not to be
@@ -53,6 +87,37 @@ function textResult(text: string): { type: "text"; text: string } {
   return { type: "text", text }
 }
 
+/** The requested names `create_entities` did not create: already present, or repeated in the batch. */
+function skippedEntityNames(requested: readonly Entity[], created: readonly Entity[]): string[] {
+  const createdNames = new Set(created.map((entity) => entity.name))
+  return requested.filter((entity) => !createdNames.has(entity.name)).map((entity) => entity.name)
+}
+
+/** What the model is told about the entities `create_entities` skipped, as the official server does. */
+function skippedEntitiesNotice(skipped: readonly string[]): string {
+  const one = skipped.length === 1
+  return (
+    `Skipped ${skipped.length} ${one ? "entity that already exists" : "entities that already exist"}: ` +
+    `${skipped.join(", ")}. ${one ? "Its" : "Their"} observations were not added; ` +
+    "use add_observations for existing entities."
+  )
+}
+
+/** Cut each entity to its first `limit` observations and report the total, as the official server does. */
+function limitObservations(graph: KnowledgeGraph, limit: number | undefined): KnowledgeGraph {
+  if (limit === undefined) {
+    return graph
+  }
+  return {
+    entities: graph.entities.map((entity) => ({
+      ...entity,
+      observations: entity.observations.slice(0, limit),
+      observationCount: entity.observations.length,
+    })),
+    relations: graph.relations,
+  }
+}
+
 /**
  * Register the nine drop-in memory tools, the extension tools beside them and the
  * knowledge-graph resource on a server, backed by the given graph. The nine
@@ -69,21 +134,30 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Create Entities",
       description:
-        "Create multiple new entities in the knowledge graph. A name that already exists is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned. Observations are stored exactly as given, duplicate contents included.",
+        "Create multiple new entities in the knowledge graph. A name that already exists is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned; the response names the ones it skipped. Observations are stored exactly as given, duplicate contents included.",
       inputSchema: z.object({
         entities: z
           .array(EntitySchema)
           .describe("The entities to create, each with its name, type and observations"),
       }),
-      outputSchema: z.object({ entities: z.array(EntitySchema) }),
+      outputSchema: z.object({
+        entities: z.array(EntitySchema),
+        skipped: z.array(z.string()).optional(),
+      }),
       annotations: annotationsAdd,
     },
     async ({ entities }) => {
       const created = await graph.createEntities(entities)
       onMutate()
+      const skipped = skippedEntityNames(entities, created)
+      const content = [textResult(JSON.stringify(created, null, 2))]
+      if (skipped.length > 0) {
+        content.push(textResult(skippedEntitiesNotice(skipped)))
+      }
       return {
-        content: [textResult(JSON.stringify(created, null, 2))],
-        structuredContent: { entities: created },
+        content,
+        structuredContent:
+          skipped.length > 0 ? { entities: created, skipped } : { entities: created },
       }
     },
   )
@@ -117,7 +191,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Add Observations",
       description:
-        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, while duplicates within one request are kept as separate occurrences; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use update_observations, to remove one use delete_observations.",
+        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, and a content repeated within one request is stored once; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use update_observations, to remove one use delete_observations.",
       inputSchema: z.object({
         observations: z
           .array(
@@ -432,8 +506,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph, or a page of it: the optional limit and offset take a slice of the entities in name order. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one node wrote use read_conflicts. A page carries the relations that touch its entities. To read only what changed since your last visit, use read_changes.",
+        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one author wrote use read_conflicts. To read only what changed since your last visit, use read_changes.",
       inputSchema: z.object({
+        entityTypes: EntityTypesSchema,
+        observationLimit: ObservationLimitSchema,
         limit: z
           .number()
           .int()
@@ -447,11 +523,14 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .optional()
           .describe("How many entities to skip before the page; omit for none"),
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ limit, offset }) => {
-      const graphValue = await graph.readGraph({ limit, offset })
+    async ({ entityTypes, observationLimit, limit, offset }) => {
+      const graphValue = limitObservations(
+        await graph.readGraph({ entityTypes, limit, offset }),
+        observationLimit,
+      )
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -476,6 +555,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .string()
           .optional()
           .describe("Only entities of this exact type; omit to match every type"),
+        observationLimit: ObservationLimitSchema,
         limit: z
           .number()
           .int()
@@ -489,11 +569,14 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
           .optional()
           .describe("How many matches to skip before the page; omit for none"),
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ query, entityType, limit, offset }) => {
-      const graphValue = await graph.searchNodes(query, { entityType, limit, offset })
+    async ({ query, entityType, observationLimit, limit, offset }) => {
+      const graphValue = limitObservations(
+        await graph.searchNodes(query, { entityType, limit, offset }),
+        observationLimit,
+      )
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -509,12 +592,13 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
         "Open specific nodes in the knowledge graph by their names. Names that do not exist are omitted rather than failing, and the result carries every relation touching the entities returned, including relations to entities outside it. Use it when the names are known; for a query use search_nodes, for everything use read_graph.",
       inputSchema: z.object({
         names: z.array(z.string()).describe("An array of entity names to retrieve"),
+        observationLimit: ObservationLimitSchema,
       }),
-      outputSchema: KnowledgeGraphSchema,
+      outputSchema: ReadGraphSchema,
       annotations: annotationsRead,
     },
-    async ({ names }) => {
-      const graphValue = await graph.openNodes(names)
+    async ({ names, observationLimit }) => {
+      const graphValue = limitObservations(await graph.openNodes(names), observationLimit)
       return {
         content: [textResult(JSON.stringify(graphValue, null, 2))],
         structuredContent: graphValue,
@@ -527,7 +611,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Conflicts",
       description:
-        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one node has written, with what each node left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with resolve_conflict.",
+        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with resolve_conflict. An import is an author of its own (`<node>-import`), so a migration's addition and a later deletion on one machine show here as two authors.",
       inputSchema: z.object({}),
       outputSchema: z.object({
         conflicts: z.array(
@@ -826,7 +910,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Set Observations",
       description:
-        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive. Use it instead of update_observations when the value changes over time — a version, a status — and you should not have to remember its previous text. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does: create it with create_entities first.",
+        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it instead of update_observations when the value changes over time — a version, a status — and you should not have to remember its previous text. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does: create it with create_entities first.",
       inputSchema: z.object({
         entries: z
           .array(
@@ -846,7 +930,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
             entityName: z.string(),
             key: z.string(),
             content: z.string(),
-            action: z.enum(["added", "replaced"]),
+            action: z.enum(["added", "replaced", "unchanged"]),
           }),
         ),
       }),
@@ -886,7 +970,13 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
 
   const readChanges = async (uri: URL) => {
     const since = uri.searchParams.get("since")
-    const value = await graph.changes(since === null ? undefined : new Date(since))
+    const at = since === null ? undefined : new Date(since)
+    // The tool refuses a since that is not ISO-8601 in its schema; the resource must not
+    // answer the same input with the default window, or the two disagree silently.
+    if (at !== undefined && Number.isNaN(at.getTime())) {
+      throw new Error(`since must be an ISO-8601 timestamp, got ${JSON.stringify(since)}`)
+    }
+    const value = await graph.changes(at)
     return {
       contents: [
         {
@@ -984,7 +1074,8 @@ const INSTRUCTIONS =
   "replace an observation content with update_observations, change a relation's type or " +
   "endpoints with update_relations, and combine two entities with merge_entities, which takes " +
   "a dryRun when you want to see the bill first. For a large graph, page read_graph and " +
-  "search_nodes with limit/offset, and filter search_nodes by entityType. " +
+  "search_nodes with limit/offset, filter read_graph by entityTypes or search_nodes by entityType, " +
+  "and cut observations with observationLimit. " +
   "find_nodes searches the way a query is written — every word must match, results are " +
   "ranked — while search_nodes is the literal substring. read_changes reads what moved in a " +
   "window instead of the whole graph, expand_nodes walks a neighbourhood out from the entities " +

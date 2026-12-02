@@ -153,12 +153,14 @@ async function doctor(): Promise<number> {
   const report = await createShardLog().inspect()
   const lines = [
     `shards ${report.shards} · operations ${report.operations} · parse errors ${report.parseErrors} · torn lines ${report.tornLines}`,
-    `orphan relations ${report.orphanRelations} · unmoved shards ${report.unmovedShards.length}` +
+    `orphan relations ${report.orphanRelations.length}` +
+      (report.orphanRelations.length > 0 ? ` (${report.orphanRelations.join("; ")})` : ""),
+    `unmoved shards ${report.unmovedShards.length}` +
       (report.unmovedShards.length > 0 ? ` (${report.unmovedShards.join(", ")})` : ""),
     `fold ${report.foldMilliseconds} ms`,
   ]
   process.stdout.write(`${lines.join("\n")}\n`)
-  return report.parseErrors > 0 || report.tornLines > 0 || report.orphanRelations > 0 ? 1 : 0
+  return report.parseErrors > 0 || report.tornLines > 0 || report.orphanRelations.length > 0 ? 1 : 0
 }
 
 async function mergeShards(): Promise<void> {

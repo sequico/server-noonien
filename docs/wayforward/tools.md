@@ -430,14 +430,16 @@ reads. One command that says whether the store is sound, and exits non-zero when
 
 ```text
 shards 4 · operations 503 · parse errors 0 · torn lines 0
-orphan relations 0 · unknown payloads 0 · unmoved shards 1 (z600, 12 days)
+orphan relations 0
+unmoved shards 1 (z600)
 fold 4 ms
 ```
 
 - **Read-only.** Nothing is repaired, rewritten or quarantined: a tool that repairs is a tool that can
   destroy, and the repair decision is the owner's. `--fix-torn` may come later, as a separate command.
-- Checks: every shard parses line by line; a torn final line is reported as such; relations whose
-  endpoints are absent from the fold; any line the codec rejects, an unknown payload included; shards
+- Checks: every shard parses line by line; a torn final line is reported as such; a relation whose
+  winning operation is an add while an endpoint is absent from the fold; any line the codec rejects,
+  an unknown payload included; shards
   that have not moved in longer than a stated window; the fold time.
 - **A shard that has not moved is reported, not judged**: an idle node is not a defect, and `doctor`
   exits 0 on it. Only a parse failure or an operation the codec rejects is a defect.

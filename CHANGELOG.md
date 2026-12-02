@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **`doctor` reports a real orphan, not a stale one**: a relation added and then properly deleted no
+  longer counts, and the relation itself is named instead of a bare count.
 - **A malformed last line that ends with a newline is corruption, not a torn append**: a rewrite
   now refuses to erase it, as it does for corruption anywhere else in the shard.
 - **The read tools take the official server's own options** — `entityTypes` on `read_graph` and

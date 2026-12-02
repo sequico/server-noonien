@@ -75,10 +75,14 @@ export function decodeShard(text: string, source = "a shard"): DecodedShard {
   const ops: Operation[] = []
   const malformed: Skipped[] = []
   const invalid: Skipped[] = []
-  let trailingMalformed = false
-  let line = 0
-  for (const raw of text.split("\n")) {
-    line += 1
+  const lines = text.split("\n")
+  // Only a file whose last line has no newline can end in a torn append: the split then
+  // leaves no empty element after it. Every other unparsable line is finished corruption,
+  // whatever its position, and a rewrite must refuse rather than erase it.
+  const tornLine = text.length > 0 && !text.endsWith("\n") ? lines.length : 0
+  let tornMalformed = false
+  for (const [index, raw] of lines.entries()) {
+    const line = index + 1
     const trimmed = raw.trim()
     if (trimmed === "") {
       continue
@@ -88,17 +92,16 @@ export function decodeShard(text: string, source = "a shard"): DecodedShard {
       parsed = JSON.parse(trimmed)
     } catch {
       malformed.push({ line, text: trimmed })
-      trailingMalformed = true
+      if (line === tornLine) {
+        tornMalformed = true
+      }
       continue
     }
     const result = OperationSchema.safeParse(parsed)
     if (result.success) {
       ops.push(result.data)
-      trailingMalformed = false
     } else {
       invalid.push({ line, text: trimmed })
-      // A complete-but-invalid line is not a torn write.
-      trailingMalformed = false
     }
   }
   if (malformed.length > 0) {
@@ -107,11 +110,10 @@ export function decodeShard(text: string, source = "a shard"): DecodedShard {
   if (invalid.length > 0) {
     report("invalid operation line(s)", source, invalid)
   }
-  const corruptedLines = [...malformed, ...invalid].map((entry) => entry.line).sort((a, b) => a - b)
-  if (trailingMalformed) {
-    // The torn line is the highest number here: any later non-blank line clears the flag.
-    corruptedLines.pop()
-  }
+  const corruptedLines = [...malformed, ...invalid]
+    .filter((entry) => !(tornMalformed && entry.line === tornLine))
+    .map((entry) => entry.line)
+    .sort((a, b) => a - b)
   return { ops, corruptedLines }
 }
 

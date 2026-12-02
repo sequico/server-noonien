@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **A malformed last line that ends with a newline is corruption, not a torn append**: a rewrite
+  now refuses to erase it, as it does for corruption anywhere else in the shard.
 - **The read tools take the official server's own options** — `entityTypes` on `read_graph` and
   `observationLimit` on `read_graph`, `search_nodes` and `open_nodes`, which adds `observationCount`
   to each entity.

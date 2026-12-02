@@ -34,6 +34,12 @@ describe("decodeShard", () => {
     expect(decodeShard(`${valid}\n{"v":1}\n`, "n1.jsonl").corruptedLines).toEqual([2])
     // A malformed line with a valid one after it is not a torn write either.
     expect(decodeShard(`not json\n${valid}\n`, "n1.jsonl").corruptedLines).toEqual([1])
+    // A newline closes the write: a malformed last line is corruption, not a torn append.
+    expect(decodeShard(`not json\n`, "n1.jsonl").corruptedLines).toEqual([1])
+    // Nor do blank lines after it make it torn: the write that mattered was finished.
+    expect(decodeShard(`${valid}\nnot json\n\n`, "n1.jsonl").corruptedLines).toEqual([2])
+    // Only the line the file ends inside, with no newline, is the torn one.
+    expect(decodeShard(`${valid}\nnot json`, "n1.jsonl").corruptedLines).toEqual([])
   })
 
   it("reports the skipped lines with their numbers", () => {

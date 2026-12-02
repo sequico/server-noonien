@@ -9,6 +9,8 @@ version and its date.
 
 ## Unreleased
 
+- **`export --keep` validates its value**: a typo is refused instead of silently disabling retention,
+  `0` keeps every snapshot, and `noonien help` documents the flag.
 - **A shard is served in sequence order, so a paged pull cannot skip an operation**: the gossip
   route pages by the last sequence received, and the fold order could let a recovered or legacy
   operation with a higher sequence sort earlier and be skipped for ever.

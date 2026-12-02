@@ -5,7 +5,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { compactShard, importFile } from "../src/cli.js"
+import { compactShard, importFile, runCli } from "../src/cli.js"
 import { foldOperations } from "../src/graph/fold.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
@@ -60,6 +60,14 @@ describe("noonien doctor", () => {
 
     await backend.append("n1.jsonl", '{"v":1}')
     expect((await log.inspect()).tornLines).toBe(1)
+  })
+})
+
+describe("noonien export", () => {
+  it("refuses a --keep that is not a whole number", async () => {
+    await expect(runCli(["export", "--out", "/nonexistent", "--keep", "abc"])).rejects.toThrow(
+      '--keep must be a non-negative whole number, got "abc"',
+    )
   })
 })
 

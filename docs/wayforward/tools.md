@@ -534,7 +534,7 @@ Tests: the check fails on a fixture where one name is removed from the table, an
 
 ### 21 · Public docs review
 
-Each unit owns its own README/PLAN/CHANGELOG rows. What no unit owns is the rest of the public
+Each unit owns its own README, plan and changelog rows. What no unit owns is the rest of the public
 surface, reviewed once, with every feature already in the tree, as a **read** rather than a
 search-and-replace: every sentence that names a tool, counts them or names a command is compared with
 the tree, and a claim that cannot be checked there is rewritten or deleted.
@@ -552,7 +552,7 @@ the tree, and a claim that cannot be checked there is rewritten or deleted.
 | `server.json`                           | the registry listing carries no tool names; its version fields are bumped by release-please                                                                                                                                                                                                                | verify           |
 | `docs/protocol.md`                      | no wire message, header or route changed — `/watermark` is consumed, not altered                                                                                                                                                                                                                           | verify           |
 | `docs/paper.md`                         | **frozen at 1.0.0**: it says "the same nine tools", which stays true, and its mention of the plan is a name, not a link, so the move breaks nothing                                                                                                                                                        | do not touch     |
-| `docs/wayforward/tools.md`              | this file, deleted once its content lives in README and PLAN                                                                                                                                                                                                                                               | delete           |
+| `docs/wayforward/tools.md`              | this file, deleted once its content lives in the README and `docs/plan.md`                                                                                                                                                                                                                                 | delete           |
 
 The registries follow the release: npm renders the README from the tarball, the MCP Registry publishes
 the tagged `server.json`, and Glama re-syncs and re-scores on its own schedule.

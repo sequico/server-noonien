@@ -181,10 +181,17 @@ export class ReplicaStore {
     return summaries.sort((a, b) => (a.node < b.node ? -1 : a.node > b.node ? 1 : 0))
   }
 
-  /** The operations of one shard with `seq` greater than `afterSeq`, in order. */
+  /**
+   * The operations of one shard with `seq` greater than `afterSeq`, in sequence order.
+   *
+   * The order is the sequence, not the fold order: `/shards/{node}/ops` is paged by
+   * `after=<last seq received>`, so a truncated page must end on the highest sequence it
+   * carried. Ordering by `(hlc, node, seq)` would let a recovered or legacy operation with
+   * a higher sequence sort earlier and be skipped for ever at a page boundary.
+   */
   async opsAfter(node: string, afterSeq: number): Promise<Operation[]> {
     const index = await this.index(node)
-    return index.ops.filter((op) => op.seq > afterSeq).sort(compareOperations)
+    return index.ops.filter((op) => op.seq > afterSeq).sort((left, right) => left.seq - right.seq)
   }
 
   /** Every operation the daemon holds across all shards, in shard then sequence order. */

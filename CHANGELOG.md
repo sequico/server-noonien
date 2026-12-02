@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **A shard is served in sequence order, so a paged pull cannot skip an operation**: the gossip
+  route pages by the last sequence received, and the fold order could let a recovered or legacy
+  operation with a higher sequence sort earlier and be skipped for ever.
 - **`doctor` reports a real orphan, not a stale one**: a relation added and then properly deleted no
   longer counts, and the relation itself is named instead of a bare count.
 - **A malformed last line that ends with a newline is corruption, not a torn append**: a rewrite

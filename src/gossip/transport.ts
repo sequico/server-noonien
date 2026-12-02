@@ -163,16 +163,19 @@ export class HttpTransport implements PeerTransport {
       const ops = decodeOperations(whole, shardName(node))
       collected.push(...ops)
       const last = ops[ops.length - 1]
+      if (!truncated) {
+        return collected
+      }
       // A truncated page that carried no complete operation can never make progress: the
       // shard holds an operation bigger than the page budget. Say it, instead of returning a
       // partial pull that looks like a shard with nothing left to send.
-      if (truncated && last === undefined) {
+      if (last === undefined) {
         throw new Error(
           `peer ${this.address} serves shard "${node}" with an operation larger than the page budget`,
         )
       }
-      // Stop on the last page, and never loop when the peer ignores the cursor.
-      if (!truncated || last.seq <= after) {
+      // Never loop when the peer ignores the cursor.
+      if (last.seq <= after) {
         return collected
       }
       after = last.seq

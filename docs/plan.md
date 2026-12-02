@@ -266,8 +266,9 @@ The nine official tools are drop-in. The `update_*`, `merge_entities`, `read_con
 `resolve_conflict`, `read_changes`, `find_nodes`, `expand_nodes`, `find_duplicates`, `read_history`
 and `set_observations` extensions are additions the official server does not have: an edit, a merge,
 a settle or a `key: value` write is a tombstone of what it replaces plus an add of what it becomes,
-so they introduce no operation type and leave the nine unchanged. `read_graph`/`search_nodes` take
-optional paging (and a type filter) that default to the official behaviour.
+so they introduce no operation type and leave the nine unchanged. `read_graph` and `search_nodes`
+take optional paging (and a single-type filter) beside the official server's own `entityTypes` and
+`observationLimit`, all of which default to the official behaviour.
 
 Two decisions shape this surface:
 

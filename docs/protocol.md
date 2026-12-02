@@ -85,7 +85,7 @@ trailing comma, no wrapper array. Each operation is an envelope plus a type-spec
 | Field  | Type             | Meaning                                                                                                                    |
 | ------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `v`    | integer          | Envelope revision (currently `1`).                                                                                         |
-| `id`   | string           | Operation identity, exactly `"<ts>                                                                                         | <node> | <seq>"`; deduplicates a shard read twice. |
+| `id`   | string           | Operation identity, exactly `"<ts>\|<node>\|<seq>"`; deduplicates a shard read twice.                                      |
 | `ts`   | string           | Canonical UTC ISO-8601 timestamp with milliseconds (as `Date.toISOString()`).                                              |
 | `hlc`  | string, optional | Hybrid-logical-clock stamp; omitted by operations written before it existed. Orders operations ahead of legacy timestamps. |
 | `node` | string           | The authoring node id.                                                                                                     |

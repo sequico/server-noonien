@@ -146,7 +146,7 @@ export interface ConflictAuthor {
   readonly value: string
 }
 
-/** An element more than one node has written, and who wrote it with what. */
+/** An element more than one author has written, and who wrote it with what. */
 export interface ConflictEntry {
   readonly element: string
   readonly authors: readonly ConflictAuthor[]
@@ -932,10 +932,12 @@ export class MemoryGraph {
   }
 
   /**
-   * Every element more than one node has written, with what each node left and when it
+   * Every element more than one author has written, with what each author left and when it
    * last touched it. The fold is last-writer-wins and resolves a concurrent write in
    * silence; this reads the operation log instead, so an agent can see the two versions
-   * and settle them with `resolve_conflict`.
+   * and settle them with `resolve_conflict`. An author is a shard, so an `import` — which
+   * writes its own `<node>-import` shard — is one: its addition and a later deletion on
+   * the same machine show as a conflict between those two authors.
    */
   async conflicts(): Promise<ConflictReport> {
     const ops = await this.log.read()

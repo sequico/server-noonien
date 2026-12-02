@@ -6,8 +6,8 @@ import type { Implementation } from "@modelcontextprotocol/server"
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import type { MemoryGraph } from "./graph/graph.js"
-import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
 import type { Entity, KnowledgeGraph } from "./graph/types.js"
+import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
 
 /** The resource URI the official memory server exposes the whole graph at. */
 export const GRAPH_RESOURCE_URI = "memory://knowledge-graph"
@@ -506,7 +506,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one node wrote use read_conflicts. To read only what changed since your last visit, use read_changes.",
+        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one author wrote use read_conflicts. To read only what changed since your last visit, use read_changes.",
       inputSchema: z.object({
         entityTypes: EntityTypesSchema,
         observationLimit: ObservationLimitSchema,
@@ -611,7 +611,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Conflicts",
       description:
-        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one node has written, with what each node left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with resolve_conflict.",
+        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with resolve_conflict. An import is an author of its own (`<node>-import`), so a migration's addition and a later deletion on one machine show here as two authors.",
       inputSchema: z.object({}),
       outputSchema: z.object({
         conflicts: z.array(

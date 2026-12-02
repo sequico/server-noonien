@@ -695,7 +695,7 @@ batch fails. Every parameter carries a description too, so a client shows the sh
 | `update_observations` | replace observation contents on existing entities                                                        |
 | `update_relations`    | change the type of existing relations and/or repoint their endpoints                                     |
 | `merge_entities`      | merge an entity into another, with an optional `dryRun` that reports the consequences without writing    |
-| `read_conflicts`      | list the elements more than one node has written, with what each node left and when                      |
+| `read_conflicts`      | list the elements more than one author has written, with what each author left and when                  |
 | `resolve_conflict`    | settle a contested element: keep it or drop it, with a stamp newer than anything in the log              |
 | `read_changes`        | read only what changed in a window, with the names deleted in it                                         |
 | `find_nodes`          | search the way a query is written: every word must match, a word matches a prefix, results are ranked    |
@@ -745,10 +745,12 @@ settles per element by last-writer-wins, exactly like the rest of the graph.
 on: every occurrence of the old goes, the new is added once). `merge_entities` combines two entities
 — the union of their observations, their relations repointed — which is the operation a rename onto
 an existing name refuses to guess at; it is the way to un-do a duplicate a concurrent rename left
-behind. `read_conflicts` lists exactly those elements more than one node has written, with the
+behind. `read_conflicts` lists exactly those elements more than one author has written, with the
 authors, so a last-writer-wins resolution is visible instead of silent — and the ones a migration
 leaves behind clear on the next `noonien compact` from any node, which prunes every `*-import`
-shard. `read_graph` and
+shard. An `import` writes its own `<node>-import` shard, so it is a distinct author: a migration's
+addition and a later deletion on the same machine appear as a conflict between those two authors,
+which the fold already settles by time. `read_graph` and
 `search_nodes` accept an optional `limit`/`offset` (and `search_nodes` an `entityType` filter) so a
 large graph is read a page at a time — a page carries the relations touching its entities — and
 without those arguments the answer is byte-for-byte the one they gave before. The official reads'

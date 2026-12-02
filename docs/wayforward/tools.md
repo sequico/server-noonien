@@ -710,8 +710,9 @@ touched:
 **`instructions`** — the tail of the constant in `src/server.ts`, replacing its last sentence rather
 than adding one (the backticks here are this document's; the string is plain text), core tools first:
 
-> … For a large graph, page `read_graph` and `search_nodes` with limit/offset, and filter
-> `search_nodes` by entityType. `find_nodes` searches the way a query is written — every word must
+> … For a large graph, page `read_graph` and `search_nodes` with limit/offset, filter `read_graph`
+> by entityTypes or `search_nodes` by entityType, and cut observations with observationLimit.
+> `find_nodes` searches the way a query is written — every word must
 > match, results are ranked — while `search_nodes` is the literal substring. `read_changes` reads what
 > moved in a window instead of the whole graph, `expand_nodes` walks a neighbourhood out from the
 > entities you name, and `find_duplicates` proposes pairs that look like the same thing. To settle

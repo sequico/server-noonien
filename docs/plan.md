@@ -157,9 +157,10 @@ on a specific provider.
   and a mixed mesh never breaks. `NOONIEND_CHANNELS` can move membership onto its own channel, so
   the full peer list is not piggybacked on every data exchange.
 - **Membership as a gossiped CRDT; no SWIM, Consul, etcd or mDNS** — the live peer set is an LWW-set
-  propagated over the same channel with suspect/timeout liveness and an inbound rule — a peer that
-  reaches us is alive at once (a recovered peer is re-engaged without waiting out its retry
-  backoff), and an unknown joiner is offered as a discovery candidate built from the host it reached
+  propagated over the same channel with suspect/timeout liveness and an inbound rule — a caller whose
+  **client certificate** names a peer marks it alive at once (a recovered peer is re-engaged without
+  waiting out its retry backoff), while a request header alone never does, since any host that can
+  open a socket can send one — and an unknown joiner is offered as a discovery candidate built from the host it reached
   us from, so a single seed suffices for the membership to converge in both directions (the joiner
   joins only on its own `/info` answer): no external dependency, it fits the CRDT model and works on
   any underlay. SWIM's canonical implementation is Go (a sidecar) and the Node options are

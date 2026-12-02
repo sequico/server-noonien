@@ -269,9 +269,10 @@ How it behaves:
   `NOONIEND_DISCOVER_INTERVAL` seconds, so a joiner is found without a restart. Liveness comes from the exchange results — suspect
   after `NOONIEND_SUSPECT_AFTER` failures, dead after `NOONIEND_DEAD_AFTER`, retried after
   `NOONIEND_DEAD_RETRY`, and forgotten after `NOONIEND_MEMBERSHIP_TTL`. A peer that reaches this
-  node is marked alive — its certificate names it under mTLS, otherwise the id it announces on the
-  request — so a peer that recovers is re-engaged at once instead of waiting out
-  `NOONIEND_DEAD_RETRY`. A caller that is **not** a peer yet is never adopted from its headers: nothing it
+  node with a **client certificate** naming it is marked alive at once, so it is re-engaged without
+  waiting out `NOONIEND_DEAD_RETRY`; a request header alone never does, because any host that can
+  open a socket can send one, and reviving on a claim would keep a dead member reachable for ever —
+  and hold collection open with it. A caller that is **not** a peer yet is never adopted from its headers: nothing it
   sends becomes membership, and its id is never taken on trust. It is offered as a discovery candidate
   instead — the host the request came from, the port it announces — and the daemon confirms it on
   `/info`, exactly like a Tailscale or DNS candidate. That is how a statically-seeded joiner is
@@ -584,9 +585,9 @@ the receiver's **post-push** high-water mark, so a tombstone that is collectable
 at all; the other authors' work such a peer may hold is reported by the peer that relayed it, and a
 mark this node lacks blocks on its own. An **inbound** push is recorded the same way, at once: the
 pusher authored what it pushed, so it holds it — which keeps the elements it delivered frozen even
-if it never answers again, and puts a pusher from outside the membership under the gate. A peer
-that reaches this node with a push also stays reachable, so the round suspends until an exchange has
-recorded the rest of its frontier. The peers tolerated this way are
+if it never answers again, and puts a pusher from outside the membership under the gate. Under mTLS
+a peer that reaches this node with a push also stays reachable, so the round suspends until an
+exchange has recorded the rest of its frontier. The peers tolerated this way are
 published as `noonien_gossip_unreached_peers`.
 
 Each peer's knowledge frontier — the greatest sequence it has been seen to hold of every author's

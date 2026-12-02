@@ -163,8 +163,8 @@ async function handle(
 }
 
 /**
- * A peer that reaches us is alive: mark it so, reviving it from the dead backoff
- * without waiting out its retry.
+ * A peer that reaches us **with a certificate** is alive: mark it so, reviving it from the
+ * dead backoff without waiting out its retry.
  *
  * Only a **certificate** revives anyone. A header is a claim, and reviving on a
  * claim would let any host that can open a socket keep a member alive forever: its

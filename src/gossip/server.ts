@@ -108,6 +108,12 @@ export interface GossipServer {
 export function startGossipServer(options: GossipServerOptions): Promise<GossipServer> {
   const startedAt = Date.now()
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
+    // A peer that hangs up mid-response is routine: a page it truncated at its own cap, a
+    // restart, a network drop. The write error belongs to that connection, not to the
+    // process, so it is swallowed here — an unhandled `error` on a response would end the
+    // daemon and stop the whole mesh.
+    response.on("error", () => undefined)
+    request.on("error", () => undefined)
     handle(options, request, response, startedAt).catch((error: unknown) => {
       if (error instanceof PayloadTooLargeError) {
         // Send the status first, then drop the rest of the oversized body.

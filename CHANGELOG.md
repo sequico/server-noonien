@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **A puller that truncates a page cannot stall or crash the daemon**: a page that carries no
+  complete operation is refused with a named error instead of a silent empty pull, and a connection
+  that breaks mid-response is the connection's error, not the process's.
 - **`set_observations` reports `unchanged` when the key already holds the value**, instead of claiming a
   replacement that never happened.
 - **`find_nodes` keeps a field ahead of a word position**: a name prefix at any position still beats

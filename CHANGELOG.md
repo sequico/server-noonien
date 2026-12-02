@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **A peer frontier may only name a safe node id**: an unsafe author would be merged into the
+  retired frontier and make the next daemon start refuse the file it had written; such a record now
+  keeps a blanket instead.
 - **`export --keep` validates its value**: a typo is refused instead of silently disabling retention,
   `0` keeps every snapshot, and `noonien help` documents the flag.
 - **A shard is served in sequence order, so a paged pull cannot skip an operation**: the gossip

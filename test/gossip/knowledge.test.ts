@@ -194,6 +194,9 @@ describe("PeerKnowledge", () => {
         good: { lastSeen: 2, shards: { a: 3 } },
         badSeen: { lastSeen: "x", shards: {} },
         badShard: { lastSeen: 1, shards: { a: "y" } },
+        // An author a frontier names must be a safe node id too: it is merged into the
+        // retired frontier and written under `@retired`, whose parser would refuse it.
+        badAuthor: { lastSeen: 3, shards: { "../evil": 1 } },
       }),
     )
     const knowledge = await PeerKnowledge.load(path)
@@ -202,7 +205,7 @@ describe("PeerKnowledge", () => {
     // A record we cannot read is a peer whose protection we do not know. Dropping it
     // silently would read as "this peer holds nothing" — an unblock — so each one
     // keeps a blanket: every element pinned until an operator resolves it.
-    expect(knowledge.blanketCount()).toBe(2)
+    expect(knowledge.blanketCount()).toBe(3)
     // A key that cannot be a shard stem is not a peer: no record, no blanket.
     expect(knowledge.nodes()).not.toContain("../evil")
   })

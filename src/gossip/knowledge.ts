@@ -68,7 +68,13 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   if (typeof shards !== "object" || shards === null || Array.isArray(shards)) {
     return false
   }
-  return Object.values(shards).every((seq) => typeof seq === "number" && Number.isFinite(seq))
+  // The author keys are validated here, though they are only labels in a frontier, because
+  // a frontier is later merged into the retired one and written under `@retired`, whose
+  // parser requires safe node ids: accepting one here would make the next start refuse the
+  // file the daemon itself wrote.
+  return Object.entries(shards).every(
+    ([author, seq]) => isSafeNodeId(author) && typeof seq === "number" && Number.isFinite(seq),
+  )
 }
 
 /**

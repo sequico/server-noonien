@@ -133,6 +133,20 @@ describe("noonien import", () => {
     return file
   }
 
+  /**
+   * Delete the imported observation from the local node, after reading the directory.
+   *
+   * The read is what makes "later" true: two independent clocks that stamp in the same
+   * millisecond both start their counters at zero, so a delete written without having seen
+   * the import's HLC can order *before* the add it means to shadow — and the prune then finds
+   * nothing to drop.
+   */
+  async function deleteImported(directory: string): Promise<void> {
+    const log = new ShardLog(new FileBackend(directory), "n1")
+    await log.read()
+    await log.append([{ type: "observation.delete", entityName: "Ada", content: "math" }])
+  }
+
   it("prunes the import shard on the way out", async () => {
     const directory = await tempDirectory()
     const file = await importAda(directory)
@@ -140,9 +154,7 @@ describe("noonien import", () => {
     expect(await shardTypes(directory, "n1-import")).toEqual(["entity.create", "observation.add"])
 
     // A later deletion shadows the imported observation; the next import prunes it.
-    await new ShardLog(new FileBackend(directory), "n1").append([
-      { type: "observation.delete", entityName: "Ada", content: "math" },
-    ])
+    await deleteImported(directory)
     await importFile(file, env(directory))
     expect(await shardTypes(directory, "n1-import")).toEqual(["entity.create", "shard.compact"])
   })
@@ -150,9 +162,7 @@ describe("noonien import", () => {
   it("is pruned by compact too, which then leaves it untouched", async () => {
     const directory = await tempDirectory()
     await importAda(directory)
-    await new ShardLog(new FileBackend(directory), "n1").append([
-      { type: "observation.delete", entityName: "Ada", content: "math" },
-    ])
+    await deleteImported(directory)
 
     const first = await compactShard(env(directory))
     expect(first.imports.map(({ shard }) => shard)).toEqual(["n1-import.jsonl"])
@@ -175,9 +185,7 @@ describe("noonien import", () => {
     await peer.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
     await peer.append([{ type: "observation.add", entityName: "Ada", content: "math" }])
     // A later deletion by this node shadows the imported observation.
-    await new ShardLog(new FileBackend(directory), "n1").append([
-      { type: "observation.delete", entityName: "Ada", content: "math" },
-    ])
+    await deleteImported(directory)
     const before = foldOperations(await new ShardLog(new FileBackend(directory), "n1").read())
 
     const { imports } = await compactShard(env(directory))

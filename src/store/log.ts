@@ -386,6 +386,30 @@ function keep(op: Operation, index: ElementIndex, plan: CollectionPlan): boolean
 }
 
 /**
+ * The relations whose winning operation is an add while an endpoint is gone: an operation
+ * that can never show, and the one thing worth calling an orphan. A relation that was added
+ * and then properly deleted is not one, and a relation the fold hides because its endpoint
+ * vanished is exactly what this finds.
+ */
+function findOrphanRelations(ops: readonly Operation[], present: ReadonlySet<string>): string[] {
+  const latest = new Map<string, Operation>()
+  for (const op of ops) {
+    if (op.type !== "relation.add" && op.type !== "relation.delete") {
+      continue
+    }
+    const key = relationKey(op)
+    const current = latest.get(key)
+    if (current === undefined || compareOperations(op, current) > 0) {
+      latest.set(key, op)
+    }
+  }
+  return [...latest.values()]
+    .filter((op) => op.type === "relation.add" && (!present.has(op.from) || !present.has(op.to)))
+    .map(describeElement)
+    .sort()
+}
+
+/**
  * The per-node operation log. Each node writes only its own `<node>.jsonl`
  * shard; reads merge every shard the backend exposes. The per-node sequence
  * counter never restarts, so an operation id is unique even across restarts.
@@ -463,25 +487,7 @@ export class ShardLog implements OperationLog {
     const graph = foldOperations(ops)
     const foldMilliseconds = Math.round(performance.now() - start)
     const present = new Set(graph.entities.map((entity) => entity.name))
-    // The fold only returns a relation while both endpoints exist, so a relation whose
-    // endpoint is gone never appears in it. What is worth reporting is the **winning**
-    // add of a relation key whose endpoint no longer exists — an operation that can never
-    // show — while a relation that was added and then properly deleted is not one.
-    const latest = new Map<string, Operation>()
-    for (const op of ops) {
-      if (op.type !== "relation.add" && op.type !== "relation.delete") {
-        continue
-      }
-      const key = relationKey(op)
-      const current = latest.get(key)
-      if (current === undefined || compareOperations(op, current) > 0) {
-        latest.set(key, op)
-      }
-    }
-    const orphanRelations = [...latest.values()]
-      .filter((op) => op.type === "relation.add" && (!present.has(op.from) || !present.has(op.to)))
-      .map(describeElement)
-      .sort()
+    const orphanRelations = findOrphanRelations(ops, present)
     return {
       shards: names.length,
       operations: ops.length,

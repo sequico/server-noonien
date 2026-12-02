@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **A daemon that fails to start leaves no ownership record**: the file written before the listener
+  opens is removed when binding fails, so a port clash can no longer stop the server and
+  `noonien compact` from collecting for ever.
 - **A peer frontier may only name a safe node id**: an unsafe author would be merged into the
   retired frontier and make the next daemon start refuse the file it had written; such a record now
   keeps a blanket instead.

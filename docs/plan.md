@@ -86,8 +86,8 @@ Properties required and tested:
   conflict. Each compaction stamps a `shard.compact` metadata operation (never a graph element)
   whose `generation` is bumped every time and whose `seq` is the durable high-water mark, so the
   sequence never regresses and a compaction is never mistaken for a lost shard. Peers read the
-  generation from `/shards` and replace a stale replica with the compacted shard. Only the local
-  shard is touched.
+  generation from `/shards` and replace a stale replica with the compacted shard. Only this node's
+  own shard and any `*-import` shard are rewritten; a peer's own shard is never touched.
 
 ### Sync backends (pluggable)
 
@@ -351,18 +351,14 @@ through environment variables: the shared `NOONIEN_DIR` and `NOONIEN_NODE_ID` pl
 
 `README.md` and `docs/plan.md` are the project's current-state documentation: they describe how things
 are now — no history, no before/after, no changelog — and are revised alongside the code
-(`CHANGELOG.md` is the one historical artifact, kept concise by hand: one line per release):
-
-- **README.md** — the user-facing guide: what server-noonien is, the problem it solves and how it is
-  solved; the three commands and how to run each; sharing across machines (peer to peer or a shared
-  area); the `NOONIEN_*` and `NOONIEND_*` configuration tables; how the CRDT and compaction work;
-  drop-in compatibility; security.
-- **`docs/plan.md`** — this document: the architecture, the gossip design decisions and their rationale,
-  the tool surface, the CLI, distribution, testing and the current state. Work that is explicitly
-  forward-looking is kept under a `## Planned:` heading, labelled as such and separate from the
-  current-state description.
-- **`docs/wayforward/scaling.md`** — a forward-looking plan (not current state): the
-  partial-replication model for 1,000 / 10,000 nodes, built on the foundations listed there.
+(`CHANGELOG.md` is the one historical artifact, kept concise by hand: one line per release).
+`README.md` is the user-facing guide: what server-noonien is, the three commands and how to run each,
+sharing across machines, the configuration tables, how the CRDT and compaction work, drop-in
+compatibility and security. This document is the architecture and the design decisions behind it, the
+tool surface, the CLI, distribution, testing and the current state; work that is explicitly
+forward-looking is kept under a `## Planned:` heading, labelled as such. The wire protocol, the frozen
+report and the forward-looking plans are the other documents listed in the README's
+[Documentation](../README.md#documentation) section, which is the one index of them.
 
 ## Planned: inspection tooling
 

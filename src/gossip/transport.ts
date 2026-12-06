@@ -70,9 +70,10 @@ export interface ClientTls {
 
 /**
  * The local node's identity a transport announces on every request, so the peer's
- * server can mark it alive (and revive it from the dead backoff) and, for a node
- * it does not know yet, adopt it from its address as soon as it is reached,
- * whether or not mTLS identifies the caller.
+ * server can mark a known peer alive when mTLS names it (and read its version), and
+ * offer the host the request came from as a discovery candidate when it does not know
+ * this node yet. A header never becomes a membership entry: only the candidate's own
+ * `/info` answer does.
  */
 export interface Announce {
   readonly node: string

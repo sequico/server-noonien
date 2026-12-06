@@ -57,6 +57,15 @@ interface ProbeBackoff {
 }
 
 /**
+ * Ceiling on the candidate set. Discovery sources are the operator's own, but an
+ * inbound request can propose an address, and nothing prunes what never answers: a
+ * host sending one request per port would otherwise grow the set — and the probes it
+ * is retried with — for as long as it keeps sending. The ceiling is the peer set's, so
+ * the two can never disagree about how much a node can hold.
+ */
+const MAX_CANDIDATES = MAX_PEERS
+
+/**
  * Discovery **candidates**: addresses proposed by a discovery source that have not
  * completed an identity handshake yet. A candidate becomes a member only once it
  * answers `/info`, and its node id is taken from that answer — never from the
@@ -67,15 +76,6 @@ interface ProbeBackoff {
  * due probe. Discoverability is preserved: the source is re-read on every refresh and
  * a candidate that starts answering joins at once.
  */
-/**
- * Ceiling on the candidate set. Discovery sources are the operator's own, but an
- * inbound request can propose an address, and nothing prunes what never answers: a
- * host sending one request per port would otherwise grow the set — and the probes it
- * is retried with — for as long as it keeps sending. The ceiling is the peer set's, so
- * the two can never disagree about how much a node can hold.
- */
-const MAX_CANDIDATES = MAX_PEERS
-
 export class Candidates {
   private readonly pending = new Set<string>()
   private readonly resolved = new Set<string>()

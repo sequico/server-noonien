@@ -157,8 +157,8 @@ export function exceedsLocal(frontier: Frontier, local: Frontier): boolean {
  * a **blanket** over every element, which is precisely the block the operator meant to
  * lift. Removing the author is therefore both sound and what makes the escape hatch work.
  *
- * A *revoked* node keeps its replica here, so the operations of its we already hold still
- * keep their elements frozen through the fold (the plan will not drop a tombstone whose
+ * A *revoked* node keeps its replica here, so its operations that we already hold still keep
+ * their elements frozen through the fold (the plan will not drop a tombstone whose
  * competitor survives) — that one is `NOONIEND_DEPARTED`'s job, which discards it.
  */
 export function withoutForfeited(frontier: Frontier, forfeited: ReadonlySet<string>): Frontier {

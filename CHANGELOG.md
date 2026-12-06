@@ -11,6 +11,9 @@ version and its date.
 
 - **The three additive tools advertise `idempotentHint`**, as the official server does: creating
   an entity, a relation or an observation that already exists is a no-op.
+- **A shard already over the byte threshold is compacted at the server's startup attempt**, not only
+  once this session has grown it, so a short session no longer leaves it uncompacted; a pass that
+  lost its race is retried when the backoff elapses even if nothing else changed.
 
 ## 1.3.1 (2026-12-03)
 

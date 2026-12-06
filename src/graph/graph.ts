@@ -565,6 +565,8 @@ export class MemoryGraph {
   private baselineBytes: number | undefined
   private nextAttemptAt = 0
   private backoffMs = 0
+  /** A pass that lost its race is due again once the backoff allows, whatever the signals say. */
+  private retryDue = false
   private queue: Promise<unknown> = Promise.resolve()
   private cached: { readonly ops: Operation[]; readonly graph: KnowledgeGraph } | undefined
 
@@ -588,8 +590,9 @@ export class MemoryGraph {
 
   /**
    * Run a maintenance pass when one is due — by appended operations or by shard growth —
-   * and not earlier than the backoff allows. A failure (a peer winning the compare-and-
-   * swap) doubles the wait instead of retrying on every write; a success resets it.
+   * and not earlier than the backoff allows. The first call is the server's startup
+   * attempt: a shard already larger than the byte threshold is maintained even though this
+   * process has not grown it, because a stdio session may close before the timer fires.
    */
   async maintain(): Promise<void> {
     return this.run(async () => {
@@ -599,12 +602,16 @@ export class MemoryGraph {
         return
       }
       const size = await this.log.ownShardSize()
-      if (this.baselineBytes === undefined) {
+      const baseline = this.baselineBytes
+      if (baseline === undefined) {
         this.baselineBytes = size
       }
       const byCount = this.compactAfter > 0 && this.uncompacted >= this.compactAfter
-      const byBytes = this.compactBytes > 0 && size - this.baselineBytes >= this.compactBytes
-      if (!byCount && !byBytes) {
+      const byBytes =
+        this.compactBytes > 0 &&
+        (size - (baseline ?? size) >= this.compactBytes ||
+          (baseline === undefined && size >= this.compactBytes))
+      if (!byCount && !byBytes && !this.retryDue) {
         return
       }
       try {
@@ -618,10 +625,14 @@ export class MemoryGraph {
         this.baselineBytes = await this.log.ownShardSize()
         this.backoffMs = 0
         this.nextAttemptAt = 0
+        this.retryDue = false
       } catch (error) {
         // Maintenance is an optimisation, not part of a mutation: a concurrent
         // writer that keeps winning the compare-and-swap must not fail a write
-        // that already succeeded, and the next attempt waits longer.
+        // that already succeeded, and the next attempt waits longer. It is due
+        // again once that wait is over even if the size has not moved, or a pass
+        // that failed at startup would never be retried.
+        this.retryDue = true
         this.backoffMs = Math.min(
           Math.max(this.backoffMs * 2, COMPACTION_BACKOFF_MS),
           COMPACTION_MAX_BACKOFF_MS,

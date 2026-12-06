@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { collectionGuard } from "../../src/gossip/collection.js"
 import { decodeOperations } from "../../src/graph/codec.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
@@ -639,6 +639,38 @@ describe("MemoryGraph", () => {
     expect(await graph.readGraph()).toEqual(before)
   })
 
+  it("maintains an existing shard already over the byte threshold at startup", async () => {
+    const backend = new MemoryBackend()
+    // An earlier session wrote the shard and closed: this process has not grown it, but
+    // a short session may close before the timer fires, so startup must act on its size.
+    await new ShardLog(backend, "node").append([
+      { type: "entity.create", name: "A", entityType: "t" },
+      { type: "observation.add", entityName: "A", content: "x".repeat(256) },
+    ])
+    const graph = new MemoryGraph(new ShardLog(backend, "node"), undefined, { compactBytes: 64 })
+    await graph.maintain()
+    const own = decodeOperations((await backend.read("node.jsonl")) ?? "")
+    expect(own.some((op) => op.type === "shard.compact")).toBe(true)
+    expect(await graph.readGraph()).toEqual({
+      entities: [{ name: "A", entityType: "t", observations: ["x".repeat(256)] }],
+      relations: [],
+    })
+  })
+
+  it("leaves an existing shard under the byte threshold untouched at startup", async () => {
+    const backend = new MemoryBackend()
+    await new ShardLog(backend, "node").append([
+      { type: "entity.create", name: "A", entityType: "t" },
+    ])
+    const before = await backend.read("node.jsonl")
+    const graph = new MemoryGraph(new ShardLog(backend, "node"), undefined, {
+      compactBytes: 8 * 1024 * 1024,
+    })
+    await graph.maintain()
+    // No rewrite: the generation does not churn (a bump makes every peer re-pull the shard).
+    expect(await backend.read("node.jsonl")).toBe(before)
+  })
+
   it("backs off after a failed pass instead of retrying on every mutation", async () => {
     let attempts = 0
     class ContendedBackend extends MemoryBackend {
@@ -657,6 +689,34 @@ describe("MemoryGraph", () => {
     await graph.maintain()
     expect(attempts).toBe(1)
     expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["A"])
+  })
+
+  it("retries a failed startup pass once the backoff elapses, without new growth", async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      class ContendedBackend extends MemoryBackend {
+        override async replace(): Promise<void> {
+          attempts += 1
+          throw new Error("contended")
+        }
+      }
+      const backend = new ContendedBackend()
+      await new ShardLog(backend, "node").append([
+        { type: "entity.create", name: "A", entityType: "t" },
+        { type: "observation.add", entityName: "A", content: "x".repeat(128) },
+      ])
+      const graph = new MemoryGraph(new ShardLog(backend, "node"), undefined, { compactBytes: 64 })
+      // The startup attempt fails; the shard does not grow afterwards, so only the
+      // backoff can bring the pass back.
+      await graph.maintain()
+      expect(attempts).toBe(1)
+      vi.setSystemTime(Date.now() + 30_000)
+      await graph.maintain()
+      expect(attempts).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("collects tombstones when maintenance is asked for and the guard allows it", async () => {

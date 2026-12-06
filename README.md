@@ -487,9 +487,9 @@ VPN or firewall and enable mTLS — see [Security](#security).
 (49152-65535). Nothing assigns it and nothing has to: the expected deployment is a private
 network — Tailscale or another VPN, with the port reachable only over it — where every peer is
 configured with the port instead of looking it up, so no reserved number is needed.
-A mesh is only as reachable as its ports: a discovery seed carries no port and takes the
-**dialer's** own, so a node left on a different port is never found. Give every node the same
-port, and set `NOONIEND_LISTEN` and `NOONIEND_ADVERTISE` to match while they are mixed.
+A mesh is only as reachable as its ports: a seed that names no port takes the **dialer's** own,
+and a DNS SRV record names one, so a node left on a different port is never found. Give every node
+the same port, and set `NOONIEND_LISTEN` and `NOONIEND_ADVERTISE` to match while they are mixed.
 
 ## How it works
 

@@ -21,17 +21,18 @@ consensus, only eventual completeness.
   [`README.md`](../README.md#daemon-variables)).
 - **HTTP/1.1.** Requests and responses use the Node.js `http`/`https` stack; a client uses one request
   per message (no persistent application session, no WebSocket, no multiplexing).
-- **Optional TLS.** When a certificate and key are configured the service speaks **HTTPS**; with a CA
-  configured it additionally requires and verifies a **client certificate** (mTLS). Plain HTTP is
-  intended only on a trusted underlay — a VPN (WireGuard, Tailscale, …) or a LAN.
+- **Optional TLS.** When a certificate and key are configured the service speaks **HTTPS**; with
+  `NOONIEND_TLS_REQUIRE_CLIENT` (on by default) it also requires a **client certificate** and
+  verifies it against `NOONIEND_TLS_CA`, or the system trust store when no CA is set (mTLS). Plain
+  HTTP is intended only on a trusted underlay — a VPN (WireGuard, Tailscale, …) or a LAN.
 - **No broadcast or multicast.** Peers are reached by unicast at a known `host:port`; discovery
   produces candidate addresses that are then contacted directly.
 
 ## Identity, announcement and discovery
 
 - Every node has a **node id** (unique per machine), a **`host:port` address**, and an integer
-  **version** (a logical stamp that increases when the node restarts or its state changes, used only
-  to detect staleness in gossip; it is not the protocol revision).
+  **version** (a logical stamp set when the node starts, so a restart is a fresh identity; used only
+  to detect staleness in gossip, never as the protocol revision).
 - A discovery source (Tailscale, `_nooniend._tcp` DNS SRV records, or a static seed) returns
   **candidates**. A candidate is adopted into the membership only after it answers `GET /info`; the
   node id always comes from that answer, never from the discovery source, so a device on the network
@@ -173,5 +174,5 @@ The service listens on **49778**, a number selected by us from the dynamic range
 Nothing assigns it and nothing has to: the expected deployment is a private network — Tailscale,
 or another VPN, with the port reachable only over it — where every peer is configured with the
 port instead of looking it up, so a number reserved by an authority buys nothing. The number is
-part of the mesh configuration, not of the service: a discovery seed carries no port and takes the
-**dialer's** own, so the same number must be set on every node.
+part of the mesh configuration, not of the service: a seed that names no port takes the
+**dialer's** own (a DNS SRV record names one), so the same number must be set on every node.

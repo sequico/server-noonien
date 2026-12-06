@@ -26,6 +26,8 @@ export interface TestClient {
   listen(resourceSubscriptions: string[]): void
   callTool(name: string, args?: Record<string, unknown>): Promise<ToolCallResult>
   nextNotification(method: string): Promise<unknown>
+  /** How many notifications of one method have arrived so far. */
+  notificationCount(method: string): number
   close(): Promise<void>
 }
 
@@ -45,6 +47,7 @@ export function connect(graph: MemoryGraph): TestClient {
 
   const pending = new Map<number, (message: JSONRPCResultResponse) => void>()
   const notificationWaiters = new Map<string, ((params: unknown) => void)[]>()
+  const notificationCounts = new Map<string, number>()
   let nextId = 1
   clientTransport.onmessage = (message) => {
     if (
@@ -58,6 +61,7 @@ export function connect(graph: MemoryGraph): TestClient {
       return
     }
     if ("method" in message) {
+      notificationCounts.set(message.method, (notificationCounts.get(message.method) ?? 0) + 1)
       const waiter = notificationWaiters.get(message.method)?.shift()
       waiter?.((message as { params?: unknown }).params)
     }
@@ -140,6 +144,7 @@ export function connect(graph: MemoryGraph): TestClient {
     listen,
     callTool,
     nextNotification,
+    notificationCount: (method: string) => notificationCounts.get(method) ?? 0,
     async close() {
       await handle.close()
       await clientTransport.close()

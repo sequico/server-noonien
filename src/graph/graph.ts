@@ -57,6 +57,8 @@ export interface UpdatedEntity {
 
 export interface UpdateEntitiesResult {
   readonly results: readonly UpdatedEntity[]
+  /** True when at least one entry wrote an operation. */
+  readonly changed: boolean
 }
 
 export interface UpdateRelationInput {
@@ -78,6 +80,8 @@ export interface UpdatedRelation {
 
 export interface UpdateRelationsResult {
   readonly results: readonly UpdatedRelation[]
+  /** True when at least one entry wrote an operation. */
+  readonly changed: boolean
 }
 
 export interface MergeEntitiesInput {
@@ -120,6 +124,8 @@ export interface UpdatedObservation {
 
 export interface UpdateObservationsResult {
   readonly results: readonly UpdatedObservation[]
+  /** True when at least one entry wrote an operation. */
+  readonly changed: boolean
 }
 
 /** How much of a read to take back. Both fields are optional: absent means everything. */
@@ -588,6 +594,21 @@ export class MemoryGraph {
     this.metrics?.counter("noonien_mcp_ops_appended_total", "Operations appended", drafts.length)
   }
 
+  /** True when a pass is due: a failed one still owed, enough appends, or enough growth. */
+  private passDue(size: number): boolean {
+    if (this.retryDue) {
+      return true
+    }
+    if (this.compactAfter > 0 && this.uncompacted >= this.compactAfter) {
+      return true
+    }
+    if (this.compactBytes <= 0) {
+      return false
+    }
+    const baseline = this.baselineBytes
+    return baseline === undefined ? size >= this.compactBytes : size - baseline >= this.compactBytes
+  }
+
   /**
    * Run a maintenance pass when one is due — by appended operations or by shard growth —
    * and not earlier than the backoff allows. The first call is the server's startup
@@ -602,16 +623,13 @@ export class MemoryGraph {
         return
       }
       const size = await this.log.ownShardSize()
-      const baseline = this.baselineBytes
-      if (baseline === undefined) {
+      // Judged before the baseline is taken: on the startup attempt there is no baseline
+      // yet, and the shard's absolute size is what decides whether it is over the threshold.
+      const due = this.passDue(size)
+      if (this.baselineBytes === undefined) {
         this.baselineBytes = size
       }
-      const byCount = this.compactAfter > 0 && this.uncompacted >= this.compactAfter
-      const byBytes =
-        this.compactBytes > 0 &&
-        (size - (baseline ?? size) >= this.compactBytes ||
-          (baseline === undefined && size >= this.compactBytes))
-      if (!byCount && !byBytes && !this.retryDue) {
+      if (!due) {
         return
       }
       try {
@@ -770,9 +788,17 @@ export class MemoryGraph {
       const working = new Map(graph.entities.map((entity) => [entity.name, entity]))
       const relations = [...graph.relations]
       const drafts: OperationDraft[] = []
-      const results = inputs.map((input) => planEntityUpdate(input, relations, working, drafts))
+      let changed = false
+      const results = inputs.map((input) => {
+        const opening = drafts.length
+        const result = planEntityUpdate(input, relations, working, drafts)
+        if (drafts.length > opening) {
+          changed = true
+        }
+        return result
+      })
       await this.commit(drafts)
-      return { results }
+      return { results, changed }
     })
   }
 
@@ -789,9 +815,17 @@ export class MemoryGraph {
       const names = new Set(graph.entities.map((entity) => entity.name))
       const working = new Map(graph.relations.map((relation) => [relationKey(relation), relation]))
       const drafts: OperationDraft[] = []
-      const results = inputs.map((input) => planRelationUpdate(input, names, working, drafts))
+      let changed = false
+      const results = inputs.map((input) => {
+        const opening = drafts.length
+        const result = planRelationUpdate(input, names, working, drafts)
+        if (drafts.length > opening) {
+          changed = true
+        }
+        return result
+      })
       await this.commit(drafts)
-      return { results }
+      return { results, changed }
     })
   }
 
@@ -899,9 +933,17 @@ export class MemoryGraph {
         graph.entities.map((entity) => [entity.name, new Set(entity.observations)]),
       )
       const drafts: OperationDraft[] = []
-      const results = inputs.map((input) => planObservationUpdate(input, working, drafts))
+      let changed = false
+      const results = inputs.map((input) => {
+        const opening = drafts.length
+        const result = planObservationUpdate(input, working, drafts)
+        if (drafts.length > opening) {
+          changed = true
+        }
+        return result
+      })
       await this.commit(drafts)
-      return { results }
+      return { results, changed }
     })
   }
 

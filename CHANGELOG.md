@@ -9,6 +9,9 @@ version and its date.
 
 ## Unreleased
 
+- **A mutation that writes nothing no longer announces an update**: `resources/updated` is sent only
+  when the call actually changed the graph — a create whose name exists, a delete that matched
+  nothing, an update with no effect or a `set_observations` that already held the value is silent.
 - **The three additive tools advertise `idempotentHint`**, as the official server does: creating
   an entity, a relation or an observation that already exists is a no-op.
 - **A shard already over the byte threshold is compacted at the server's startup attempt**, not only

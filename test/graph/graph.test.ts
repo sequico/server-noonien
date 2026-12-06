@@ -188,6 +188,7 @@ describe("MemoryGraph", () => {
       results: [
         { name: "Ada", renamedTo: "Ada Lovelace", entityType: "mathematician", updated: true },
       ],
+      changed: true,
     })
     expect(await graph.readGraph()).toEqual({
       entities: [
@@ -249,6 +250,7 @@ describe("MemoryGraph", () => {
     await seed(graph)
     expect(await graph.updateEntities([{ name: "Ada", entityType: "mathematician" }])).toEqual({
       results: [{ name: "Ada", entityType: "mathematician", updated: true }],
+      changed: true,
     })
     expect((await graph.readGraph()).entities.map((entity) => entity.entityType)).toEqual([
       "mathematician",
@@ -257,6 +259,7 @@ describe("MemoryGraph", () => {
     // Nothing to change: reported as applied, and the observations are untouched.
     expect(await graph.updateEntities([{ name: "Ada", entityType: "mathematician" }])).toEqual({
       results: [{ name: "Ada", entityType: "mathematician", updated: true }],
+      changed: false,
     })
     expect((await graph.readGraph()).entities[0]?.observations).toEqual(["mathematician"])
   })
@@ -268,6 +271,7 @@ describe("MemoryGraph", () => {
     const before = await graph.readGraph()
     expect(await graph.updateEntities([{ name: "Ada", newName: "Ada Lovelace" }])).toEqual({
       results: [{ name: "Ada", updated: false, reason: "entity not found" }],
+      changed: false,
     })
     expect(await graph.readGraph()).toEqual(before)
   })
@@ -285,6 +289,7 @@ describe("MemoryGraph", () => {
         { name: "Ada", updated: false, reason: 'entity "Bob" already exists' },
         { name: "Ghost", updated: false, reason: "entity not found" },
       ],
+      changed: false,
     })
     expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada", "Bob"])
   })
@@ -302,6 +307,7 @@ describe("MemoryGraph", () => {
         { name: "Ada", renamedTo: "Temp", entityType: "person", updated: true },
         { name: "Bob", renamedTo: "Ada", entityType: "person", updated: true },
       ],
+      changed: true,
     })
     expect((await graph.readGraph()).relations).toEqual([
       { from: "Temp", to: "Ada", relationType: "knows" },
@@ -317,6 +323,7 @@ describe("MemoryGraph", () => {
       ]),
     ).toEqual({
       results: [{ from: "Ada", to: "Bob", relationType: "knows", updated: true }],
+      changed: true,
     })
     expect((await graph.readGraph()).relations).toEqual([
       { from: "Ada", to: "Bob", relationType: "mentors" },
@@ -327,6 +334,7 @@ describe("MemoryGraph", () => {
       ]),
     ).toEqual({
       results: [{ from: "Ada", to: "Bob", relationType: "mentors", updated: true }],
+      changed: true,
     })
     expect((await graph.readGraph()).relations).toEqual([
       { from: "Bob", to: "Ada", relationType: "mentors" },
@@ -346,6 +354,7 @@ describe("MemoryGraph", () => {
       ]),
     ).toEqual({
       results: [{ from: "Ada", to: "Carol", relationType: "knows", updated: true }],
+      changed: true,
     })
     expect((await graph.readGraph()).relations).toEqual([
       { from: "Ada", to: "Bob", relationType: "knows" },
@@ -377,6 +386,7 @@ describe("MemoryGraph", () => {
           reason: 'entity "Ghost" not found',
         },
       ],
+      changed: false,
     })
     expect((await graph.readGraph()).relations).toEqual([
       { from: "Ada", to: "Bob", relationType: "knows" },
@@ -485,6 +495,7 @@ describe("MemoryGraph", () => {
           reason: "entity not found",
         },
       ],
+      changed: true,
     })
     // Both sources collapsed onto one content: the replacement is a set, not a copy.
     expect((await graph.readGraph()).entities[0]?.observations).toEqual(["mathematics"])

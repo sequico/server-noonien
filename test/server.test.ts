@@ -152,6 +152,33 @@ describe("memory MCP server", () => {
     expect(await notified).toEqual({ uri: GRAPH_RESOURCE_URI })
   })
 
+  it("notifies a change, not a mutation that wrote nothing", async () => {
+    const client = start()
+    await client.initialize()
+    await client.request("resources/subscribe", { uri: GRAPH_RESOURCE_URI })
+    const updated = "notifications/resources/updated"
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(client.notificationCount(updated)).toBe(1)
+
+    // A create whose name already exists and a delete that matches nothing write no
+    // operation: the README promises a notification when the graph changes, not per call.
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    await client.callTool("delete_entities", { entityNames: ["Ghost"] })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(client.notificationCount(updated)).toBe(1)
+
+    await client.callTool("add_observations", {
+      observations: [{ entityName: "Ada", contents: ["math"] }],
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(client.notificationCount(updated)).toBe(2)
+  })
+
   it("serves the 2026-07-28 era and notifies a subscriptions/listen subscriber", async () => {
     const client = start()
     const discovered = result<{ supportedVersions: string[] }>(await client.discoverModern())

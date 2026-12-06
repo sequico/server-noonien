@@ -150,7 +150,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ entities }) => {
       const created = await graph.createEntities(entities)
-      onMutate()
+      if (created.length > 0) {
+        onMutate()
+      }
       const skipped = skippedEntityNames(entities, created)
       const content = [textResult(JSON.stringify(created, null, 2))]
       if (skipped.length > 0) {
@@ -180,7 +182,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ relations }) => {
       const created = await graph.createRelations(relations)
-      onMutate()
+      if (created.length > 0) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(created, null, 2))],
         structuredContent: { relations: created },
@@ -216,7 +220,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ observations }) => {
       const results = await graph.addObservations(observations)
-      onMutate()
+      if (results.some((result) => result.addedObservations.length > 0)) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },
@@ -261,8 +267,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       annotations: annotationsUpdate,
     },
     async ({ entities }) => {
-      const { results } = await graph.updateEntities(entities)
-      onMutate()
+      const { results, changed } = await graph.updateEntities(entities)
+      if (changed) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },
@@ -303,8 +311,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       annotations: annotationsUpdate,
     },
     async ({ updates }) => {
-      const { results } = await graph.updateObservations(updates)
-      onMutate()
+      const { results, changed } = await graph.updateObservations(updates)
+      if (changed) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },
@@ -355,8 +365,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       annotations: annotationsUpdate,
     },
     async ({ relations }) => {
-      const { results } = await graph.updateRelations(relations)
-      onMutate()
+      const { results, changed } = await graph.updateRelations(relations)
+      if (changed) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },
@@ -406,7 +418,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ merges, dryRun }) => {
       const { results } = await graph.mergeEntities(merges, { dryRun })
-      if (dryRun !== true) {
+      if (dryRun !== true && results.some((result) => result.merged)) {
         onMutate()
       }
       return {
@@ -430,7 +442,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ entityNames }) => {
       const { deleted, notFound } = await graph.deleteEntities(entityNames)
-      onMutate()
+      if (deleted.length > 0) {
+        onMutate()
+      }
       const message =
         notFound.length === 0
           ? "Entities deleted successfully"
@@ -463,7 +477,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ deletions }) => {
       const { deletedCount, missingEntities } = await graph.deleteObservations(deletions)
-      onMutate()
+      if (deletedCount > 0) {
+        onMutate()
+      }
       const requested = deletions.reduce((total, entry) => total + entry.observations.length, 0)
       const message =
         deletedCount === requested
@@ -491,7 +507,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ relations }) => {
       const { deletedCount } = await graph.deleteRelations(relations)
-      onMutate()
+      if (deletedCount > 0) {
+        onMutate()
+      }
       const message =
         deletedCount === relations.length
           ? "Relations deleted successfully"
@@ -808,7 +826,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ elements }) => {
       const { results } = await graph.resolveConflicts(elements)
-      onMutate()
+      if (results.some((result) => result.changed)) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },
@@ -940,7 +960,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     },
     async ({ entries }) => {
       const { results } = await graph.setObservations(entries)
-      onMutate()
+      if (results.some((result) => result.action !== "unchanged")) {
+        onMutate()
+      }
       return {
         content: [textResult(JSON.stringify(results, null, 2))],
         structuredContent: { results },

@@ -419,9 +419,9 @@ ES modules and inline SVG; no bundler and no framework in the toolchain or the r
   official `memory.jsonl`.
 - **S3 backend** — shards as objects written with versioned conditional writes that are retried on
   contention, verified against an S3-compatible store.
-- **Compaction** — outside the write path in the server (a timer, with one attempt at startup, by
-  bytes or by operation count, backing off after a failure) and by hand via `noonien compact`,
-  preserving the merged graph.
+- **Compaction** — outside the write path in the server (a timer, plus a startup attempt for a shard
+  already larger than the byte threshold, then by bytes or by operation count, backing off after a
+  failure) and by hand via `noonien compact`, preserving the merged graph.
 - **Collection without a daemon** — the server's maintenance and `noonien compact` share one
   decision: keep the tombstones and prune the shadowed operations, unless the operator declares the
   directory written by this node alone (`NOONIEN_GC`, default off) and no other node's shard

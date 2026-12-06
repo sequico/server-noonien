@@ -148,6 +148,20 @@ function tokenTime(token: string): number | undefined {
   return Number.isFinite(millis) && millis > 0 ? millis : undefined
 }
 
+/**
+ * True when a string parses as one complete JSON value. That is the codec's own test for
+ * a torn append: a trailing line that does not parse was cut short, while one that parses
+ * but fails the operation schema is finished corruption.
+ */
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** The own-shard sequence high-water mark seen during a read. */
 interface Scan {
   highestSequence: number
@@ -158,6 +172,8 @@ interface CachedShard {
   token: string
   size: number
   readonly ops: Operation[]
+  /** True when the file's last line lost its newline: a write was cut short. */
+  torn: boolean
 }
 
 /** The latest operation per element key across every shard, for compaction. */
@@ -577,7 +593,12 @@ export class ShardLog implements OperationLog {
       "Operations decoded while reading changed shards",
       ops.length,
     )
-    this.shardOps.set(shard.name, { token: shard.token, size: shard.size, ops })
+    this.shardOps.set(shard.name, {
+      token: shard.token,
+      size: shard.size,
+      ops,
+      torn: text !== undefined && text !== "" && !text.endsWith("\n"),
+    })
     return { ops, decoded: true }
   }
 
@@ -629,8 +650,10 @@ export class ShardLog implements OperationLog {
     // — a daemon compaction stamps a `shard.compact` at the next sequence, so a cache
     // from before it would reuse that sequence (two operations on one seq strand the
     // later one from the peers). The re-read is skipped when the cached copy is still
-    // current, which is the common case after this node's own write.
-    if (this.sequence === undefined || (await this.ownShardMoved())) {
+    // current, which is the common case after this node's own write. A torn tail is
+    // re-read for the other reason: the append must not be glued onto it.
+    const torn = this.shardOps.get(this.shardName)?.torn === true
+    if (this.sequence === undefined || torn || (await this.ownShardMoved())) {
       await this.recover()
     }
     // The token the sequence above was read from. The append may only land while the
@@ -668,6 +691,7 @@ export class ShardLog implements OperationLog {
       }
       cached.token = info.token
       cached.size = info.size
+      cached.torn = false
     } else {
       this.shardOps.delete(this.shardName)
     }
@@ -695,9 +719,10 @@ export class ShardLog implements OperationLog {
    * write after recovery is ordered after every recovered operation.
    */
   private async recover(): Promise<number> {
-    const text = await this.backend.read(this.shardName)
     const scan: Scan = { highestSequence: -1 }
+    let text = await this.backend.read(this.shardName)
     if (text !== undefined) {
+      text = await this.closeTornTail(text)
       for (const op of decodeOperations(text, this.shardName)) {
         this.clock.observe(hlcOf(op))
         observeOwn(scan, this.nodeId, op)
@@ -707,6 +732,29 @@ export class ShardLog implements OperationLog {
       this.sequence = scan.highestSequence + 1
     }
     return this.sequence ?? 0
+  }
+
+  /**
+   * Close a shard whose last write was cut short, so the next append starts on a line of
+   * its own instead of being fused into the torn bytes. A fragment that does not parse as
+   * JSON is exactly what the codec calls a torn append — it never was an operation — so it
+   * is dropped; one that parses is kept (a complete operation that lost only its newline,
+   * or a corrupt line a rewrite must not erase) and just gets the newline back.
+   */
+  private async closeTornTail(text: string): Promise<string> {
+    if (text === "" || text.endsWith("\n")) {
+      return text
+    }
+    const cut = text.lastIndexOf("\n") + 1
+    const fragment = text.slice(cut)
+    const body = parsesAsJson(fragment) ? `${text}\n` : text.slice(0, cut)
+    await this.backend.replace(this.shardName, body, text)
+    // The file moved under the cache: the next read folds the closed content, and the
+    // next append re-reads it rather than folding into a stale copy.
+    this.shardOps.delete(this.shardName)
+    this.merged = undefined
+    this.signature = undefined
+    return body
   }
 
   /**

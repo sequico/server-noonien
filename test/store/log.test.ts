@@ -89,6 +89,73 @@ describe("ShardLog", () => {
     )
   })
 
+  it("closes a torn tail before appending, instead of fusing the next operation into it", async () => {
+    const backend = new MemoryBackend()
+    const first = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    // A crash mid-append left the last line unfinished.
+    await backend.append("n1.jsonl", `${encodeOperation(first)}\n{"partial":`)
+    const log = new ShardLog(backend, "n1")
+    // The server reads before it writes, so the torn copy is already in the cache.
+    expect(await log.read()).toHaveLength(1)
+
+    await log.append([{ type: "entity.create", name: "B", entityType: "t" }])
+
+    const text = (await backend.read("n1.jsonl")) ?? ""
+    // The torn bytes were never an operation: they go, and the new one is whole.
+    expect(text).not.toContain("partial")
+    expect(text.endsWith("\n")).toBe(true)
+    const ops = decodeOperations(text, "n1.jsonl")
+    expect(ops.map((entry) => entry.seq)).toEqual([0, 1])
+    expect(ops.map((entry) => (entry.type === "entity.create" ? entry.name : ""))).toEqual([
+      "A",
+      "B",
+    ])
+  })
+
+  it("closes a torn tail on the first append of a fresh process", async () => {
+    const backend = new MemoryBackend()
+    const first = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    await backend.append("n1.jsonl", `${encodeOperation(first)}\n{"partial":`)
+    const log = new ShardLog(backend, "n1")
+
+    await log.append([{ type: "entity.delete", name: "A" }])
+
+    expect(
+      decodeOperations((await backend.read("n1.jsonl")) ?? "", "n1.jsonl").map(
+        (entry) => entry.seq,
+      ),
+    ).toEqual([0, 1])
+  })
+
+  it("keeps a complete last operation that lost only its newline", async () => {
+    const backend = new MemoryBackend()
+    const first = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    // The operation itself reached the file whole; only the newline did not.
+    await backend.append("n1.jsonl", encodeOperation(first))
+    const log = new ShardLog(backend, "n1")
+
+    await log.append([{ type: "entity.delete", name: "A" }])
+
+    const ops = decodeOperations((await backend.read("n1.jsonl")) ?? "", "n1.jsonl")
+    expect(ops.map((entry) => entry.seq)).toEqual([0, 1])
+    expect(ops[0]?.type).toBe("entity.create")
+  })
+
+  it("never erases a corrupt last line that is valid JSON", async () => {
+    const backend = new MemoryBackend()
+    const first = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    await backend.append("n1.jsonl", `${encodeOperation(first)}\n{"v":1}`)
+    const log = new ShardLog(backend, "n1")
+
+    await log.append([{ type: "entity.create", name: "B", entityType: "t" }])
+
+    // It parses, so it is corruption rather than a torn append: kept in place, and the
+    // append only gives it the newline it lacked.
+    const text = (await backend.read("n1.jsonl")) ?? ""
+    expect(text).toContain('{"v":1}\n')
+    expect(decodeOperations(text, "n1.jsonl").map((entry) => entry.seq)).toEqual([0, 1])
+  })
+
   it("reports the shards it can see", async () => {
     const backend = new MemoryBackend()
     const log = new ShardLog(backend, "n1")

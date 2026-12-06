@@ -508,7 +508,9 @@ survives clock skew, and a node that has observed a claim can write a correction
 An observed stamp further than a bounded skew in the future is clamped, so a wrong clock cannot drag
 the node's timestamps into the future. Reads are **incremental**: each shard is decoded once and
 cached against a cheap fingerprint, and the folded graph is memoized, so a read with nothing changed
-costs only a fingerprint poll per shard.
+costs only a fingerprint poll per shard. A shard whose last line a crash cut short is closed before
+the next write — the torn bytes never were an operation — so the new operation lands on a line of its
+own instead of being lost inside them.
 
 Consequences, all covered by property tests:
 

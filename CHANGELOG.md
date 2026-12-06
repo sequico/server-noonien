@@ -14,6 +14,9 @@ version and its date.
 - **A shard already over the byte threshold is compacted at the server's startup attempt**, not only
   once this session has grown it, so a short session no longer leaves it uncompacted; a pass that
   lost its race is retried when the backoff elapses even if nothing else changed.
+- **A shard whose last write was cut short is closed before the next append**, instead of gluing the
+  new operation onto the torn bytes and losing it: the fragment never was an operation, so it is
+  dropped (a line that parses as JSON is kept).
 
 ## 1.3.1 (2026-12-03)
 

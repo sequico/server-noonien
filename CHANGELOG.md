@@ -7,7 +7,7 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 1.4.0 (2026-12-06)
 
 - **A mutation that writes nothing no longer announces an update**: `resources/updated` is sent only
   when the call actually changed the graph — a create whose name exists, a delete that matched

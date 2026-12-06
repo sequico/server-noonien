@@ -784,5 +784,7 @@ describe("MemoryGraph", () => {
     const graph = new MemoryGraph(log)
     expect(await graph.deleteEntities(["Big"])).toEqual({ deleted: ["Big"], notFound: [] })
     expect(log.appended[0]).toHaveLength(count + 1)
-  }, 30_000) // races the suite default. // The 200k-element case runs a few seconds; give it its own budget so it never
+    // The 200k-element case runs a few seconds; give it its own budget so it never
+    // races the suite default.
+  }, 30_000)
 })

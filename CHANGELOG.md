@@ -7,6 +7,11 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **The three additive tools advertise `idempotentHint`**, as the official server does: creating
+  an entity, a relation or an observation that already exists is a no-op.
+
 ## 1.3.1 (2026-12-03)
 
 - **The `memory://changes{?since}` resource refuses a malformed moment**, as the tool does, instead of

@@ -251,7 +251,10 @@ describe("memory MCP server", () => {
     }
 
     const byName = new Map(tools.map((tool) => [tool.name, tool]))
-    const expected: Record<string, { readOnlyHint: boolean; destructiveHint: boolean }> = {}
+    const expected: Record<
+      string,
+      { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint?: boolean }
+    > = {}
     for (const name of [
       "read_graph",
       "search_nodes",
@@ -266,7 +269,9 @@ describe("memory MCP server", () => {
       expected[name] = { readOnlyHint: true, destructiveHint: false }
     }
     for (const name of ["create_entities", "create_relations", "add_observations"]) {
-      expected[name] = { readOnlyHint: false, destructiveHint: false }
+      // A create or an add that already exists changes nothing: the official server
+      // advertises the three as idempotent, and the drop-in surface must match.
+      expected[name] = { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
     }
     for (const name of [
       "delete_entities",

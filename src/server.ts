@@ -22,10 +22,12 @@ const annotationsRead = {
   openWorldHint: false,
 } as const
 
+// Creating an entity, a relation or an observation that already exists changes nothing,
+// so these three are idempotent — as the official server advertises them.
 const annotationsAdd = {
   readOnlyHint: false,
   destructiveHint: false,
-  idempotentHint: false,
+  idempotentHint: true,
   openWorldHint: false,
 } as const
 

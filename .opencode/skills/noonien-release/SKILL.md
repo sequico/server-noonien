@@ -25,8 +25,9 @@ runs CI only (`.github/workflows/ci.yml`).
 
 ## Versioning
 
-- `release-type: node` with `bump-minor-pre-major`: while 0.x, `fix` → patch, `feat` → minor,
-  breaking → minor (`0.8.0` → `0.8.1` / `0.9.0`).
+- `release-type: node` with `bump-minor-pre-major`: `fix` → patch, `feat` → minor; a breaking change
+  bumped the minor while the project was 0.x (`0.8.0` → `0.9.0`) and bumps the major now that it is
+  past 1.0.
 - Tags are `vX.Y.Z` (`include-component-in-tag: false`).
 - The Release PR bumps **every versioned artifact**: `package.json` and
   `.release-please-manifest.json` by the strategy, plus `server.json` (both version fields) and

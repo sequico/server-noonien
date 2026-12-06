@@ -48,8 +48,8 @@ All repository content — code, identifiers, comments, docs and commit messages
 - **SSOT** — one authoritative definition per concept, within code/config and within docs.
 - **No duplication, no workarounds** — fix the root cause.
 - **Clean tree** — no modified, untracked or temporary file left behind.
-- **Gate 0/0/0** — `npm run check`, `npm run typecheck`, `npm run test`, `npm run build` must all
-  pass with zero errors, zero warnings, zero residual issues.
+- **Gate 0/0/0** — `npm run audit`, `npm run check`, `npm run typecheck`, `npm run test` and
+  `npm run build` must all pass with zero errors, zero warnings and zero residual issues.
 - **Tests** — unit tests for logic, property tests for the CRDT. No `.skip`/`.only` committed.
 - **Types** — strict; no `any` without a written justification.
 - **Changelog** — `CHANGELOG.md` is the one historical artifact and is **maintained by hand with every
@@ -63,11 +63,12 @@ All repository content — code, identifiers, comments, docs and commit messages
 ## Commands
 
 ```sh
+npm run audit       # npm audit --audit-level=high
 npm run check       # Biome: lint + format check + import order
 npm run typecheck   # tsc --noEmit
 npm run test        # Vitest
 npm run build       # tsc -> dist/
-npm run gate        # all of the above
+npm run gate        # all of the above, the audit first
 ```
 
 ## Git
@@ -89,8 +90,9 @@ runs CI only.
   required reviewers, so the publish is automatic. It installs with `--ignore-scripts` because it
   holds the OIDC token, and verifies the packed `bin` entry points before publishing.
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
-- The version lives only in `package.json` and `.release-please-manifest.json`; bumps follow
-  Conventional Commits (`fix` → patch, `feat` → minor, breaking → minor while 0.x).
+- release-please bumps every versioned artifact — `package.json`, `.release-please-manifest.json`,
+  `server.json` (both version fields) and `mcpb/manifest.json` — from Conventional Commits
+  (`fix` → patch, `feat` → minor, breaking → major now that the project is past 1.0).
 - Changes to `.github/workflows/` and the release configuration need the owner's approval.
 
 See the `server-noonien releases` skill for the step-by-step procedure.

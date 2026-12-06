@@ -85,8 +85,8 @@ tool surface:
 - **Local-first and offline-friendly.** Every node reads and writes its own shard on disk and keeps
   a full local replica, so it keeps working offline; the mesh reconverges when the network returns.
 - **Drop-in for the official server.** The same nine tools, inputs and outputs, so it slots under
-  the `memory` server name with no agent changes — plus the `update_*`, `merge_entities` and
-  `read_conflicts` extensions, the operations the official nine have no equivalent for.
+  the `memory` server name with no agent changes — plus the extension tools under
+  [Tools](#tools), the operations the official nine have no equivalent for.
 
 ## Comparison
 

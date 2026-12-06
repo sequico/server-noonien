@@ -331,7 +331,7 @@ through environment variables: the shared `NOONIEN_DIR` and `NOONIEN_NODE_ID` pl
 
 - Property-based tests for the CRDT laws (idempotence, commutativity, associativity, convergence),
   and that compaction preserves the merged graph.
-- Unit tests for the fold, the shard log and the nine operations, including the incremental shard
+- Unit tests for the fold, the shard log and the six operations, including the incremental shard
   cache, HLC ordering, cross-shard compaction and the case where a peer recovers the local shard
   while the server is running.
 - Integration tests that drive the real serving entry (`serveStdio`) over an in-memory transport and

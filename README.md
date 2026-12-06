@@ -866,8 +866,6 @@ them._
 - [`docs/plan.md`](docs/plan.md) — architecture and design decisions.
 - [`docs/wayforward/scaling.md`](docs/wayforward/scaling.md) — the forward-looking plan for 1,000 /
   10,000 nodes.
-- [`docs/wayforward/tools.md`](docs/wayforward/tools.md) — the forward-looking plan for the tool
-  extensions.
 - [`docs/protocol.md`](docs/protocol.md) — the `nooniend` wire protocol: transport, messages, limits and
   security.
 - [`docs/paper.md`](docs/paper.md) — the technical report: the model, the tombstone-collection

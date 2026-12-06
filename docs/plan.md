@@ -357,7 +357,7 @@ sharing across machines, the configuration tables, how the CRDT and compaction w
 compatibility and security. This document is the architecture and the design decisions behind it, the
 tool surface, the CLI, distribution, testing and the current state; work that is explicitly
 forward-looking is kept under a `## Planned:` heading, labelled as such. The wire protocol, the frozen
-report and the forward-looking plans are the other documents listed in the README's
+report and the forward-looking plan are the other documents listed in the README's
 [Documentation](../README.md#documentation) section, which is the one index of them.
 
 ## Planned: inspection tooling

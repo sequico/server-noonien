@@ -927,7 +927,7 @@ them._
   [`docs/references.bib`](docs/references.bib) (frozen at release 1.0.0; the report is © Sequi
   Company under CC BY 4.0 — see [`NOTICE`](NOTICE)).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute.
-- [Sharing agent memory across machines without a server (or merge conflicts)](https://dev.to/sequico/sharing-agent-memory-across-machines-without-a-server-or-merge-conflicts-18gn)
+- [One MCP memory across your machines, with no server and no merge conflicts](https://dev.to/sequico/one-mcp-memory-across-your-machines-with-no-server-and-no-merge-conflicts-390e)
   — the dev.to write-up: the problem, the model, the demo and the 21-tool surface.
 - [GitHub Discussions](https://github.com/sequico/server-noonien/discussions) — questions, ideas and
   show-and-tell.

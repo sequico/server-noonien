@@ -12,10 +12,11 @@ const WORD = /[\p{L}\p{N}]+/gu
  * not have to appear as one string anywhere.
  */
 export function terms(query: string): string[] {
-  return query.toLowerCase().match(WORD) ?? []
+  return words(query)
 }
 
-function words(text: string): string[] {
+/** The lowercased words of a text, the unit both search and duplicate detection compare. */
+export function words(text: string): string[] {
   return text.toLowerCase().match(WORD) ?? []
 }
 

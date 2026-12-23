@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { words } from "./search.js"
 import type { Entity } from "./types.js"
-
-const WORD = /[\p{L}\p{N}]+/gu
 
 /** Suffixes that say what a thing is, not which one it is (`nooniend.service`). */
 const SUFFIXES = new Set(["service", "server", "daemon", "svc"])
@@ -16,20 +15,21 @@ const SUFFIXES = new Set(["service", "server", "daemon", "svc"])
  * alike for the wrong reason.
  */
 export function normaliseName(name: string): string {
-  const text = name
-    .normalize("NFD")
-    .replace(/\p{M}+/gu, "")
-    .toLowerCase()
-  const words = text.match(WORD) ?? []
-  while (words.length > 1 && SUFFIXES.has(words[words.length - 1] ?? "")) {
-    words.pop()
+  const tokens = words(
+    name
+      .normalize("NFD")
+      .replace(/\p{M}+/gu, "")
+      .toLowerCase(),
+  )
+  while (tokens.length > 1 && SUFFIXES.has(tokens[tokens.length - 1] ?? "")) {
+    tokens.pop()
   }
-  return words.length > 0 ? words.join(" ") : name.toLowerCase()
+  return tokens.length > 0 ? tokens.join(" ") : name.toLowerCase()
 }
 
 /** The set of words a text contains, for a Jaccard comparison. */
 export function tokenSet(text: string): Set<string> {
-  return new Set(text.toLowerCase().match(WORD) ?? [])
+  return new Set(words(text))
 }
 
 /** How much two word sets overlap: 0 when either is empty. */

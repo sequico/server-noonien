@@ -15,6 +15,8 @@ version and its date.
   backend**, which no daemon owns.
 - **An inbound caller's discovery candidate is a validated `host:port`**: a malformed announced
   address is never offered to the probe set, even when its host matches the source.
+- **A legacy subscriber to a concrete `memory://changes?since=…` URI is notified** on a
+  mutation, as one subscribed to `memory://changes` already was.
 
 ## 1.4.0 (2026-12-06)
 

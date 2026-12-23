@@ -1070,16 +1070,22 @@ function registerGraphSubscriptions(server: McpServer): () => void {
     return {}
   })
   return () => {
-    // A legacy client is notified only for the resource it subscribed to — never
-    // because it subscribed to some other one. The modern era lets the SDK filter
-    // by the client's `subscriptions/listen` stream.
-    for (const uri of uris) {
-      if (!isModernEra(server) && !subscribers.has(uri)) {
-        continue
-      }
-      // A notification is best effort: a closed or failing transport must not
-      // surface as an unhandled rejection and crash the server process.
+    // A notification is best effort: a closed or failing transport must not surface
+    // as an unhandled rejection and crash the server process.
+    const notify = (uri: string): void => {
       void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
+    }
+    // The modern era lets the SDK filter by the client's `subscriptions/listen`
+    // stream, so the base resources are published. A legacy client is notified only
+    // for the exact resource it subscribed to — including a concrete changes-template URI.
+    if (isModernEra(server)) {
+      for (const uri of uris) {
+        notify(uri)
+      }
+      return
+    }
+    for (const uri of subscribers) {
+      notify(uri)
     }
   }
 }

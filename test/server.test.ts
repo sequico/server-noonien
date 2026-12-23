@@ -622,6 +622,19 @@ describe("memory MCP server", () => {
     })
   })
 
+  it("notifies a legacy subscriber of a concrete changes-template URI", async () => {
+    const client = start()
+    await client.initialize()
+    const since = new Date(Date.now() - 60_000).toISOString()
+    const uri = `memory://changes?since=${encodeURIComponent(since)}`
+    await client.request("resources/subscribe", { uri })
+    const notified = client.nextNotification("notifications/resources/updated")
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    expect(await notified).toEqual({ uri })
+  })
+
   it("serves the changes window as a resource and a template, and reads both", async () => {
     const client = start()
     await client.initialize()

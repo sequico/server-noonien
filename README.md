@@ -920,6 +920,9 @@ them._
 - [`docs/plan.md`](docs/plan.md) — architecture and design decisions.
 - [`docs/wayforward/scaling.md`](docs/wayforward/scaling.md) — the forward-looking plan for 1,000 /
   10,000 nodes.
+- [`docs/wayforward/v2.md`](docs/wayforward/v2.md) — the forward-looking plan for release 2.0.0: as-of
+  reads, filtered watch, provenance and TTL, a checkpointed fold, scopes, hybrid retrieval,
+  Streamable HTTP and restore.
 - [`docs/protocol.md`](docs/protocol.md) — the `nooniend` wire protocol: transport, messages, limits and
   security.
 - [`docs/paper.md`](docs/paper.md) — the technical report: the model, the tombstone-collection

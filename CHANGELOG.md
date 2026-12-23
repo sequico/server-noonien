@@ -7,6 +7,11 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **A shard object with a multipart ETag reads and stats normally**; only a conditional write
+  refuses the unusable token, instead of one such object failing every read.
+
 ## 1.4.0 (2026-12-06)
 
 - **A mutation that writes nothing no longer announces an update**: `resources/updated` is sent only

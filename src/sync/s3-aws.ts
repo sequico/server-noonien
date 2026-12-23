@@ -36,7 +36,7 @@ function isPreconditionFailed(error: unknown): boolean {
  * both fail loudly rather than guarding a write with a token that can never match.
  */
 export function requireEtag(key: string, etag: string | undefined): string {
-  if (etag === undefined) {
+  if (etag === undefined || etag === "") {
     throw new Error(`object ${key} has no ETag; conditional writes need a version token`)
   }
   if (etag.includes("-")) {
@@ -82,7 +82,9 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
       try {
         const object = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }))
         const content = object.Body === undefined ? "" : await object.Body.transformToString()
-        return { content, version: requireEtag(key, object.ETag) }
+        // The raw token, like `head`: reading a shard must not depend on the token being
+        // usable in a conditional write. The write path refuses an unusable one.
+        return { content, version: object.ETag ?? "" }
       } catch (error) {
         if (isS3NotFound(error)) {
           return undefined
@@ -109,12 +111,13 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
 
     async putConditional(key: string, content: string, version: string | undefined) {
       try {
+        const etag = version === undefined ? undefined : requireEtag(key, version)
         await client.send(
           new PutObjectCommand({
             Bucket: config.bucket,
             Key: key,
             Body: content,
-            ...(version === undefined ? { IfNoneMatch: "*" } : { IfMatch: version }),
+            ...(etag === undefined ? { IfNoneMatch: "*" } : { IfMatch: etag }),
           }),
         )
         return true

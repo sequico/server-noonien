@@ -210,4 +210,24 @@ describe("collectionDecision", () => {
     expect(owned).toMatchObject({ allowed: false, contradicted: false, daemon: true })
     expect(owned.reason).toMatch(/daemon/)
   })
+
+  it("ignores a local daemon knowledge file when the backend is s3", async () => {
+    // nooniend replicates a directory only: a leftover file in NOONIEN_DIR cannot own an
+    // object-store store, so it must not keep an s3 node from collecting its own shards.
+    const directory = await tempDirectory()
+    await writeFile(join(directory, ".nooniend-peers.json"), "{}")
+    const config = loadConfig({
+      NOONIEN_BACKEND: "s3",
+      NOONIEN_S3_BUCKET: "b",
+      NOONIEN_DIR: directory,
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_GC: "true",
+    })
+    expect(await collectionDecision(config, new ShardLog(new MemoryBackend(), "n1"))).toEqual({
+      allowed: true,
+      reason: undefined,
+      contradicted: false,
+      daemon: false,
+    })
+  })
 })

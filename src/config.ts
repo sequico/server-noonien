@@ -194,7 +194,9 @@ export async function collectionDecision(
   if (config.backend === "memory") {
     return { allowed: true, reason: undefined, contradicted: false, daemon: false }
   }
-  if (await hasPeerKnowledge(config.directory)) {
+  // A daemon owns a local directory, never an object store; a stray knowledge file in
+  // the default directory must not stop an s3 node from maintaining its shards.
+  if (config.backend === "file" && (await hasPeerKnowledge(config.directory))) {
     return {
       allowed: false,
       contradicted: false,

@@ -11,6 +11,8 @@ version and its date.
 
 - **A shard object with a multipart ETag reads and stats normally**; only a conditional write
   refuses the unusable token, instead of one such object failing every read.
+- **A leftover daemon knowledge file in `NOONIEN_DIR` no longer blocks maintenance on the `s3`
+  backend**, which no daemon owns.
 
 ## 1.4.0 (2026-12-06)
 

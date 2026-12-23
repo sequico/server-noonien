@@ -1,0 +1,23 @@
+title: "[Q&A] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for asking. Please do not include secrets or private memory data.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what have you tried?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: server-noonien version
+      placeholder: 1.4.0
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: Client, backend (file, s3 or nooniend) and NOONIEN_* variables. Never paste secrets.

@@ -1,0 +1,18 @@
+title: "[Show and tell] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Show how you run server-noonien, a client integration, a topology, or something you built with it.
+  - type: textarea
+    id: story
+    attributes:
+      label: What you built or run
+      description: The setup, the clients, and what works well or does not.
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: Links and configuration
+      description: Public links and the relevant configuration (never secrets).

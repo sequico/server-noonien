@@ -27,6 +27,7 @@ reachability over a VPN or a LAN.
 - [Why server-noonien](#why-server-noonien)
   - [The problem](#the-problem)
   - [How server-noonien solves it](#how-server-noonien-solves-it)
+- [Demo](#demo)
 - [Comparison](#comparison)
 - [The three commands](#the-three-commands)
 - [Share across machines](#share-across-machines)
@@ -87,6 +88,17 @@ tool surface:
 - **Drop-in for the official server.** The same nine tools, inputs and outputs, so it slots under
   the `memory` server name with no agent changes — plus the extension tools under
   [Tools](#tools), the operations the official nine have no equivalent for.
+
+## Demo
+
+Two machines write their own shards into one shared folder; a read folds them into one graph — no
+merge step and no conflicts:
+
+![Two machines writing separate shards, then one read folding them into one graph](docs/demo.gif)
+
+The recording runs the shipped 1.4.0 CLI. Each node keeps writing only its own `<node>.jsonl`;
+replace the shared folder with the `s3` backend or remove it altogether with `nooniend`
+([Share across machines](#share-across-machines)).
 
 ## Comparison
 
@@ -160,8 +172,49 @@ npx -y server-noonien                          # the stdio command the client ru
 claude mcp add memory -- npx -y server-noonien # register it with Claude Code as the `memory` server
 ```
 
-Point your client at it; it works on one machine out of the box, and [sharing across
-machines](#share-across-machines) is the next step. In OpenCode (V2):
+Install it in a client:
+
+- **Claude Code** — `claude mcp add memory -- npx -y server-noonien`
+- **Claude Desktop** — install the `.mcpb` bundle from
+  [Releases](https://github.com/sequico/server-noonien/releases/latest) (drag it into Claude
+  Desktop), or add the `mcpServers` entry below
+- **Cursor** —
+  [Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=memory&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInNlcnZlci1ub29uaWVuIl0sImVudiI6eyJOT09OSUVOX0RJUiI6In4vLm5vb25pZW4ifX0%3D)
+  or add the `mcpServers` entry below
+- **VS Code** —
+  `code --add-mcp '{"name":"memory","command":"npx","args":["-y","server-noonien"],"env":{"NOONIEN_DIR":"~/.noonien"}}'`
+  or add the `servers` entry below
+- **OpenCode** — add the config block below
+
+`claude_desktop_config.json` (Claude Desktop) or `~/.cursor/mcp.json` (Cursor):
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "command": "npx",
+      "args": ["-y", "server-noonien"],
+      "env": { "NOONIEN_DIR": "~/.noonien" }
+    }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json` or the user `mcp.json`):
+
+```json
+{
+  "servers": {
+    "memory": {
+      "command": "npx",
+      "args": ["-y", "server-noonien"],
+      "env": { "NOONIEN_DIR": "~/.noonien" }
+    }
+  }
+}
+```
+
+OpenCode (V2):
 
 ```jsonc
 {
@@ -178,8 +231,9 @@ machines](#share-across-machines) is the next step. In OpenCode (V2):
 }
 ```
 
-Other clients wrap the same command and environment in their own envelope; from a clone the command
-is `["node", "/path/to/server-noonien/dist/index.js"]`. Because the nine drop-in tools keep the same
+Point your client at it; it works on one machine out of the box, and [sharing across
+machines](#share-across-machines) is the next step. From a clone the command is
+`["node", "/path/to/server-noonien/dist/index.js"]`. Because the nine drop-in tools keep the same
 names, inputs and outputs, you can replace the `memory` server entry with `server-noonien` and change
 nothing else.
 
@@ -873,6 +927,8 @@ them._
   [`docs/references.bib`](docs/references.bib) (frozen at release 1.0.0; the report is © Sequi
   Company under CC BY 4.0 — see [`NOTICE`](NOTICE)).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute.
+- [GitHub Discussions](https://github.com/sequico/server-noonien/discussions) — questions, ideas and
+  show-and-tell.
 - [`AGENTS.md`](AGENTS.md) — the project rules for contributors and agents.
 - [`SECURITY.md`](SECURITY.md) — security policy and how to report a vulnerability.
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) — the community code of conduct.

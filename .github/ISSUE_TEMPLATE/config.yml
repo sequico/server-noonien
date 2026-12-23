@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Questions, ideas and show and tell
+    url: https://github.com/sequico/server-noonien/discussions
+    about: Ask a question, propose an idea, or show what you built with server-noonien.
   - name: Security report
     url: https://github.com/sequico/server-noonien/security/policy
     about: Report a vulnerability privately, never in a public issue.

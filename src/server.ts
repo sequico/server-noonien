@@ -783,7 +783,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Resolve Conflict",
       description:
-        "Settle an element that more than one machine has written: keep it or drop it with a stamp newer than anything in the log, so the decision wins on every node as the change propagates. Use it after read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. An element that already stands as you ask is left untouched and reported as unchanged, because every write is durable history. An observation needs the entity to exist, and a relation both of its endpoints, exactly as when they were created.",
+        "Settle an element that more than one machine has written: keep it or drop it with a fresh stamp that orders after the operations this node has seen, so the decision wins on every node as the change propagates. A stamp further ahead than the clock-skew bound is clamped, so a member with an extreme clock can still win. Use it after read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. An element that already stands as you ask is left untouched and reported as unchanged, because every write is durable history. An observation needs the entity to exist, and a kept relation both of its endpoints, exactly as when they were created.",
       inputSchema: z.object({
         elements: z
           .array(

@@ -62,8 +62,8 @@ the operations routes use `application/x-ndjson`.
 | ------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET`  | `/health`                    | Liveness: `{"status":"ok"}`.                                                                                                                                                                          |
 | `GET`  | `/info`                      | This node's entry (`node`, `address`, `version`), the protocol revision (`protocol`) and the advertised `capabilities`.                                                                               |
-| `GET`  | `/peers`                     | The peer set with live health: `{"peers":[{"node","address","version","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                                                       |
-| `GET`  | `/membership`                | The peer set without health — the payload nodes gossip: `{"peers":[{"node","address","version"}]}`.                                                                                                   |
+| `GET`  | `/peers`                     | The peer set with live health, the local node included: `{"peers":[{"node","address","version","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                              |
+| `GET`  | `/membership`                | The peer set without health, the local node included — the payload nodes gossip: `{"peers":[{"node","address","version"}]}`.                                                                          |
 | `GET`  | `/status`                    | Summary: `{"node","version","protocol","uptimeSec","shards","peers":{"total","alive","suspect","dead"}}` (peer counts exclude the local node).                                                        |
 | `GET`  | `/graph`                     | The whole knowledge graph folded from the replicas on disk: `{"entities","relations"}`. Above 50 000 operations it answers `413` and asks for the shards, which serve the same data a page at a time. |
 | `GET`  | `/shards`                    | Per-shard summaries: `{"shards":[{"node","count","maxSeq","generation"}]}`.                                                                                                                           |
@@ -121,8 +121,9 @@ last sequence received, so a shard larger than one response is pulled page by pa
 - **Push on change + anti-entropy.** A local change triggers a reconciliation, and a periodic round
   (`NOONIEND_INTERVAL`) reconciles every reachable peer. Operations are idempotent, so a lost or
   duplicated delivery is harmless — completeness, not exactly-once, is the contract.
-- **Batching.** A push is split into bounded requests (each batch ≤ 8 MiB) so a large delta transfers
-  as several requests rather than one that exceeds the server's body cap.
+- **Batching.** A push is split into bounded requests of about 8 MiB so a large delta transfers as
+  several requests rather than one that exceeds the server's body cap; a single operation larger than
+  8 MiB travels alone, up to the 64 MiB body cap.
 - **Digest reconciliation.** At or above a shard-count threshold, a node that advertises the `digest`
   capability reconciles through the fixed-size digest instead of the full shard list: it compares the
   digest, fetches only the buckets whose hash differs (`?buckets=…`), and falls back to the plain
@@ -144,7 +145,7 @@ last sequence received, so a shard larger than one response is pulled page by pa
 | ---------------------------------------------- | --------------------------------- |
 | Pushed request body                            | 64 MiB (`64 × 1024 × 1024` bytes) |
 | Single operation                               | 64 MiB                            |
-| Push batch (client)                            | 8 MiB                             |
+| Push batch (client)                            | 8 MiB (one larger operation)      |
 | Response the client buffers                    | 64 MiB                            |
 | Entries in one list (`/membership`, `/shards`) | 10 000                            |
 | Capabilities in `/info`                        | 64                                |

@@ -17,6 +17,9 @@ version and its date.
   address is never offered to the probe set, even when its host matches the source.
 - **A legacy subscriber to a concrete `memory://changes?since=…` URI is notified** on a
   mutation, as one subscribed to `memory://changes` already was.
+- **The `resolve_conflict` description and the protocol limits state the real behaviour**: the
+  clock-skew clamp can still lose to an extreme clock, a push batch is 8 MiB except one larger
+  operation, and `/peers` and `/membership` include the local node.
 
 ## 1.4.0 (2026-12-06)
 

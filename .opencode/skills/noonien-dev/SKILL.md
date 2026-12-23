@@ -23,11 +23,11 @@ src/diagnostics.ts  the single stderr channel
 src/metrics.ts      dependency-free Prometheus registry
 src/package.ts      package identity (name/version) for `initialize`
 src/migrate.ts      official server-memory JSONL import
-src/graph/          CRDT model: types, operations (the six operations + shard.compact), hlc, codec, fold, graph
+src/graph/          CRDT model: types, operations (the six operations + shard.compact), hlc, codec, fold, graph, search, duplicates
 src/store/          shard log: read every shard, append to and compact the local one (online)
 src/sync/           sync backends behind one interface: backend, file, s3, s3-aws, memory
 src/gossip/         daemon: address, bootstrap, collection, config, daemon, digest, exchange, hook, knowledge, membership, protocol, replica, sampler, server, transport, types
-scripts/            release preflight and the MCPB bundle (not shipped in the package)
+scripts/            release preflight, documentation link check and the MCPB bundle (not shipped in the package)
 test/               Vitest: unit, integration and CRDT property tests
 docs/wayforward/    forward-looking plan: scaling.md (not current state)
 ```
@@ -39,11 +39,12 @@ The package ships **three commands**: `server-noonien` (the MCP server), `noonie
 ## Commands
 
 ```sh
+npm run audit       # npm audit --audit-level=high
 npm run check       # Biome: lint + format + import order
 npm run typecheck   # tsc --noEmit
 npm run test        # Vitest (fast-check property tests live here)
 npm run build       # tsc -> dist/
-npm run gate        # all of the above
+npm run gate        # all of the above, the audit first
 
 npm run release:check   # release preflight: versions, packaged bins, changelog heading
 npm run mcpb            # build server-noonien-<version>.mcpb

@@ -754,7 +754,7 @@ batch fails. Every parameter carries a description too, so a client shows the sh
 | `update_relations`    | change the type of existing relations and/or repoint their endpoints                                     |
 | `merge_entities`      | merge an entity into another, with an optional `dryRun` that reports the consequences without writing    |
 | `read_conflicts`      | list the elements more than one author has written, with what each author left and when                  |
-| `resolve_conflict`    | settle a contested element: keep it or drop it, with a stamp newer than anything in the log              |
+| `resolve_conflict`    | settle a contested element: keep it or drop it with a fresh stamp (clamped for a far-future clock)       |
 | `read_changes`        | read only what changed in a window, with the names deleted in it                                         |
 | `find_nodes`          | search the way a query is written: every word must match, a word matches a prefix, results are ranked    |
 | `expand_nodes`        | walk out from the entities you name: every entity within `depth` hops, and the relations that touch them |

@@ -122,7 +122,7 @@ describe("retireSilentPeers", () => {
 
   it("leaves a peer with no record alone", async () => {
     // Never reached: there is nothing to materialise, and a claimed-but-unreachable
-    // node stays the conservative blank it has always been (see collection-retention.md).
+    // node gates nothing until its first exchange (see docs/plan.md, Bounded retention).
     const { knowledge, membership } = await fixture("claimed")
     retireSilentPeers({
       knowledge,

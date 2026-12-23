@@ -151,6 +151,8 @@ describe("gossip HTTP service", () => {
     for (const announce of [
       { node: "Z600", address: "127.0.0.1:9999", version: 7 },
       { node: "Z600", address: "169.254.169.254:80", version: 7 },
+      { node: "Z600", address: "127.0.0.1:9999/path", version: 7 },
+      { node: "Z600", address: "127.0.0.1:0", version: 7 },
     ]) {
       const zToAi = new HttpTransport(ai.address, undefined, 10_000, undefined, undefined, announce)
       await zToAi.info()

@@ -13,7 +13,7 @@ import { foldOperations } from "../graph/fold.js"
 import type { Operation } from "../graph/operations.js"
 import type { Metrics } from "../metrics.js"
 import { isSafeNodeId, shardName } from "../sync/backend.js"
-import { addressHost, formatHostPort } from "./address.js"
+import { addressHost, formatHostPort, isPeerAddress } from "./address.js"
 import { bucketEntries, computeDigest, DIGEST_BUCKETS } from "./digest.js"
 import type { PeerKnowledge } from "./knowledge.js"
 import type { Membership } from "./membership.js"
@@ -209,6 +209,7 @@ function reviveCaller(
     options.inboundCandidate !== undefined &&
     !options.membership.has(node) &&
     announced?.address !== undefined &&
+    isPeerAddress(announced.address) &&
     addressHost(announced.address) === sourceHost(request)
   ) {
     options.inboundCandidate(announced.address)

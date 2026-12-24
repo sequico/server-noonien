@@ -57,7 +57,7 @@
     "prepublishOnly": "npm run gate"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.3.1",
+    "@modelcontextprotocol/server": "^2.6.0",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {

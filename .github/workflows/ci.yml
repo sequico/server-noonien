@@ -29,7 +29,7 @@ jobs:
       fail-fast: true
       # The supported range is the active LTS only (engines: >=26, .nvmrc runs it).
       matrix:
-        node: ["26"]
+        node: [ "26" ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

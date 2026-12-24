@@ -7,7 +7,7 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 1.4.2 (2026-12-24)
 
 - **Node.js 26 or later is required** (the active LTS; the type toolchain and CI run on Node 26).
 - **npm does not enforce the Node 26 baseline on install** (`engine-strict=false`): a builder on an

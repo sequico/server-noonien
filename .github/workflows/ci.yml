@@ -27,10 +27,9 @@ jobs:
       contents: read
     strategy:
       fail-fast: true
-      # The full supported range on main (engines: >=22, .nvmrc runs the LTS); a
-      # single LTS while reviewing a pull request.
+      # The supported range is the active LTS only (engines: >=26, .nvmrc runs it).
       matrix:
-        node: ${{ fromJSON(github.event_name == 'pull_request' && '["24"]' || '["22","24","26"]') }}
+        node: ["26"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -11,7 +11,7 @@
 # The build needs `typescript`, a devDependency: `--include=dev` keeps it even when
 # the surrounding environment sets NODE_ENV=production, where a plain `npm ci` would
 # strip the compiler and `npm run build` fails with `tsc: not found`.
-FROM node:24-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=dev
@@ -20,7 +20,7 @@ COPY src ./src
 RUN npm run build
 
 # Runtime stage: `dist/` plus the production dependencies only.
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./

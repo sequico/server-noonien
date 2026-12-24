@@ -9,7 +9,7 @@
 [![npm
 version](https://img.shields.io/npm/v/server-noonien.svg)](https://www.npmjs.com/package/server-noonien)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE) [![Node ≥
-22](https://img.shields.io/badge/node-%E2%89%A522-brightgreen.svg)](https://nodejs.org)
+26](https://img.shields.io/badge/node-%E2%89%A526-brightgreen.svg)](https://nodejs.org)
 
 **Shared, serverless, conflict-free memory for AI agents — with peer-to-peer sync.**
 
@@ -125,7 +125,7 @@ can reach. `nooniend` removes that requirement: it replicates the shards directl
 
 ## The three commands
 
-One npm package, **`server-noonien`**, ships **three commands** (Node.js **≥ 22**). Install it once
+One npm package, **`server-noonien`**, ships **three commands** (Node.js **≥ 26**). Install it once
 and all three land on your `PATH`:
 
 ```sh

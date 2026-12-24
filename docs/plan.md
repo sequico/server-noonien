@@ -441,6 +441,6 @@ ES modules and inline SVG; no bundler and no framework in the toolchain or the r
   channel split; and a stable watermark kept conservative across rounds. The scaling plan (partial
   replication) is in `docs/wayforward/scaling.md`.
 - **Packaging** — npm metadata and three commands (`server-noonien`, `noonien`, `nooniend`) on the
-  public npm registry; CI (Node 22/24/26) runs the gate and verifies the packed tarball; releases
+  public npm registry; CI (Node 26) runs the gate and verifies the packed tarball; releases
   are automated with **release-please** and **Trusted Publishing** — a single manual trigger opens
   and merges the Release PR, tags the version and publishes to npm, and ordinary pushes run CI only.

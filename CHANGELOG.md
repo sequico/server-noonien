@@ -7,6 +7,10 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **Node.js 26 or later is required** (the active LTS; the type toolchain and CI run on Node 26).
+
 ## 1.4.1 (2026-12-23)
 
 - **A shard object with a multipart ETag reads and stats normally**; only a conditional write

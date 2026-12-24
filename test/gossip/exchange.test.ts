@@ -5,7 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import fc from "fast-check"
+import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { computeDigest } from "../../src/gossip/digest.js"
 import { CONCURRENT_SHARDS, syncMembership, syncWith } from "../../src/gossip/exchange.js"

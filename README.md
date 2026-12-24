@@ -923,6 +923,10 @@ them._
 - [`docs/wayforward/v2.md`](docs/wayforward/v2.md) — the forward-looking plan for release 2.0.0: as-of
   reads, filtered watch, provenance and TTL, a checkpointed fold, scopes, hybrid retrieval,
   Streamable HTTP and restore.
+- [`docs/wayforward/v3.md`](docs/wayforward/v3.md) — the forward-looking plan for release 3.0.0:
+  signed operations, key hierarchy and crypto-shredding, legal hold, untrusted-content boundary,
+  idempotency and transactions, retrieval evaluation, content enrichment, graph analytics, SSO
+  authorisation, import adapters and the observability pack.
 - [`docs/protocol.md`](docs/protocol.md) — the `nooniend` wire protocol: transport, messages, limits and
   security.
 - [`docs/paper.md`](docs/paper.md) — the technical report: the model, the tombstone-collection

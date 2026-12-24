@@ -30,3 +30,6 @@ files.txt
 .env
 .env.*
 !.env.example
+
+# Git worktrees (canonical location <repo>/.worktree/<slug>)
+.worktree/

@@ -10,6 +10,9 @@ version and its date.
 ## Unreleased
 
 - **Node.js 26 or later is required** (the active LTS; the type toolchain and CI run on Node 26).
+- **npm does not enforce the Node 26 baseline on install** (`engine-strict=false`): a builder on an
+  older Node, such as Glama's Node 24 container, can still install and build; Node 26 remains the
+  baseline in `engines`, `.nvmrc`, CI and the Dockerfile.
 
 ## 1.4.1 (2026-12-23)
 

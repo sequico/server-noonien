@@ -1,0 +1,105 @@
+# Migrating from 1.x to 2.0
+
+For the 2.0 highlights first, read [What's new in 2.0](whats-new-2.0.md), then follow this
+migration guide.
+
+## At a glance
+
+1. Upgrade Node to **24 or later** (`engines.node >= 24`; development and CI
+   baseline Node 26).
+2. Run `noonien upgrade --check`, then `noonien upgrade` — the default scope
+   stays at the store root and **no shard move is needed**.
+3. Update the npm package and restart the MCP server, keeping the same
+   `NOONIEN_DIR` and `NOONIEN_NODE_ID`. Existing v1 config/environment settings
+   migrate automatically into the versioned v2 JSON file (`version: 2`) on the
+   first start, with the old file backed up as `config.json.v1.bak` and mode
+   `0600`; afterwards v1 setting environment variables are ignored and reported
+   by `status`/`doctor`.
+4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
+   extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the flat
+   1.x extension names remain callable as deprecated aliases.
+5. Mixed v1/v2 meshes keep converging default-scope graph content; v2 metadata
+   recovers through content-digest re-pull. Non-default scopes and sealed shared
+   `file`/`s3` areas require v2 on both sides.
+
+```sh
+npm install -g server-noonien@latest
+noonien upgrade --check
+noonien upgrade
+noonien doctor
+```
+
+## Step by step
+
+1. **Node 24 or later** is accepted (`engines.node >= 24`); Sequi Company develops and runs CI
+   on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
+2. **Your store needs no shard move.** The default scope still lives at the store root; run
+   `noonien upgrade --check` to validate the layout, then `noonien upgrade` to create the `scopes/`
+   container when you use a non-default `NOONIEN_SCOPE`.
+3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
+   v1 peers ignore the new metadata operations and continue converging graph content. Metadata
+   (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is restored on v2
+   peers by the normal replication, though a v1
+   relay may drop it until upgraded. Non-default scopes need the `scopes` capability and are refused
+   for v1 peers. A sealed shared `file`/`s3` area requires every writer on that area to be v2;
+   sealing a node-local store behind `nooniend` keeps mixed meshes compatible.
+4. **Two 2.2.4 alignments are in by default**: `create_entities` deduplicates repeated observations
+   inside one entity, and `create_relations` returns skipped relations plus a notice. The nine tools
+   keep their names, inputs and outputs otherwise.
+5. **New opt-in features**: Streamable HTTP (`--transport streamable-http`), tool profiles
+   (`NOONIEN_PROFILE`), encryption at rest (`NOONIEN_KEY_FILE` or `keyring:<name>`), active
+   retention (`NOONIEN_RETENTION=enforce`), quotas and the client SDK package. Nothing becomes
+   mandatory for a basic drop-in setup.
+
+## Extension tools: flat 1.x names → grouped 2.0 tools
+
+The nine drop-in tools are untouched. The extension surface is grouped into three tools with a
+required `action` field; the old flat names — `attach_blob` included — stay **callable** as
+deprecated aliases (never listed in `tools/list`) and return their legacy result shape, so an
+existing 1.x client that calls them keeps working unchanged. New clients should use the grouped
+form:
+
+| 1.x extension tool    | 2.0 tool and action                         |
+| --------------------- | ------------------------------------------- |
+| `find_nodes`          | `noonien_find` action `find_nodes`          |
+| `expand_nodes`        | `noonien_find` action `expand_nodes`        |
+| `read_conflicts`      | `noonien_find` action `read_conflicts`      |
+| `read_history`        | `noonien_find` action `read_history`        |
+| `read_changes`        | `noonien_find` action `read_changes`        |
+| `update_entities`     | `noonien_edit` action `update_entities`     |
+| `update_observations` | `noonien_edit` action `update_observations` |
+| `update_relations`    | `noonien_edit` action `update_relations`    |
+| `set_observations`    | `noonien_edit` action `set_observations`    |
+| `merge_entities`      | `noonien_edit` action `merge_entities`      |
+| `resolve_conflict`    | `noonien_decide` action `resolve_conflict`  |
+| `attach_blob`         | `noonien_edit` action `attach_blob`         |
+
+Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
+`noonien_decide` are write. `NOONIEN_TOOLS` accepts a deprecated name and resolves it to its group.
+
+## Mixed v1/v2 compatibility matrix
+
+| What                                                      | v1 peer / client                                                                        | v2 peer / client                                                                     |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Default-scope shards and graph ops                        | works unchanged                                                                         | works unchanged                                                                      |
+| Protocol revision and routes                              | revision `1`, existing routes                                                           | additive capabilities, same routes, `?scope=`                                        |
+| Nine drop-in tools                                        | exact                                                                                   | exact                                                                                |
+| Extension tools                                           | flat names (deprecated aliases still accepted)                                          | grouped tools; old names callable but unlisted                                       |
+| v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored by a v1 relay; recovered on v2 via contentDigest re-pull and normal replication | replicated, folded and enforced                                                      |
+| Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                                  | markers, acks and digest re-pull propagate them                                      |
+| Non-default scopes                                        | refused (`scopes` capability absent)                                                    | served under `scopes/<name>/` with certificate grants                                |
+| Sealed shared `file`/`s3` area                            | not supported (v1 cannot read sealed lines)                                             | requires every writer on that area to be v2                                          |
+| Node-local sealed store behind `nooniend`                 | compatible: v2 daemon transfers ordinary ops                                            | sealed at rest, decrypted for transfer over mTLS                                     |
+| Logging                                                   | legacy era supports logging                                                             | logging on both eras                                                                 |
+| Transaction tags and idempotency records                  | v1 ignores/strips additive `tx`/`idempotency` fields and applies ordinary operations    | v2 applies complete multi-op transactions all-or-nothing and records idempotency LWW |
+| Settings JSON v2                                          | env/config settings are migration inputs                                                | one `version: 2` JSON file; v1 env variables ignored after migration with a hint     |
+
+If a v1 relay drops metadata, either route around it (v2 peers reconcile directly) or upgrade the
+relay: contentDigest differences trigger a recovery re-pull from a v2 holder, and purge markers are
+re-delivered until acknowledged.
+
+## Upgrading the CLI and MCP client
+
+Update the installed package, restart the MCP server and keep the same `NOONIEN_DIR` and
+`NOONIEN_NODE_ID`. The existing client configuration keeps working; the snippets in
+[`clients.md`](clients.md) show the current forms.

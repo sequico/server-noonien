@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe, expect, it } from "vitest"
-import { advancedWatermark, fillStableWatermark } from "../../src/gossip/daemon.js"
+import { advancedWatermark, fillStableWatermark, stableRemotes } from "../../src/gossip/daemon.js"
+import { Membership } from "../../src/gossip/membership.js"
 import type { ShardSummary } from "../../src/gossip/types.js"
 
 function shard(node: string, maxSeq: number): ShardSummary {
@@ -65,5 +66,27 @@ describe("fillStableWatermark", () => {
     )
     expect(stable.get("a")).toBe(1)
     expect(replicated).toBe(1)
+  })
+
+  it("includes every contactable peer even when fanout samples only some", () => {
+    const membership = new Membership({
+      self: { node: "self", address: "self:1", version: 1 },
+      suspectAfter: 3,
+      deadAfter: 6,
+      deadRetryMs: 300_000,
+      membershipTtlMs: 604_800_000,
+    })
+    membership.seed([
+      { node: "b", address: "b:1", version: 1 },
+      { node: "c", address: "c:1", version: 1 },
+    ])
+    const remotes = stableRemotes(membership.contactable(), membership, "default", {
+      frontier: (node) =>
+        node === "b" ? new Map([["a", 1]]) : node === "c" ? new Map([["a", 2]]) : undefined,
+    })
+    expect(remotes).toHaveLength(2)
+    const stable = new Map<string, number>()
+    expect(fillStableWatermark(stable, [shard("a", 2)], remotes)).toBe(0)
+    expect(stable.get("a")).toBe(1)
   })
 })

@@ -45,6 +45,10 @@ describe("read_changes", () => {
     expect(changes.entities.map((entity) => entity.name)).toEqual(
       expect.arrayContaining(["Ada", "Bob"]),
     )
+    await expect(graph.changes(new Date("invalid"))).rejects.toThrow(/since must be/)
+    await expect(graph.changes(undefined, { until: new Date("invalid") })).rejects.toThrow(
+      /until must be/,
+    )
   })
 })
 
@@ -76,6 +80,18 @@ describe("find_nodes", () => {
     expect(found.entities[0]?.name).toBe(late)
   })
 
+  it("requires a key and value filter to match the observation value", async () => {
+    const { graph } = newGraph()
+    await graph.createEntities([
+      { name: "Bare", entityType: "person", observations: ["role"] },
+      { name: "Analyst", entityType: "person", observations: ["role: analyst"] },
+    ])
+    const match = await graph.findNodes("", { key: "role", value: "analyst" })
+    expect(match.entities.map((entity) => entity.name)).toEqual(["Analyst"])
+    const empty = await graph.findNodes("", { key: "role", value: "" })
+    expect(empty.entities.map((entity) => entity.name)).toEqual(["Bare"])
+  })
+
   it("ranks a name hit above an observation hit", async () => {
     const { graph } = newGraph()
     await seed(graph)
@@ -84,6 +100,22 @@ describe("find_nodes", () => {
     ])
     const found = await graph.findNodes("London")
     expect(found.entities[0]?.name).toBe("London notes")
+  })
+
+  it("orders by the newest touching operation when sort is recent", async () => {
+    const { graph } = newGraph()
+    await graph.createEntities([
+      { name: "First", entityType: "note", observations: ["state: initial"] },
+      { name: "Second", entityType: "note", observations: ["state: initial"] },
+    ])
+    await graph.addObservations([{ entityName: "First", contents: ["state: updated"] }])
+    const recent = await graph.findNodes("", { sort: "recent" })
+    expect(recent.entities.map((entity) => entity.name)).toEqual(["First", "Second"])
+    expect(recent.entities[0]).toMatchObject({ changedBy: "n1" })
+    expect(recent.entities[0]?.updatedAt).toEqual(expect.any(String))
+    const relevance = await graph.findNodes("", { sort: "relevance" })
+    expect(relevance.entities.map((entity) => entity.name)).toEqual(["First", "Second"])
+    expect(relevance.entities[0]?.changedBy).toBe("n1")
   })
 })
 
@@ -101,6 +133,21 @@ describe("expand_nodes", () => {
     const capped = await graph.expandNodes(["Bob"], { depth: 2, limit: 1 })
     expect(capped.entities).toHaveLength(1)
     expect(capped.truncated).toBe(true)
+  })
+
+  it("traverses and returns only the requested relation types", async () => {
+    const { graph } = newGraph()
+    await seed(graph)
+    await graph.createRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+    const expanded = await graph.expandNodes(["Ada"], {
+      depth: 2,
+      relationTypes: ["knows"],
+    })
+    expect(expanded.entities.map((entity) => entity.name)).toEqual(["Ada", "Bob"])
+    expect(expanded.relations.map((relation) => relation.relationType)).toEqual(["knows"])
+    const none = await graph.expandNodes(["Ada"], { depth: 2, relationTypes: [] })
+    expect(none.entities.map((entity) => entity.name)).toEqual(["Ada"])
+    expect(none.relations).toEqual([])
   })
 })
 
@@ -128,6 +175,44 @@ describe("resolve_conflict", () => {
       "observation.delete",
       "relation.add",
     ])
+  })
+
+  it("records a settle marker for a contested element", async () => {
+    const backend = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(backend, "n1"))
+    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    await one.appendDrafts([
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { type: "observation.add", entityName: "Ada", content: "math" },
+    ])
+    await two.appendDrafts([{ type: "observation.add", entityName: "Ada", content: "math" }])
+    expect((await one.conflicts()).conflicts).toHaveLength(1)
+    const resolved = await one.resolveConflicts([
+      { entityName: "Ada", content: "math", keep: true },
+    ])
+    expect(resolved.results[0]?.changed).toBe(true)
+    expect((await one.conflicts()).conflicts).toEqual([])
+    expect(
+      (await one.readOperations()).some((operation) => operation.type === "conflict.settle"),
+    ).toBe(true)
+  })
+
+  it("applies contradictory batch entries in order", async () => {
+    const backend = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(backend, "n1"))
+    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    await one.appendDrafts([
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { type: "observation.add", entityName: "Ada", content: "math" },
+    ])
+    await two.appendDrafts([{ type: "observation.add", entityName: "Ada", content: "math" }])
+    await one.resolveConflicts([
+      { entityName: "Ada", content: "math", keep: false },
+      { entityName: "Ada", content: "math", keep: true },
+    ])
+    const entity = (await one.openNodes(["Ada"])).entities[0]
+    expect(entity?.observations).toContain("math")
+    expect((await one.conflicts()).conflicts).toEqual([])
   })
 
   it("drops a relation and refuses to keep one with a missing endpoint", async () => {
@@ -174,6 +259,34 @@ describe("set_observations", () => {
     expect(read.entities[0]?.observations).toContain("version: 1.2")
   })
 
+  it("checks key preconditions against visible operations only", async () => {
+    const { graph } = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["version: 1.2"] },
+    ])
+    const added = (await graph.readOperations()).find(
+      (operation) => operation.type === "observation.add",
+    )
+    expect(added).toBeDefined()
+    await graph.deleteObservations([{ entityName: "Ada", observations: ["version: 1.2"] }])
+    const deleted = (await graph.readOperations()).find(
+      (operation) => operation.type === "observation.delete",
+    )
+    expect(deleted).toBeDefined()
+    await graph.appendDrafts([
+      {
+        type: "purge.marker",
+        markerId: "purge-delete",
+        targets: { opIds: [deleted?.id ?? ""], digests: [] },
+        createdAt: new Date().toISOString(),
+      },
+    ])
+    const result = await graph.setObservations([
+      { entityName: "Ada", key: "version", value: "1.2", confirm: true, version: added?.id },
+    ])
+    expect(result.results[0]).toMatchObject({ action: "unchanged", confirmed: true })
+  })
+
   it("refuses a key that contains a colon and a space, and a missing entity", async () => {
     const { graph } = newGraph()
     await seed(graph)
@@ -198,22 +311,70 @@ describe("read_history", () => {
     const ordered = entries.map((entry) => entry.ts)
     expect([...ordered].sort().reverse()).toEqual(ordered)
   })
-})
 
-describe("find_duplicates", () => {
-  it("proposes a normalised-name pair and a content pair", async () => {
+  it("filters observation history by content or key across entities", async () => {
+    const { graph } = newGraph()
+    await seed(graph)
+    await graph.addObservations([
+      { entityName: "Ada", contents: ["status: active"] },
+      { entityName: "Bob", contents: ["status: paused"] },
+    ])
+    const byContent = await graph.history({ content: "engineer" })
+    expect(byContent.entries.map((entry) => entry.entityName)).toEqual(["Bob"])
+    expect(byContent.entries[0]?.detail).toBe("engineer")
+    const byKey = await graph.history({ key: "status" })
+    expect(byKey.entries.map((entry) => entry.detail)).toEqual(["status: paused", "status: active"])
+    const scoped = await graph.history({ entityNames: ["Ada"], content: "engineer" })
+    expect(scoped.entries).toEqual([])
+    await expect(graph.history({})).rejects.toThrow(/entityNames, content or key/)
+  })
+
+  it("filters history by an HLC-physical since/until window", async () => {
     const { graph } = newGraph()
     await graph.createEntities([
-      { name: "nooniend", entityType: "service", observations: ["replicates shards"] },
-      { name: "noonien daemon", entityType: "service", observations: ["replicates shards"] },
-      { name: "unrelated", entityType: "note", observations: ["something else"] },
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
     ])
-    const byName = await graph.findDuplicates({ threshold: 0.5 })
-    expect(byName.pairs.map((pair) => [pair.a, pair.b].sort().join("|"))).toContain(
-      ["nooniend", "noonien daemon"].sort().join("|"),
-    )
-    const byContent = await graph.findDuplicates({ by: "content", threshold: 0.5 })
-    expect(byContent.pairs.length).toBeGreaterThan(0)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const cut = new Date().toISOString()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await graph.addObservations([{ entityName: "Ada", contents: ["city: Rome"] }])
+    const after = await graph.history({ entityNames: ["Ada"], since: cut })
+    expect(after.entries.map((entry) => entry.detail)).toEqual(["city: Rome"])
+    const before = await graph.history({ entityNames: ["Ada"], until: cut })
+    expect(before.entries.map((entry) => entry.detail)).toContain("role: analyst")
+    expect(before.entries.map((entry) => entry.detail)).not.toContain("city: Rome")
+    const between = await graph.history({ content: "role: analyst", since: cut })
+    expect(between.entries).toEqual([])
+    await expect(graph.history({ entityNames: ["Ada"], since: "junk" })).rejects.toThrow(/since/)
+    await expect(graph.history({ entityNames: ["Ada"], until: "junk" })).rejects.toThrow(/until/)
+    await expect(
+      graph.history({ entityNames: ["Ada"], since: new Date().toISOString(), until: cut }),
+    ).rejects.toThrow(/after/)
+  })
+})
+
+describe("diff", () => {
+  it("reports entities and relations added, removed or changed between two cuts", async () => {
+    const { graph } = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      { name: "Bob", entityType: "person", observations: [] },
+    ])
+    await graph.createRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+    const from = new Date(Date.now() + 2)
+    await new Promise((resolve) => setTimeout(resolve, 8))
+    await graph.deleteEntities(["Bob"])
+    await graph.addObservations([{ entityName: "Ada", contents: ["city: Rome"] }])
+    await graph.createEntities([{ name: "Carol", entityType: "person", observations: [] }])
+    await graph.createRelations([{ from: "Ada", to: "Carol", relationType: "knows" }])
+    const result = await graph.diff(from, new Date())
+    expect(result.entities.added.map((entity) => entity.name)).toEqual(["Carol"])
+    expect(result.entities.removed.map((entity) => entity.name)).toEqual(["Bob"])
+    expect(result.entities.changed.map((entry) => entry.name)).toEqual(["Ada"])
+    expect(result.entities.changed[0]?.after.observations).toContain("city: Rome")
+    expect(result.relations.added).toEqual([{ from: "Ada", to: "Carol", relationType: "knows" }])
+    expect(result.relations.removed).toEqual([{ from: "Ada", to: "Bob", relationType: "knows" }])
+    await expect(graph.diff(new Date(), from)).rejects.toThrow(/after/)
   })
 })
 

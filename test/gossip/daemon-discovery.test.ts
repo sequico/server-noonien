@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { access, rm } from "node:fs/promises"
+import { access, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
+import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { type GossipHandle, startGossip } from "../../src/gossip/daemon.js"
 import { peersPath } from "../../src/gossip/knowledge.js"
+import { acquireStoreLock } from "../../src/store/lock.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
 import { createTempDirectory } from "../support/tmp.js"
@@ -47,6 +49,7 @@ async function startDaemon(
     {
       NOONIEN_DIR: directory,
       NOONIEN_NODE_ID: node,
+      NOONIEN_CONFIG_FILE: "",
       NOONIEND_LISTEN: `127.0.0.1:${port}`,
       NOONIEND_ADVERTISE: `127.0.0.1:${port}`,
       NOONIEND_PEERS: seed,
@@ -125,6 +128,83 @@ describe("discovery candidates", () => {
         blocker.close(() => resolve())
       })
     }
+  })
+
+  it("leaves no knowledge file behind when the local listener cannot start", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    const withLocal = async (): Promise<void> => {
+      await startDaemon("local-blocked", directory, port, "127.0.0.1:1", {
+        NOONIEND_LOCAL_LISTEN: "0.0.0.0:0",
+      })
+    }
+    await expect(withLocal()).rejects.toThrow(/loopback/)
+    await expect(access(peersPath(directory))).rejects.toThrow()
+  })
+
+  it("rejects a local listen value without a port", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    await expect(
+      startDaemon("local-no-port", directory, port, "127.0.0.1:1", {
+        NOONIEND_LOCAL_LISTEN: "127.0.0.1:",
+      }),
+    ).rejects.toThrow(/invalid port/)
+    await expect(access(peersPath(directory))).rejects.toThrow()
+  })
+
+  it("releases the store lock when peer knowledge cannot be loaded", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    await writeFile(peersPath(directory), "{not json\n")
+    await expect(startDaemon("corrupt-knowledge", directory, port, "127.0.0.1:1")).rejects.toThrow(
+      /corrupt peer knowledge/,
+    )
+    const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+    await lock.release()
+  })
+
+  it("does not leave a store lock when the signing key cannot be loaded", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    await expect(
+      startDaemon("missing-key", directory, port, "127.0.0.1:1", {
+        NOONIEN_KEY_FILE: join(directory, "missing.key"),
+      }),
+    ).rejects.toThrow()
+    const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+    await lock.release()
+  })
+
+  it("closes the local listener when its runtime state cannot be written", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    const notDirectory = join(directory, "not-a-directory")
+    await writeFile(notDirectory, "x\n")
+    await expect(
+      startDaemon("local-state-failed", directory, port, "127.0.0.1:1", {
+        NOONIEND_LOCAL_STATE_FILE: join(notDirectory, "daemon.json"),
+      }),
+    ).rejects.toThrow()
+    await expect(access(peersPath(directory))).rejects.toThrow()
+    const probe = createServer()
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject)
+      probe.listen(port, "127.0.0.1", () => resolve())
+    })
+    await new Promise<void>((resolve) => {
+      probe.close(() => resolve())
+    })
+  })
+
+  it("disables the local listener for any false boolean spelling", async () => {
+    const directory = await tempDirectory()
+    const stateFile = join(directory, "local-state.json")
+    await startDaemon("local-disabled", directory, await freePort(), "127.0.0.1:1", {
+      NOONIEND_LOCAL_STATUS: "false",
+      NOONIEND_LOCAL_STATE_FILE: stateFile,
+    })
+    await expect(access(stateFile)).rejects.toThrow()
   })
 
   it("never adopts a bare seed that does not answer `/info`", async () => {

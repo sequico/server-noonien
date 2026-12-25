@@ -1,0 +1,172 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { MemoryGraph } from "../src/graph/graph.js"
+import { type HttpServerHandle, startHttpServer } from "../src/http.js"
+import { effectiveEnv } from "../src/settings.js"
+import { acquireStoreLock } from "../src/store/lock.js"
+import { ShardLog } from "../src/store/log.js"
+import { MemoryBackend } from "../src/sync/memory.js"
+import { createTempDirectory } from "./support/tmp.js"
+
+const directories: string[] = []
+const handles: HttpServerHandle[] = []
+
+afterEach(async () => {
+  await Promise.all(handles.splice(0).map((handle) => handle.close()))
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
+  )
+})
+
+describe("explicit configuration reload", () => {
+  it("reapplies profile, limits and HTTP policy from a changed config file", async () => {
+    const directory = await createTempDirectory("noonien-reload-")
+    directories.push(directory)
+    const file = join(directory, "config.json")
+    await writeFile(
+      file,
+      JSON.stringify({
+        profile: "full",
+        limits: { batch: 100 },
+        http: { allowedOrigins: ["https://one.example"] },
+      }),
+      "utf8",
+    )
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: file,
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "reload-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        profile: "custom",
+        tools: ["read_graph"],
+        hygiene: "strict",
+        limits: { batch: 7 },
+        http: { allowedOrigins: ["https://two.example"] },
+      }),
+      "utf8",
+    )
+    const report = handle.reload()
+    expect(report.profile).toBe("custom")
+    expect(report.tools).toEqual(["read_graph"])
+    expect(report.limits.maxBatchEntries).toBe(7)
+    expect(report.limits.hygiene).toBe("strict")
+    expect(report.allowedOrigins).toEqual(["https://two.example"])
+
+    await writeFile(
+      file,
+      JSON.stringify({
+        profile: "read-only",
+        limits: { batch: 8 },
+      }),
+      "utf8",
+    )
+    const response = await fetch(`${handle.url}/admin/reload`, { method: "POST" })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      profile: string
+      limits: { maxBatchEntries: number }
+      allowedOrigins: string[]
+    }
+    expect(body.profile).toBe("read-only")
+    expect(body.limits.maxBatchEntries).toBe(8)
+    expect(body.allowedOrigins).toEqual([])
+
+    await writeFile(
+      file,
+      JSON.stringify({ profile: "not-a-profile", limits: { batch: 99 }, hygiene: "strict" }),
+      "utf8",
+    )
+    const refused = await fetch(`${handle.url}/admin/reload`, { method: "POST" })
+    expect(refused.status).toBe(400)
+    expect(((await refused.json()) as { error: string }).error).toContain("NOONIEN_PROFILE")
+    expect(effectiveEnv(handle.graph.env)["NOONIEN_HYGIENE"]).toBeUndefined()
+    expect(() => handle.reload()).toThrow(/NOONIEN_PROFILE/)
+  })
+
+  it("releases the store lock when graph construction fails", async () => {
+    const directory = await createTempDirectory("noonien-http-lock-")
+    directories.push(directory)
+    await expect(
+      startHttpServer({
+        env: {
+          NOONIEN_CONFIG_FILE: "",
+          NOONIEN_DIR: directory,
+          NOONIEN_NODE_ID: "http-key",
+          NOONIEN_KEY_FILE: join(directory, "missing.key"),
+        },
+        host: "127.0.0.1",
+        port: 0,
+      }),
+    ).rejects.toThrow()
+    const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+    await lock.release()
+  })
+
+  it("runs online maintenance for the HTTP server", async () => {
+    const env = {
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_BACKEND: "memory",
+      NOONIEN_NODE_ID: "http-maintenance",
+    }
+    const graph = new MemoryGraph(
+      new ShardLog(new MemoryBackend(), "http-maintenance"),
+      undefined,
+      {
+        env,
+        compactBytes: 1,
+      },
+    )
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }])
+    await graph.deleteEntities(["Ada"])
+    const handle = await startHttpServer({
+      env,
+      graph,
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const deadline = Date.now() + 2_000
+    let compacted = false
+    while (Date.now() < deadline) {
+      if ((await graph.readOperations()).some((entry) => entry.type === "shard.compact")) {
+        compacted = true
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(compacted).toBe(true)
+  })
+
+  it("releases the store lock when startup limits are invalid", async () => {
+    const directory = await createTempDirectory("noonien-http-lock-")
+    directories.push(directory)
+    await expect(
+      startHttpServer({
+        env: {
+          NOONIEN_CONFIG_FILE: "",
+          NOONIEN_DIR: directory,
+          NOONIEN_NODE_ID: "http-limits",
+          NOONIEN_LIMIT_BATCH: "0",
+        },
+        host: "127.0.0.1",
+        port: 0,
+      }),
+    ).rejects.toThrow(/NOONIEN_LIMIT_BATCH/)
+    const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+    await lock.release()
+  })
+})

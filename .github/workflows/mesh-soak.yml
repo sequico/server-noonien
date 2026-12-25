@@ -1,0 +1,38 @@
+name: Mesh soak
+
+# Nightly longer seeded soak of real loopback daemon processes (F20). The pull-request
+# smoke selection runs in ci.yml (`guarantees` job); this workflow repeats the seeded
+# scenarios over a bounded budget.
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mesh-soak
+  cancel-in-progress: true
+
+jobs:
+  soak:
+    name: mesh soak (seeded)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Seeded mesh soak
+        env:
+          MESH_ITERATIONS: "5"
+          MESH_SEED: "20261224"
+        run: npm run test:mesh

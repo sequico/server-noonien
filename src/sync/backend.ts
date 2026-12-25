@@ -59,6 +59,76 @@ export interface ShardStat {
  */
 export const NO_SHARD = "\u0000absent"
 
+/** The fingerprint of one stored object. */
+export interface ObjectStat {
+  readonly token: string
+  readonly size: number
+  readonly modifiedAt: number
+}
+
+/** One listed object: its key relative to the store root and its metadata. */
+export interface ObjectInfo extends ObjectStat {
+  readonly key: string
+}
+
+/** One object read: its bytes and metadata. */
+export interface ObjectRead extends ObjectStat {
+  readonly bytes: Uint8Array
+}
+
+/** The error an object conditional operation raises when the precondition failed. */
+export class ObjectChangedError extends Error {
+  constructor(key: string) {
+    super(`object ${key} changed during a conditional operation`)
+    this.name = "ObjectChangedError"
+  }
+}
+
+/** Raise the error an object conditional operation reports on a lost race. */
+export function objectChanged(key: string): ObjectChangedError {
+  return new ObjectChangedError(key)
+}
+
+/**
+ * The object layer's key validation: a non-empty relative path of safe segments,
+ * with no parent segment or NUL, so no caller can escape the store prefix.
+ */
+export function assertObjectKey(key: string): string {
+  if (
+    key === "" ||
+    key.startsWith("/") ||
+    key.endsWith("/") ||
+    key.includes("\u0000") ||
+    key.includes("\\") ||
+    key.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    throw new Error(`unsafe object key: ${JSON.stringify(key)}`)
+  }
+  return key
+}
+
+/**
+ * The binary-safe object primitives every built-in backend exposes next to the
+ * shard operations: state, config, quarantine and blobs live here. All writes
+ * and deletes are conditional on the token read before them.
+ */
+export interface ObjectStore {
+  /** Read an object and its fingerprint, or `undefined` when absent. */
+  getObject(key: string): Promise<ObjectRead | undefined>
+  /** Read an object's fingerprint without its body. */
+  statObject(key: string): Promise<ObjectStat | undefined>
+  /**
+   * Write an object: `expected` `undefined` means create-if-absent, a token
+   * means replace-if-that-token-still-matches. A lost precondition raises
+   * {@link ObjectChangedError}.
+   */
+  putObject(key: string, bytes: Uint8Array | string, expected: string | undefined): Promise<void>
+  /** Delete an object only while its token still matches `expected`. */
+  deleteObject(key: string, expected: string | undefined): Promise<void>
+  /** List every object whose key starts with `prefix`, sorted by key. */
+  listObjects(prefix: string): Promise<ObjectInfo[]>
+}
+
 /**
  * A sync backend is the transport for per-node shards. A shard has a single
  * writer by design: it is appended to, and rewritten only by compaction, which
@@ -66,9 +136,18 @@ export const NO_SHARD = "\u0000absent"
  * Implementing this interface is all a storage medium needs to become a
  * noonien sync target (folder, object store, ...).
  */
-export interface SyncBackend {
+export interface SyncBackend extends ObjectStore {
+  /** Which built-in backend kind this is (the object layer and state helpers read it). */
+  readonly kind: "file" | "memory" | "s3"
+  /** A view rooted at one scope: the default scope is the root, others `scopes/<name>/`. */
+  scoped(scope: string): SyncBackend
   /** Names of the shards currently present, in ascending order. */
   list(): Promise<string[]>
+  /**
+   * Optional: shard names with their stat from one listing pass (S3 uses ListObjects
+   * size/ETag instead of one HEAD per shard); callers fall back to list() + stat().
+   */
+  listShardStats?(): Promise<readonly { readonly name: string; readonly stat: ShardStat }[]>
   /** The raw content of a shard, or `undefined` when it does not exist yet. */
   read(name: string): Promise<string | undefined>
   /** A change fingerprint for a shard, or `undefined` when it does not exist. */

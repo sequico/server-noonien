@@ -171,6 +171,11 @@ const CREATE_ADA = op(
   { node: "ai", seq: 0 },
 )
 
+const CREATE_IMPORTED = op(
+  { type: "entity.create", name: "Imported", entityType: "person" },
+  { node: "ai-import", seq: 0 },
+)
+
 describe("gossip mTLS", () => {
   it("serves a peer that presents a valid client certificate", async () => {
     const server = await startNode(true)
@@ -253,6 +258,29 @@ describe("gossip mTLS", () => {
       )
       expect(response.status).toBe(200)
       expect(JSON.parse(response.body)).toEqual({ appended: 1, maxSeq: 0 })
+    } finally {
+      await server.close()
+    }
+  })
+
+  it("accepts a push for a node-owned one-off shard from that node's certificate", async () => {
+    const server = await startNode(true)
+    try {
+      const response = await rawRequest(
+        "POST",
+        `https://${server.address}/shards/ai-import/ops`,
+        clientTls(certificates.ai),
+        `${encodeOperation(CREATE_IMPORTED)}\n`,
+      )
+      expect(response.status).toBe(200)
+      expect(JSON.parse(response.body)).toEqual({ appended: 1, maxSeq: 0 })
+      const refused = await rawRequest(
+        "POST",
+        `https://${server.address}/shards/ai-import/ops`,
+        clientTls(certificates.client),
+        `${encodeOperation(CREATE_IMPORTED)}\n`,
+      )
+      expect(refused.status).toBe(403)
     } finally {
       await server.close()
     }

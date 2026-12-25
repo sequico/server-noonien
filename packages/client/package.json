@@ -1,0 +1,52 @@
+{
+  "name": "@sequico/noonien-htclient",
+  "version": "2.0.0",
+  "description": "Typed client SDK for server-noonien (MCP Streamable HTTP and in-process Node administration).",
+  "license": "MPL-2.0",
+  "author": "Sequi Company (https://sequi.company)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "noonien",
+    "client",
+    "sdk",
+    "http"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sequico/server-noonien.git",
+    "directory": "packages/client"
+  },
+  "homepage": "https://github.com/sequico/server-noonien#readme",
+  "bugs": {
+    "url": "https://github.com/sequico/server-noonien/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "peerDependencies": {
+    "server-noonien": ">=2.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

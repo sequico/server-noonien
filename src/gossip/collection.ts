@@ -49,6 +49,8 @@ export interface OffMesh {
   readonly blanket: boolean
   /** The local node's own per-author high-water marks: everything this node holds. */
   readonly local: Frontier
+  /** Optional placement seam; absent uses full-mesh placement over the resolved peers. */
+  readonly placement?: PlacementFactory | undefined
 }
 
 /**
@@ -67,7 +69,32 @@ export interface Collection {
   readonly peers: readonly (Frontier | undefined)[]
   /** The local node's own per-author high-water marks. */
   readonly local: Frontier
+  /**
+   * The placement-source seam: the gate asks this contract which replicas could
+   * contest an element. Full replication supplies every membership frontier through
+   * {@link fullMeshPlacement}; a future placement model (partial replication) can
+   * supply a subset without changing `purge.marker`/`purge.ack` or this gate's rule.
+   * Absent means the default full-mesh placement over {@link peers}.
+   */
+  readonly placement?: Placement | undefined
 }
+
+/**
+ * The replicas whose knowledge can contest an element. The full mesh returns every
+ * retained frontier; a placement model will narrow the set per element.
+ */
+export interface Placement {
+  /** The frontiers that could hold an operation on this element. */
+  contesters(ops: readonly Operation[]): readonly (Frontier | undefined)[]
+}
+
+/** The default placement for full replication: every retained frontier contests every element. */
+export function fullMeshPlacement(peers: readonly (Frontier | undefined)[]): Placement {
+  return { contesters: () => peers }
+}
+
+/** Build the placement from the resolved peer list for a round. */
+export type PlacementFactory = (peers: readonly (Frontier | undefined)[]) => Placement
 
 /**
  * The peers that must keep gating collection: the membership's known and forgotten
@@ -127,7 +154,13 @@ export function meshState(input: OffMesh): Collection {
   if (input.blanket) {
     peers.push(undefined)
   }
-  return { suspended: false, peers, local: input.local }
+  const placement = input.placement?.(peers)
+  return {
+    suspended: false,
+    peers,
+    local: input.local,
+    ...(placement === undefined ? {} : { placement }),
+  }
 }
 
 /**
@@ -200,12 +233,15 @@ export function collectable(collection: Collection, ops: readonly Operation[]): 
   if (collection.suspended) {
     return false
   }
-  return !collection.peers.some(
-    (frontier) =>
-      frontier === undefined ||
-      exceedsLocal(frontier, collection.local) ||
-      coversElement(frontier, ops),
-  )
+  const placement = collection.placement ?? fullMeshPlacement(collection.peers)
+  return !placement
+    .contesters(ops)
+    .some(
+      (frontier) =>
+        frontier === undefined ||
+        exceedsLocal(frontier, collection.local) ||
+        coversElement(frontier, ops),
+    )
 }
 
 /** Wrap a collection's knowledge state as the guard a `ShardLog.gc` consults. */

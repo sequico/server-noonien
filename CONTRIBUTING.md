@@ -18,24 +18,25 @@ contributing you agree that your contributions are licensed under the [Mozilla P
 
 ```sh
 npm install
-npm run gate       # audit + check + typecheck + test + build
+npm run gate       # audit + check + typecheck + test + build + docs:check
 ```
 
 `npm run gate` must pass with **zero errors, zero warnings and zero residual issues** on the tree
 that is pushed. It is not run after every change: work is committed in finished units and judged by
 a review as it goes, while the gate runs once before a push (and before a release) — see
-[`AGENTS.md`](AGENTS.md), which is authoritative. The five commands are `npm run audit`
+[`AGENTS.md`](AGENTS.md), which is authoritative. The six commands are `npm run audit`
 (`npm audit --audit-level=high`), `npm run check` (Biome), `npm run typecheck` (tsc), `npm run test`
-(Vitest) and `npm run build` (tsc → `dist/`). The same audit and the same commands run in CI, so a
-dependency advisory fails there even if it was not run by hand.
+(Vitest), `npm run build` (tsc → `dist/`) and `npm run docs:check` (tool/env/link accuracy). The same
+audit and the same commands run in CI, so a dependency advisory fails there even if it was not run
+by hand. Node 24 or later is supported; the development and CI baseline is Node 26 (`.nvmrc`).
 
 ## Making a change
 
 1. Keep the drop-in contract: the same nine tools as `@modelcontextprotocol/server-memory`, with the
    same names, inputs and outputs. Extensions are allowed alongside them as long as the nine stay
-   exact; the `update_*`, `merge_entities`, `read_conflicts`, `resolve_conflict`, `read_changes`,
-   `find_nodes`, `expand_nodes`, `find_duplicates`, `read_history` and `set_observations` tools are
-   the current ones.
+   exact; the current extension tools are the grouped `noonien_find`, `noonien_edit` (including the
+   `attach_blob` action) and `noonien_decide`, while the deprecated 1.x extension names remain
+   callable but unlisted.
 2. Model behaviour as CRDT operations — additive or tombstone, never an in-place mutation — and add
    or extend the property tests when a change touches merge, serialization or ordering.
 3. Add unit tests for the logic, keep the tree clean (no leftover files), and do not commit
@@ -45,7 +46,44 @@ dependency advisory fails there even if it was not run by hand.
 ## Commits and pull requests
 
 Small, conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`). Open a pull
-request against `main`; CI runs the whole gate on Node 22, 24 and 26 on `main` (Node 24 on a pull
-request), verifies the packed tarball ships the entry points, checks that every documentation link
-resolves and that the README documents every registered tool, and lints and security-checks the
-workflows. Keep a pull request focused, and describe what changed and why.
+request against `main`; CI runs the whole gate on Node 26 and Node 24 (`audit`, `check`, `typecheck`,
+`test`, `build`, `docs:check`), the docs accuracy checks (tools, resources, CLI commands,
+capabilities, routes, environment variables, client ids, links and anchors; `npm run test` owns
+snippet equality), verifies the packed tarball ships the entry points, and lints and security-checks
+the workflows. The `guarantees` job (fuzzing, benchmark thresholds and the mesh smoke selection)
+runs on the Node 26 baseline. The PR title must be a Conventional Commit because a squash merge
+uses it and release-please versions from it.
+
+Releases are automated: never run `npm publish` by hand and never create a tag or a GitHub Release.
+The manual **Release** workflow opens, gates and merges the Release PR, tags the version, publishes
+`server-noonien` and `@sequico/noonien-htclient` to npm with Trusted
+Publishing (the standalone client package after the core package) and to the MCP Registry, and attaches the
+built MCPB bundle to the GitHub Release. After publishing, only older minor/patch versions of the same
+major line are deprecated; older major lines stay installable and undeprecated
+(v1 stays available when v2 ships, v2 when v3 ships). `CHANGELOG.md` is written by hand: one line
+per release, the pending change under **Unreleased**; `npm run release:check` checks that the
+versioned artifacts, the packed tarballs and the changelog heading agree before the merge. Workflow and
+release-config changes need the owner's approval. Report security problems privately as described in
+[`SECURITY.md`](SECURITY.md), never in a public issue. Keep a pull request focused, and describe
+what changed and why.
+
+### One-time npm setup for the standalone client package
+
+npm only binds a Trusted Publisher to a package that already exists. Before the first release of
+`@sequico/noonien-htclient`, the owner bootstraps the package once from a temporary checkout of the
+release tree with a prerelease version and a `bootstrap` tag, then binds it to this repository's
+Release workflow and the `npm` environment:
+
+```sh
+npm ci && npm run build
+(cd packages/client && npm version 2.0.0-bootstrap.0 --no-git-tag-version)
+(cd packages/client && npm publish --access public --provenance=false --tag bootstrap)
+
+npm trust github @sequico/noonien-htclient \
+  --file release.yml --repo sequico/server-noonien --env npm --allow-publish
+npm trust list @sequico/noonien-htclient
+```
+
+This needs npm 11.15 or later, a logged-in owner with 2FA and write access to the `@sequico` scope;
+the temporary checkout is never committed. After that, the Release workflow publishes both packages
+with provenance; the bootstrap prerelease can be deprecated once v2 is out.

@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest"
 import { collectionGuard } from "../../src/gossip/collection.js"
 import { decodeOperations } from "../../src/graph/codec.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
-import type { Operation, OperationDraft } from "../../src/graph/operations.js"
+import { encodeHlc } from "../../src/graph/hlc.js"
+import { type Operation, type OperationDraft, operationId } from "../../src/graph/operations.js"
 import { Metrics } from "../../src/metrics.js"
 import {
   type CollectionResult,
@@ -98,20 +99,20 @@ describe("MemoryGraph", () => {
     ])
   })
 
-  it("preserves duplicate observations given at creation, like the official server", async () => {
+  it("deduplicates repeated observations in create_entities, like upstream 2.2.4", async () => {
     const graph = newGraph()
     const created = await graph.createEntities([
       { name: "Ada", entityType: "person", observations: ["x", "x", "y"] },
     ])
-    expect(created).toEqual([{ name: "Ada", entityType: "person", observations: ["x", "x", "y"] }])
-    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["x", "x", "y"])
+    expect(created).toEqual([{ name: "Ada", entityType: "person", observations: ["x", "y"] }])
+    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["x", "y"])
   })
 
-  it("removes every occurrence of a duplicated observation, then re-adds it once", async () => {
+  it("removes an observation, then re-adds it once", async () => {
     const graph = newGraph()
-    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["x", "x"] }])
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["x"] }])
     expect(await graph.deleteObservations([{ entityName: "Ada", observations: ["x"] }])).toEqual({
-      deletedCount: 2,
+      deletedCount: 1,
       missingEntities: [],
     })
     expect((await graph.readGraph()).entities[0]?.observations).toEqual([])
@@ -140,6 +141,25 @@ describe("MemoryGraph", () => {
     await expect(graph.addObservations([{ entityName: "Ghost", contents: ["x"] }])).rejects.toThrow(
       "Entity with name Ghost not found",
     )
+  })
+
+  it("counts distinct requested names and observation pairs when deleting", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["x"] },
+      { name: "Bob", entityType: "person", observations: [] },
+    ])
+    expect(
+      await graph.deleteObservations([
+        { entityName: "Ada", observations: ["x", "x"] },
+        { entityName: "Ada", observations: ["x"] },
+      ]),
+    ).toEqual({ deletedCount: 1, missingEntities: [] })
+    expect(await graph.deleteEntities(["Ada", "Ada", "Ghost", "Ghost"])).toEqual({
+      deleted: ["Ada"],
+      notFound: ["Ghost"],
+    })
+    expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Bob"])
   })
 
   it("deletes entities, their observations and their relations", async () => {
@@ -238,11 +258,11 @@ describe("MemoryGraph", () => {
     ])
   })
 
-  it("preserves duplicate observations across a rename", async () => {
+  it("preserves distinct observations and their order across a rename", async () => {
     const graph = newGraph()
-    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["x", "x"] }])
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["x", "y"] }])
     await graph.updateEntities([{ name: "Ada", newName: "Ada Lovelace" }])
-    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["x", "x"])
+    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["x", "y"])
   })
 
   it("changes an entity type alone, treating an unchanged value as applied", async () => {
@@ -462,6 +482,59 @@ describe("MemoryGraph", () => {
     expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada", "Bob"])
   })
 
+  it("does not echo precondition fields in update and merge results", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["math"] },
+      { name: "Bob", entityType: "person", observations: [] },
+    ])
+    const versions = await graph.graphVersions()
+    const obsVersion = versions.observations.get(
+      JSON.stringify(["observation-content", "Ada", "math"]),
+    )
+    const bobVersion = versions.entities.get("Bob")
+    expect(obsVersion).toBeDefined()
+    expect(bobVersion).toBeDefined()
+    expect(
+      await graph.updateObservations([
+        {
+          entityName: "Ada",
+          oldContent: "math",
+          newContent: "mathematics",
+          version: obsVersion,
+        },
+      ]),
+    ).toEqual({
+      results: [
+        { entityName: "Ada", oldContent: "math", newContent: "mathematics", updated: true },
+      ],
+      changed: true,
+    })
+    const mergeVersions = await graph.graphVersions()
+    expect(
+      await graph.mergeEntities([
+        {
+          from: "Ada",
+          into: "Bob",
+          fromVersion: mergeVersions.entities.get("Ada"),
+          intoVersion: bobVersion,
+        },
+      ]),
+    ).toEqual({
+      results: [
+        {
+          from: "Ada",
+          into: "Bob",
+          merged: true,
+          observationsJoined: 1,
+          relationsRepointed: 0,
+          removedName: "Ada",
+          applied: true,
+        },
+      ],
+    })
+  })
+
   it("replaces an observation content, keeping the rest", async () => {
     const graph = newGraph()
     await graph.createEntities([
@@ -552,6 +625,125 @@ describe("MemoryGraph", () => {
         },
       ],
     })
+  })
+
+  it("resolves each conflict author's latest operation by HLC order", async () => {
+    const backend = new MemoryBackend()
+    const millis = Date.parse("2026-01-01T00:00:02.000Z")
+    const ts1 = "2026-01-01T00:00:02.000Z"
+    const ts2 = "2026-01-01T00:00:01.000Z"
+    const tsN2 = "2026-01-01T00:00:01.500Z"
+    const ops = [
+      {
+        v: 1,
+        id: operationId(ts1, "n1", 0),
+        ts: ts1,
+        hlc: encodeHlc(millis, 0),
+        node: "n1",
+        seq: 0,
+        type: "entity.create",
+        name: "Ada",
+        entityType: "person",
+      },
+      {
+        v: 1,
+        id: operationId(ts2, "n1", 1),
+        ts: ts2,
+        hlc: encodeHlc(millis, 1),
+        node: "n1",
+        seq: 1,
+        type: "entity.delete",
+        name: "Ada",
+      },
+      {
+        v: 1,
+        id: operationId(tsN2, "n2", 0),
+        ts: tsN2,
+        hlc: encodeHlc(millis - 500, 0),
+        node: "n2",
+        seq: 0,
+        type: "entity.create",
+        name: "Ada",
+        entityType: "scientist",
+      },
+      {
+        v: 1,
+        id: operationId(ts1, "settler", 0),
+        ts: ts1,
+        hlc: encodeHlc(millis, 0),
+        node: "settler",
+        seq: 0,
+        type: "conflict.settle",
+        target: { entityName: "Ada" },
+        present: false,
+        value: "",
+      },
+    ]
+    await backend.append(
+      "n1.jsonl",
+      `${[ops[0], ops[1]].map((op) => JSON.stringify(op)).join("\n")}\n`,
+    )
+    await backend.append("n2.jsonl", `${JSON.stringify(ops[2])}\n`)
+    await backend.append("settler.jsonl", `${JSON.stringify(ops[3])}\n`)
+    const graph = new MemoryGraph(new ShardLog(backend, "n1"))
+    const { conflicts } = await graph.conflicts()
+    expect(conflicts).toHaveLength(1)
+    expect(conflicts[0]?.authors.find((author) => author.node === "n1")?.value).toBe("(deleted)")
+  })
+
+  it("hides purged operations from graph versions and alias resolution", async () => {
+    const backend = new MemoryBackend()
+    const t0 = Date.parse("2026-01-01T00:00:00.000Z")
+    const t1 = t0 + 1_000
+    const t2 = t0 + 2_000
+    const t3 = t0 + 3_000
+    const t4 = t0 + 4_000
+    const ts = (ms: number): string => new Date(ms).toISOString()
+    const op = (seq: number, ms: number, payload: Record<string, unknown>) => ({
+      v: 1,
+      id: operationId(ts(ms), "n1", seq),
+      ts: ts(ms),
+      hlc: encodeHlc(ms, 0),
+      node: "n1",
+      seq,
+      ...payload,
+    })
+    const added = op(1, t1, {
+      type: "observation.add",
+      entityName: "Ada",
+      content: "secret: value",
+    })
+    const purgedCreate = op(3, t3, {
+      type: "entity.create",
+      name: "Old",
+      entityType: "person",
+    })
+    const created = op(0, t0, {
+      type: "entity.create",
+      name: "Ada",
+      entityType: "person",
+    })
+    const ops = [
+      created,
+      added,
+      op(2, t2, { type: "entity.alias", alias: "Old", target: "Ada" }),
+      purgedCreate,
+      op(4, t4, {
+        type: "purge.marker",
+        markerId: "purge-hidden",
+        targets: { opIds: [added.id, purgedCreate.id], digests: [] },
+        createdAt: ts(t4),
+      }),
+    ]
+    await backend.append("n1.jsonl", `${ops.map((entry) => JSON.stringify(entry)).join("\n")}\n`)
+    const graph = new MemoryGraph(new ShardLog(backend, "n1"))
+    const versions = await graph.graphVersions()
+    expect(versions.entities.get("Ada")).toBe(created.id)
+    expect(versions.observations.size).toBe(0)
+    expect((await graph.aliasInfo("Old")).canonical).toBe("Ada")
+    expect((await graph.aliasList()).some((alias) => alias.alias === "Old")).toBe(true)
+    const expanded = await graph.expandNodes(["Old"], { resolveAliases: true })
+    expect(expanded.entities.map((entity) => entity.name)).toEqual(["Ada"])
   })
 
   it("counts an add and a content-level delete of one observation as one contested element", async () => {

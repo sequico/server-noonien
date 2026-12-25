@@ -7,18 +7,51 @@ import { createServer as createHttpServer, type Server } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import type { AddressInfo } from "node:net"
 import type { TLSSocket } from "node:tls"
+import { BlobStore, blobLimitsFromEnv } from "../blobs.js"
 import { describe, warn } from "../diagnostics.js"
 import { decodeOperations, encodeOperation } from "../graph/codec.js"
 import { foldOperations } from "../graph/fold.js"
 import type { Operation } from "../graph/operations.js"
+import {
+  collectPurgeState,
+  isOperationPurged,
+  purgeSignature,
+  visibleOperations,
+} from "../graph/purge.js"
+import { reconcileTransactionTags } from "../graph/transactions.js"
+import { BoundedBodyError, readBoundedBody } from "../http-util.js"
+import { isOwnShardNode } from "../layout.js"
 import type { Metrics } from "../metrics.js"
-import { isSafeNodeId, shardName } from "../sync/backend.js"
+import { waitForDrainOrClose } from "../response-stream.js"
+import { isSafeNodeId, type SyncBackend, shardName } from "../sync/backend.js"
 import { addressHost, formatHostPort, isPeerAddress } from "./address.js"
+import { retainedPeers } from "./collection.js"
+import { computeCoverage } from "./coverage.js"
 import { bucketEntries, computeDigest, DIGEST_BUCKETS } from "./digest.js"
 import type { PeerKnowledge } from "./knowledge.js"
-import type { Membership } from "./membership.js"
-import { DIGEST_CAPABILITY, MAX_WIRE_BYTES, PROTOCOL_VERSION } from "./protocol.js"
+import { type Membership, peerServesScope } from "./membership.js"
+import { MAX_WIRE_BYTES, PROTOCOL_VERSION, V2_CAPABILITIES } from "./protocol.js"
 import type { ReplicaStore } from "./replica.js"
+import { buildShardSnapshot, type ShardSnapshotArtifact, snapshotHeaders } from "./snapshot.js"
+
+/** One scope's server-side state. */
+export interface GossipScopeData {
+  readonly replica: ReplicaStore
+  readonly watermark?: (() => Record<string, number>) | undefined
+  readonly knowledge?: PeerKnowledge | undefined
+  /** F32: the scope's object backend for blob serving. */
+  readonly backend?: SyncBackend | undefined
+}
+
+/** A request refused with a specific HTTP status and named message. */
+class HttpError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = "HttpError"
+    this.status = status
+  }
+}
 
 /** What a peer announced in the request headers, if anything. */
 interface Announced {
@@ -48,22 +81,36 @@ class PayloadTooLargeError extends Error {
   }
 }
 
+/** Charges streamed request bytes against the caller's budget; returns a refusal once over. */
+type RequestBodyCharge = (bytes: number) => string | undefined
+
 /** Server-side TLS material. A client certificate is required when `requireClient`. */
 export interface ServerTls {
   readonly key: Buffer
   readonly cert: Buffer
   readonly ca: Buffer | undefined
   readonly requireClient: boolean
+  readonly minVersion?: "TLSv1.2" | "TLSv1.3" | undefined
+  readonly ciphers?: string | undefined
 }
 
 export interface GossipServerOptions {
   readonly host: string
   readonly port: number
   readonly tls: ServerTls | undefined
-  readonly replica: ReplicaStore
+  /** The default scope's replica (backwards-compatible single-scope option). */
+  readonly replica?: ReplicaStore
   readonly membership: Membership
+  /** Scopes this daemon serves (default `["default"]`). */
+  readonly scopes?: readonly string[]
+  /** Advertised capabilities (default `v2` + `scopes` + `digest`). */
+  readonly capabilities?: readonly string[]
+  /** Per-scope runtime state for a multi-scope daemon. */
+  readonly scopeData?: (scope: string) => GossipScopeData | undefined
   /** Prometheus metrics, served at `/metrics` when present. */
   readonly metrics?: Metrics
+  /** F11: refresh time-dependent gauges immediately before a scrape. */
+  readonly refreshMetrics?: (() => Promise<void>) | undefined
   /** Per-shard stable high-water marks, served at `/watermark` when present. */
   readonly watermark?: () => Record<string, number>
   /**
@@ -77,6 +124,16 @@ export interface GossipServerOptions {
   readonly knowledge?: PeerKnowledge
   /** Node ids refused outright — a revoked peer is rejected on every route. */
   readonly revoked?: ReadonlySet<string>
+  /** F13: per-peer request-rate budget per second (default 200). */
+  readonly maxRequestsPerSecond?: number
+  /** F13: concurrent connection cap (default 512). */
+  readonly maxConcurrentConnections?: number
+  /** F13: per-peer bytes exchanged budget per window (default 64 MiB). */
+  readonly maxBytesPerRound?: number
+  /** F13: window for the byte budget (default 60 s). */
+  readonly byteBudgetWindowMs?: number
+  /** F13: graceful drain bound for closing (default 10 s). */
+  readonly drainTimeoutMs?: number
   /**
    * Maximum accepted size of a pushed body; defaults to the wire cap. Present as a
    * seam so a test can exercise the refusal without sending eight megabytes.
@@ -104,28 +161,224 @@ export interface GossipServer {
   close(): Promise<void>
 }
 
+/** F13: per-peer rate and concurrency limits (keyed by certificate CN or remote IP). */
+interface PeerLimitState {
+  tokens: number
+  updatedAt: number
+}
+interface PeerByteState {
+  bytes: number
+  windowStart: number
+}
+const peerLimitState = new WeakMap<GossipServerOptions, Map<string, PeerLimitState>>()
+const peerByteState = new WeakMap<GossipServerOptions, Map<string, PeerByteState>>()
+const activeConnections = new WeakMap<GossipServerOptions, number>()
+
+function peerLimitKey(request: IncomingMessage): string {
+  const cn = peerNode(request)
+  if (cn !== undefined && isSafeNodeId(cn)) {
+    return `cn:${cn}`
+  }
+  const remote = request.socket.remoteAddress ?? "unknown"
+  return `ip:${remote}`
+}
+
+function checkPeerLimits(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+): string | undefined {
+  const maxRps = options.maxRequestsPerSecond ?? 200
+  const maxConcurrent = options.maxConcurrentConnections ?? 512
+  const active = activeConnections.get(options) ?? 0
+  if (active > maxConcurrent) {
+    return `concurrent connection limit ${maxConcurrent} exceeded`
+  }
+  let states = peerLimitState.get(options)
+  if (states === undefined) {
+    states = new Map()
+    peerLimitState.set(options, states)
+  }
+  const key = peerLimitKey(request)
+  const now = Date.now()
+  const current = states.get(key) ?? { tokens: maxRps, updatedAt: now }
+  const refilled = Math.min(maxRps, current.tokens + ((now - current.updatedAt) / 1000) * maxRps)
+  if (refilled < 1) {
+    states.set(key, { tokens: refilled, updatedAt: now })
+    return `request rate limit ${maxRps}/s exceeded for ${key}`
+  }
+  states.set(key, { tokens: refilled - 1, updatedAt: now })
+  return undefined
+}
+
+interface CachedSnapshot {
+  readonly generation: number
+  readonly maxSeq: number
+  readonly opsCount: number
+  readonly purgeSignature: string
+  readonly artifact: ShardSnapshotArtifact
+}
+
+const SNAPSHOT_CACHE_ENTRIES = 8
+const SNAPSHOT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+
+interface SnapshotCache {
+  readonly map: Map<string, CachedSnapshot>
+  bytes: number
+}
+
+const snapshotCaches = new WeakMap<GossipServerOptions, SnapshotCache>()
+
+function snapshotCacheFor(options: GossipServerOptions): SnapshotCache {
+  let cache = snapshotCaches.get(options)
+  if (cache === undefined) {
+    cache = { map: new Map(), bytes: 0 }
+    snapshotCaches.set(options, cache)
+  }
+  return cache
+}
+
+function rememberSnapshot(cache: SnapshotCache, key: string, entry: CachedSnapshot): void {
+  const previous = cache.map.get(key)
+  if (previous !== undefined) {
+    cache.bytes -= previous.artifact.compressed.byteLength
+    cache.map.delete(key)
+  }
+  if (entry.artifact.compressed.byteLength > SNAPSHOT_CACHE_MAX_BYTES) {
+    return
+  }
+  while (
+    cache.map.size >= SNAPSHOT_CACHE_ENTRIES ||
+    cache.bytes + entry.artifact.compressed.byteLength > SNAPSHOT_CACHE_MAX_BYTES
+  ) {
+    const oldest = cache.map.entries().next().value
+    if (oldest === undefined) {
+      break
+    }
+    cache.map.delete(oldest[0])
+    cache.bytes -= oldest[1].artifact.compressed.byteLength
+  }
+  cache.map.set(key, entry)
+  cache.bytes += entry.artifact.compressed.byteLength
+}
+
 /** Start the HTTP/JSON service that serves this node's shards and membership. */
 export function startGossipServer(options: GossipServerOptions): Promise<GossipServer> {
   const startedAt = Date.now()
+  let closing = false
+  let activeRequests = 0
+  const idleWaiters: (() => void)[] = []
+  const byteLimit = options.maxBytesPerRound ?? 64 * 1024 * 1024
+  const byteWindowMs = options.byteBudgetWindowMs ?? 60_000
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: request handler enforces draining, budgets, routing and authentication
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
+    if (closing) {
+      response.writeHead(503, { "content-type": "application/json", connection: "close" })
+      response.end(JSON.stringify({ error: "server is draining" }))
+      return
+    }
+    const refused = checkPeerLimits(options, request)
+    if (refused !== undefined) {
+      response.writeHead(429, {
+        "content-type": "application/json",
+        "retry-after": "1",
+      })
+      response.end(JSON.stringify({ error: refused }))
+      return
+    }
+    let byteStates = peerByteState.get(options)
+    if (byteStates === undefined) {
+      byteStates = new Map()
+      peerByteState.set(options, byteStates)
+    }
+    const limitKey = peerLimitKey(request)
+    const now = Date.now()
+    const current = byteStates.get(limitKey) ?? { bytes: 0, windowStart: now }
+    if (now - current.windowStart >= byteWindowMs) {
+      current.bytes = 0
+      current.windowStart = now
+    }
+    const declared = Number(request.headers["content-length"] ?? "0")
+    const declaredBytes = Number.isFinite(declared) && declared > 0 ? declared : 0
+    if (current.bytes + declaredBytes > byteLimit) {
+      response.writeHead(429, {
+        "content-type": "application/json",
+        "retry-after": "1",
+      })
+      response.end(
+        JSON.stringify({ error: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` }),
+      )
+      return
+    }
+    current.bytes += declaredBytes
+    byteStates.set(limitKey, current)
+    const charge = (chunk: string | Buffer | Uint8Array): void => {
+      const size =
+        typeof chunk === "string"
+          ? Buffer.byteLength(chunk)
+          : chunk instanceof Buffer
+            ? chunk.byteLength
+            : chunk.byteLength
+      current.bytes += size
+      byteStates?.set(limitKey, current)
+    }
+    const hasDeclaredLength = typeof request.headers["content-length"] === "string"
+    const chargeRequest: RequestBodyCharge | undefined = hasDeclaredLength
+      ? undefined
+      : (bytes) => {
+          if (current.bytes + bytes > byteLimit) {
+            return `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}`
+          }
+          current.bytes += bytes
+          byteStates?.set(limitKey, current)
+          return undefined
+        }
+    const originalWrite = response.write.bind(response)
+    response.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
+      charge(chunk)
+      return (originalWrite as (...parameters: unknown[]) => boolean)(chunk, ...args)
+    }) as typeof response.write
+    const originalEnd = response.end.bind(response)
+    response.end = ((chunk?: string | Uint8Array, ...args: unknown[]) => {
+      if (chunk !== undefined && typeof chunk !== "function") {
+        charge(chunk)
+      }
+      return (originalEnd as (...parameters: unknown[]) => ServerResponse)(chunk, ...args)
+    }) as typeof response.end
+    activeRequests += 1
     // A peer that hangs up mid-response is routine: a page it truncated at its own cap, a
     // restart, a network drop. The write error belongs to that connection, not to the
     // process, so it is swallowed here — an unhandled `error` on a response would end the
     // daemon and stop the whole mesh.
     response.on("error", () => undefined)
     request.on("error", () => undefined)
-    handle(options, request, response, startedAt).catch((error: unknown) => {
-      if (error instanceof PayloadTooLargeError) {
-        // Send the status first, then drop the rest of the oversized body.
-        send(response, 413, { error: error.message })
-        request.destroy()
-        return
-      }
-      // Do not echo an internal error to the peer — it can leak paths and state.
-      // Log it here and answer generically.
-      warn(`request failed: ${describe(error)}`)
-      send(response, 500, { error: "internal error" })
-    })
+    void handle(options, request, response, startedAt, chargeRequest)
+      .catch((error: unknown) => {
+        if (error instanceof PayloadTooLargeError) {
+          // Send the status first, then drop the rest of the oversized body.
+          send(response, 413, { error: error.message })
+          request.destroy()
+          return
+        }
+        if (error instanceof HttpError) {
+          send(response, error.status, { error: error.message })
+          if (error.status === 429) {
+            request.destroy()
+          }
+          return
+        }
+        // Do not echo an internal error to the peer — it can leak paths and state.
+        // Log it here and answer generically.
+        warn(`request failed: ${describe(error)}`)
+        send(response, 500, { error: "internal error" })
+      })
+      .finally(() => {
+        activeRequests -= 1
+        if (activeRequests === 0) {
+          for (const resolve of idleWaiters.splice(0)) {
+            resolve()
+          }
+        }
+      })
   }
   const server: Server =
     options.tls === undefined
@@ -137,13 +390,39 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
             ca: options.tls.ca,
             requestCert: options.tls.requireClient,
             rejectUnauthorized: options.tls.requireClient,
+            minVersion: options.tls.minVersion ?? "TLSv1.2",
+            ...(options.tls.ciphers === undefined ? {} : { ciphers: options.tls.ciphers }),
           },
           handler,
         )
   // A stalled request must not hold a connection (and its buffer) open.
   server.requestTimeout = 60_000
   server.headersTimeout = 20_000
-  return listen(server, options.host, options.port, options.tls === undefined ? "http" : "https")
+  server.on("connection", (socket) => {
+    const active = (activeConnections.get(options) ?? 0) + 1
+    activeConnections.set(options, active)
+    socket.once("close", () => {
+      activeConnections.set(options, Math.max(0, (activeConnections.get(options) ?? 1) - 1))
+    })
+  })
+  return listen(server, options.host, options.port, options.tls === undefined ? "http" : "https", {
+    begin: () => {
+      closing = true
+    },
+    wait: async (timeoutMs) => {
+      if (activeRequests === 0) {
+        return
+      }
+      await Promise.race([
+        new Promise<void>((resolve) => idleWaiters.push(resolve)),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, timeoutMs)
+          timer.unref()
+        }),
+      ])
+    },
+    timeoutMs: options.drainTimeoutMs ?? 10_000,
+  })
 }
 
 async function handle(
@@ -151,21 +430,125 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   startedAt: number,
+  chargeRequest?: RequestBodyCharge,
 ): Promise<void> {
   const method = request.method ?? "GET"
   const url = new URL(request.url ?? "/", "http://localhost")
   const client = peerNode(request)
+  if (options.tls?.requireClient === true && (client === undefined || !isSafeNodeId(client))) {
+    send(response, 403, { error: "client certificate CN is not a safe node id" })
+    return
+  }
   if (client !== undefined && options.revoked?.has(client) === true) {
     send(response, 403, { error: "client certificate is revoked" })
     return
   }
   reviveCaller(options, request, client)
-  if (method === "GET" && (await handleGet(options, url, response, startedAt))) {
+  if (
+    (method === "GET" || method === "HEAD") &&
+    (await handleGet(options, request, url, response, startedAt))
+  ) {
     return
   }
-  if (!(await handleOps(options, request, response, method, url))) {
+  if (!(await handleOps(options, request, response, method, url, chargeRequest))) {
     send(response, 404, { error: "not found" })
   }
+}
+
+/** The scopes this daemon serves. */
+function servedScopes(options: GossipServerOptions): readonly string[] {
+  return options.scopes ?? ["default"]
+}
+
+/** Runtime state for one scope, falling back to the legacy single-scope options. */
+function scopeDataFor(options: GossipServerOptions, scope: string): GossipScopeData | undefined {
+  const fromMap = options.scopeData?.(scope)
+  if (fromMap !== undefined) {
+    return fromMap
+  }
+  if (scope === "default" && options.replica !== undefined) {
+    return {
+      replica: options.replica,
+      watermark: options.watermark,
+      knowledge: options.knowledge,
+    }
+  }
+  return undefined
+}
+
+/** Parse the scope names granted by the client certificate's URI SAN entries. */
+export function grantedCertificateScopes(request: IncomingMessage): Set<string> {
+  const socket = request.socket as Partial<TLSSocket>
+  if (typeof socket.getPeerCertificate !== "function") {
+    return new Set(["default"])
+  }
+  let cert: ReturnType<typeof socket.getPeerCertificate>
+  try {
+    cert = socket.getPeerCertificate()
+  } catch {
+    return new Set(["default"])
+  }
+  const altNames = typeof cert?.subjectaltname === "string" ? cert.subjectaltname : ""
+  const granted = new Set<string>()
+  for (const match of altNames.matchAll(/URI:([^,]+)/g)) {
+    const value = (match[1] ?? "").trim()
+    const urn = /^urn:noonien:scope:([A-Za-z0-9_][A-Za-z0-9._-]{0,127})$/.exec(value)
+    const url = /^noonien:\/\/scope\/([A-Za-z0-9_][A-Za-z0-9._-]{0,127})$/.exec(value)
+    const name = urn?.[1] ?? url?.[1]
+    if (name !== undefined && isSafeNodeId(name)) {
+      granted.add(name)
+    }
+  }
+  if (granted.size > 0) {
+    return granted
+  }
+  return new Set(["default"])
+}
+
+/**
+ * Resolve the requested scope for a route: malformed `400`, ungranted or
+ * unserved `403`, each naming the scope in the error body. `required` routes
+ * (the data routes) must be granted even when no `scope` query parameter is
+ * present; non-data routes validate only an explicit parameter.
+ */
+function resolveScope(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+  url: URL,
+  required: boolean,
+): string {
+  const raw = url.searchParams.get("scope")
+  if (raw === null) {
+    if (!required) {
+      return "default"
+    }
+    if (!servedScopes(options).includes("default")) {
+      throw new HttpError(403, `scope default is not served by this node`)
+    }
+    const granted = grantedCertificateScopes(request)
+    if (!granted.has("default")) {
+      throw new HttpError(403, `scope default is not granted by the client certificate`)
+    }
+    return "default"
+  }
+  if (!isSafeNodeId(raw)) {
+    throw new HttpError(400, `invalid scope ${JSON.stringify(raw)}: ${raw}`)
+  }
+  if (!servedScopes(options).includes(raw)) {
+    throw new HttpError(403, `scope ${raw} is not served by this node`)
+  }
+  if (!grantedCertificateScopes(request).has(raw)) {
+    throw new HttpError(403, `scope ${raw} is not granted by the client certificate`)
+  }
+  return raw
+}
+
+function requireScopeData(options: GossipServerOptions, scope: string): GossipScopeData {
+  const data = scopeDataFor(options, scope)
+  if (data === undefined) {
+    throw new HttpError(403, `scope ${scope} is not available on this node`)
+  }
+  return data
 }
 
 /**
@@ -245,13 +628,16 @@ function announceOf(request: IncomingMessage): Announced | undefined {
 }
 
 /** Serve the read-only metadata routes; `false` when the path is none of them. */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: GET router owns every read-only metadata endpoint
 async function handleGet(
   options: GossipServerOptions,
+  request: IncomingMessage,
   url: URL,
   response: ServerResponse,
   startedAt: number,
 ): Promise<boolean> {
   if (url.pathname === "/health") {
+    resolveScope(options, request, url, false)
     send(response, 200, { status: "ok" })
     return true
   }
@@ -259,11 +645,23 @@ async function handleGet(
     send(response, 200, {
       ...options.membership.self(),
       protocol: PROTOCOL_VERSION,
-      capabilities: [DIGEST_CAPABILITY],
+      capabilities: options.capabilities ?? V2_CAPABILITIES,
+      scopes: servedScopes(options),
+      now: Date.now(),
+    })
+    return true
+  }
+  if (url.pathname === "/sync") {
+    const scope = resolveScope(options, request, url, false)
+    const data = requireScopeData(options, scope)
+    send(response, 200, {
+      ...(await buildSyncView(options, scope, data)),
+      now: Date.now(),
     })
     return true
   }
   if (url.pathname === "/peers") {
+    resolveScope(options, request, url, false)
     send(response, 200, {
       peers: options.membership.known().map((entry) => ({
         ...entry,
@@ -273,16 +671,20 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/status") {
+    resolveScope(options, request, url, false)
     send(response, 200, await nodeStatus(options, startedAt))
     return true
   }
   if (url.pathname === "/membership") {
+    resolveScope(options, request, url, false)
     send(response, 200, { peers: options.membership.known() })
     return true
   }
   if (url.pathname === "/graph") {
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
     const ceiling = options.maxGraphOps ?? MAX_GRAPH_OPS
-    const total = (await options.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
+    const total = (await data.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
     if (total > ceiling) {
       send(response, 413, {
         error:
@@ -291,27 +693,269 @@ async function handleGet(
       })
       return true
     }
-    send(response, 200, foldOperations(await options.replica.allOps()))
+    const allOps = await data.replica.allOps()
+    send(response, 200, foldOperations(visibleOperations(allOps).visible))
     return true
   }
   if (url.pathname === "/shards") {
-    send(response, 200, { shards: await options.replica.list() })
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    send(response, 200, { shards: await data.replica.list() })
     return true
   }
   if (url.pathname === "/shards/digest") {
-    await serveDigest(options, url, response)
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    await serveDigest(data, url, response)
+    return true
+  }
+  if (url.pathname === "/shards/coverage") {
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    send(response, 200, { shards: await computeCoverage(data.replica) })
+    return true
+  }
+  const snapshotMatch = /^\/shards\/([^/]+)\/snapshot$/.exec(url.pathname)
+  if (snapshotMatch?.[1] !== undefined) {
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    let node: string
+    try {
+      node = decodeURIComponent(snapshotMatch[1])
+    } catch {
+      send(response, 400, { error: "malformed node id" })
+      return true
+    }
+    if (!isSafeNodeId(node)) {
+      send(response, 400, { error: "unsafe node id" })
+      return true
+    }
+    const snapshot = await data.replica.snapshotOf(node)
+    const allOps = await data.replica.allOps()
+    const signature = purgeSignature(allOps)
+    const cache = snapshotCacheFor(options)
+    const cacheKey = `${scope}|${node}`
+    const cached = cache.map.get(cacheKey)
+    let entry: CachedSnapshot
+    if (
+      cached !== undefined &&
+      cached.generation === snapshot.generation &&
+      cached.maxSeq === snapshot.maxSeq &&
+      cached.opsCount === snapshot.ops.length &&
+      cached.purgeSignature === signature
+    ) {
+      entry = cached
+    } else {
+      const purge = collectPurgeState(allOps)
+      const ops = reconcileTransactionTags(
+        snapshot.ops.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+      )
+      entry = {
+        generation: snapshot.generation,
+        maxSeq: snapshot.maxSeq,
+        opsCount: snapshot.ops.length,
+        purgeSignature: signature,
+        artifact: await buildShardSnapshot({
+          scope,
+          node,
+          generation: snapshot.generation,
+          maxSeq: snapshot.maxSeq,
+          ops,
+        }),
+      }
+      rememberSnapshot(cache, cacheKey, entry)
+    }
+    const compressed = entry.artifact.compressed
+    const headers: Record<string, string> = {
+      "content-type": "application/x-ndjson",
+      "content-encoding": "gzip",
+      "x-noonien-encoding": "gzip",
+      ...snapshotHeaders(entry.artifact.manifest),
+    }
+    const range = request.headers.range
+    if (typeof range === "string") {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim())
+      if (match === null) {
+        send(response, 416, { error: "unsupported range" })
+        return true
+      }
+      const start = Number(match[1])
+      const end =
+        match[2] === undefined || match[2] === "" ? compressed.byteLength - 1 : Number(match[2])
+      if (start > end || end >= compressed.byteLength) {
+        response.writeHead(416, {
+          "content-range": `bytes */${compressed.byteLength}`,
+          "content-type": "application/json",
+        })
+        response.end(JSON.stringify({ error: "range not satisfiable" }))
+        return true
+      }
+      const slice = compressed.subarray(start, end + 1)
+      response.writeHead(206, {
+        ...headers,
+        "content-length": String(slice.byteLength),
+        "content-range": `bytes ${start}-${end}/${compressed.byteLength}`,
+      })
+      response.end(slice)
+      return true
+    }
+    response.writeHead(200, {
+      ...headers,
+      "content-length": String(compressed.byteLength),
+    })
+    response.end(compressed)
+    return true
+  }
+  const blobMatch = /^\/blobs\/([0-9a-f]{64})$/.exec(url.pathname)
+  if (blobMatch?.[1] !== undefined) {
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    if (data.backend === undefined) {
+      send(response, 404, { error: "blob store unavailable" })
+      return true
+    }
+    const store = new BlobStore(data.backend, blobLimitsFromEnv())
+    const hash = blobMatch[1]
+    if (request.method === "HEAD") {
+      const meta = await store.stat(hash)
+      if (meta === undefined) {
+        send(response, 404, { error: `blob ${hash} not found` })
+        return true
+      }
+      response.writeHead(200, {
+        "content-type": meta.mime,
+        "content-length": String(meta.size),
+        "x-noonien-sha256": meta.hash,
+      })
+      response.end()
+      return true
+    }
+    const blob = await store.get(hash).catch(() => undefined)
+    if (blob === undefined) {
+      send(response, 404, { error: `blob ${hash} not found` })
+      return true
+    }
+    const range = request.headers.range
+    if (typeof range === "string") {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim())
+      if (match === null) {
+        send(response, 416, { error: "unsupported range" })
+        return true
+      }
+      const start = Number(match[1])
+      const end =
+        match[2] === undefined || match[2] === "" ? blob.bytes.byteLength - 1 : Number(match[2])
+      if (start <= end && end < blob.bytes.byteLength) {
+        const slice = blob.bytes.subarray(start, end + 1)
+        response.writeHead(206, {
+          "content-type": blob.mime,
+          "content-length": String(slice.byteLength),
+          "content-range": `bytes ${start}-${end}/${blob.bytes.byteLength}`,
+          "x-noonien-sha256": blob.hash,
+        })
+        response.end(slice)
+        return true
+      }
+      response.writeHead(416, {
+        "content-range": `bytes */${blob.bytes.byteLength}`,
+        "content-type": "application/json",
+      })
+      response.end(JSON.stringify({ error: "range not satisfiable" }))
+      return true
+    }
+    response.writeHead(200, {
+      "content-type": blob.mime,
+      "content-length": String(blob.bytes.byteLength),
+      "x-noonien-sha256": blob.hash,
+    })
+    response.end(blob.bytes)
     return true
   }
   if (url.pathname === "/metrics" && options.metrics !== undefined) {
+    resolveScope(options, request, url, false)
+    await options.refreshMetrics?.().catch(() => undefined)
     response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
     response.end(options.metrics.render())
     return true
   }
-  if (url.pathname === "/watermark" && options.watermark !== undefined) {
-    send(response, 200, options.watermark())
-    return true
+  if (url.pathname === "/watermark") {
+    const scope = resolveScope(options, request, url, true)
+    const data = requireScopeData(options, scope)
+    if (data.watermark !== undefined) {
+      send(response, 200, data.watermark())
+      return true
+    }
   }
   return false
+}
+
+/** F21: the replication view for one scope (also served on the local loopback listener). */
+export async function buildSyncView(
+  options: GossipServerOptions,
+  scope: string,
+  data?: GossipScopeData,
+): Promise<{
+  scope: string
+  peers: {
+    node: string
+    health: string
+    lastExchangeAt: string | undefined
+    clockSkewMs: number
+    shards: Record<string, { ackedSeq: number; localMaxSeq: number; lag: number }>
+  }[]
+  watermark: Record<string, number>
+  blockers: string[]
+}> {
+  const scopeData = data ?? requireScopeData(options, scope)
+  const local = await scopeData.replica.list()
+  const localMax = new Map(local.map((summary) => [summary.node, summary.maxSeq]))
+  const self = options.membership.self().node
+  const peers = options.membership
+    .known()
+    .filter(
+      (entry) => entry.node !== self && peerServesScope(options.membership, entry.node, scope),
+    )
+    .map((entry) => {
+      const frontier = scopeData.knowledge?.frontier(entry.node)
+      const shards = Object.create(null) as Record<
+        string,
+        { ackedSeq: number; localMaxSeq: number; lag: number }
+      >
+      for (const [author, localMaxSeq] of localMax) {
+        const ackedSeq = frontier?.get(author) ?? -1
+        shards[author] = { ackedSeq, localMaxSeq, lag: Math.max(0, localMaxSeq - ackedSeq) }
+      }
+      for (const [author, ackedSeq] of frontier === undefined ? [] : [...frontier.entries()]) {
+        if (!localMax.has(author)) {
+          shards[author] = { ackedSeq, localMaxSeq: -1, lag: 0 }
+        }
+      }
+      const last = options.membership.lastSuccessOf(entry.node)
+      return {
+        node: entry.node,
+        health: options.membership.healthOf(entry.node),
+        lastExchangeAt: last === undefined ? undefined : new Date(last).toISOString(),
+        clockSkewMs: options.membership.clockSkewOf(entry.node),
+        shards,
+      }
+    })
+  const blockers = retainedPeers(
+    options.membership.retainedNodes(),
+    scopeData.knowledge?.nodes() ?? [],
+  )
+    .filter(
+      (node) =>
+        node !== self &&
+        options.revoked?.has(node) !== true &&
+        peerServesScope(options.membership, node, scope),
+    )
+    .sort()
+  return {
+    scope,
+    peers,
+    watermark: scopeData.watermark?.() ?? Object.fromEntries(localMax),
+    blockers,
+  }
 }
 
 /**
@@ -329,12 +973,19 @@ async function nodeStatus(options: GossipServerOptions, startedAt: number): Prom
     peers.total += 1
     peers[options.membership.healthOf(entry.node)] += 1
   }
+  let shards = 0
+  for (const scope of new Set(servedScopes(options))) {
+    const data = scopeDataFor(options, scope)
+    if (data !== undefined) {
+      shards += (await data.replica.list()).length
+    }
+  }
   return {
     node: self.node,
     version: self.version,
     protocol: PROTOCOL_VERSION,
     uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
-    shards: (await options.replica.list()).length,
+    shards,
     peers,
   }
 }
@@ -361,12 +1012,12 @@ interface NodeStatus {
  * out-of-range index is a client error, not an empty answer.
  */
 async function serveDigest(
-  options: GossipServerOptions,
+  data: GossipScopeData,
   url: URL,
   response: ServerResponse,
 ): Promise<void> {
   const buckets = url.searchParams.get("buckets")
-  const summaries = await options.replica.list()
+  const summaries = await data.replica.list()
   if (buckets === null) {
     send(response, 200, computeDigest(summaries))
     return
@@ -394,12 +1045,14 @@ function parseBuckets(value: string): number[] | undefined {
 }
 
 /** Serve or receive the operations of one shard; `false` when the route differs. */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: operation streaming and push validation cover routing, auth, limits and cursors
 async function handleOps(
   options: GossipServerOptions,
   request: IncomingMessage,
   response: ServerResponse,
   method: string,
   url: URL,
+  chargeRequest?: RequestBodyCharge,
 ): Promise<boolean> {
   const node = /^\/shards\/([^/]+)\/ops$/.exec(url.pathname)?.[1]
   if (node === undefined) {
@@ -416,48 +1069,90 @@ async function handleOps(
     send(response, 400, { error: `unsafe node id "${node}"` })
     return true
   }
+  const scope = resolveScope(options, request, url, true)
+  const scopeData = requireScopeData(options, scope)
   if (method === "GET") {
-    const after = Number(url.searchParams.get("after") ?? "-1")
-    const ops = await options.replica.opsAfter(name, Number.isFinite(after) ? after : -1)
-    writeOperations(response, ops)
+    const rawAfter = url.searchParams.get("after")
+    let after = -1
+    if (rawAfter !== null) {
+      const parsed = Number(rawAfter)
+      if (rawAfter.trim() === "" || !Number.isInteger(parsed) || parsed < -1) {
+        send(response, 400, { error: `invalid after cursor "${rawAfter}"` })
+        return true
+      }
+      after = parsed
+    }
+    const allOps = await scopeData.replica.allOps()
+    const purge = collectPurgeState(allOps)
+    const ops = (await scopeData.replica.opsAfter(name, after)).filter(
+      (op) => !isOperationPurged(op, purge.markers, purge.acks),
+    )
+    await writeOperations(response, ops)
     return true
   }
   if (method === "POST") {
-    const refusal = pushRefusal(options, request, name)
+    const refusal = pushRefusal(options, request, name, scopeData.replica.ownNode)
     if (refusal !== undefined) {
       send(response, 403, { error: refusal })
       return true
     }
     // Refused before the body is buffered: the caller named this node id, so at the
     // ceiling it is the store that has no room, whatever the body turns out to be.
-    if (!(await options.replica.accepts(name))) {
+    if (!(await scopeData.replica.accepts(name))) {
       send(response, 507, {
         error: `this node already holds the maximum number of shards, so "${name}" is refused`,
       })
       return true
     }
-    const ops = decodeOperations(
-      await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES),
+    const decoded = decodeOperations(
+      await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES, chargeRequest),
       shardName(name),
     )
-    const foreign = ops.find((op) => op.node !== name)
+    const foreign = decoded.find((op) => op.node !== name)
     if (foreign !== undefined) {
       send(response, 400, {
         error: `operation ${foreign.id} belongs to node "${foreign.node}", not "${name}"`,
       })
       return true
     }
-    const appended = await options.replica.receive(name, ops)
-    const maxSeq = await options.replica.maxSeq(name)
+    const existingOps = await scopeData.replica.allOps()
+    const purge = collectPurgeState([...existingOps, ...decoded])
+    const ops = reconcileTransactionTags(
+      decoded.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+    )
+    const appended = await scopeData.replica.receive(name, ops)
+    const maxSeq = await scopeData.replica.maxSeq(name)
     // The pusher authored what it pushed, so it holds those operations: recording that is
     // what keeps the elements it delivered frozen even if it never exchanges again (see
-    // `GossipServerOptions.knowledge`).
-    options.knowledge?.record(name, new Map([[name, maxSeq]]), Date.now())
+    // `GossipServerOptions.knowledge`). A one-off shard credits the node that owns it
+    // (from the certificate or its announcement), not a peer named after the variant. An
+    // empty push to a shard this store does not hold must not create a knowledge record
+    // for an invented node.
+    if (maxSeq >= 0) {
+      scopeData.knowledge?.record(
+        pushKnowledgeNode(request, name),
+        new Map([[name, maxSeq]]),
+        Date.now(),
+      )
+    }
     send(response, 200, { appended, maxSeq })
     return true
   }
   send(response, 405, { error: "method not allowed" })
   return true
+}
+
+/** The peer whose knowledge a push credits: its owning node, not the shard variant. */
+function pushKnowledgeNode(request: IncomingMessage, name: string): string {
+  const certificateNode = peerNode(request)
+  if (certificateNode !== undefined && isOwnShardNode(certificateNode, name)) {
+    return certificateNode
+  }
+  const announced = announceOf(request)?.node
+  if (announced !== undefined && isOwnShardNode(announced, name)) {
+    return announced
+  }
+  return name
 }
 
 /**
@@ -475,25 +1170,37 @@ function peerNode(request: IncomingMessage): string | undefined {
   return typeof commonName === "string" && commonName !== "" ? commonName : undefined
 }
 
-/** Stream a shard's operations as NDJSON, buffering into sizeable writes. */
-function writeOperations(response: ServerResponse, ops: readonly Operation[]): void {
+/** Stream a shard's operations as NDJSON, buffering into sizeable writes and awaiting drain. */
+async function writeOperations(response: ServerResponse, ops: readonly Operation[]): Promise<void> {
   response.writeHead(200, { "content-type": "application/x-ndjson" })
   let chunk: string[] = []
   let bytes = 0
+  const flush = async (): Promise<boolean> => {
+    if (chunk.length === 0) {
+      return !response.destroyed && !response.writableEnded
+    }
+    const text = chunk.join("")
+    chunk = []
+    bytes = 0
+    if (!response.write(text) && !(await waitForDrainOrClose(response))) {
+      return false
+    }
+    return !response.destroyed && !response.writableEnded
+  }
   for (const op of ops) {
+    if (response.destroyed) {
+      return
+    }
     const line = `${encodeOperation(op)}\n`
     chunk.push(line)
     bytes += Buffer.byteLength(line)
-    if (bytes >= WRITE_CHUNK_BYTES) {
-      response.write(chunk.join(""))
-      chunk = []
-      bytes = 0
+    if (bytes >= WRITE_CHUNK_BYTES && !(await flush())) {
+      return
     }
   }
-  if (chunk.length > 0) {
-    response.write(chunk.join(""))
+  if (await flush()) {
+    response.end()
   }
-  response.end()
 }
 
 function send(response: ServerResponse, status: number, payload: unknown): void {
@@ -516,14 +1223,19 @@ function pushRefusal(
   options: GossipServerOptions,
   request: IncomingMessage,
   name: string,
+  ownNode: string,
 ): string | undefined {
   if (options.revoked?.has(name) === true) {
     return `node "${name}" is revoked`
   }
-  if (name === options.replica.ownNode) {
+  if (isOwnShardNode(ownNode, name)) {
     return `node "${name}" may not push its own shard`
   }
-  if (options.tls?.requireClient === true && peerNode(request) !== name) {
+  const certificateNode = peerNode(request)
+  if (
+    options.tls?.requireClient === true &&
+    (certificateNode === undefined || !isOwnShardNode(certificateNode, name))
+  ) {
     return "client certificate does not authorize this shard"
   }
   return undefined
@@ -534,44 +1246,71 @@ function pushRefusal(
  * rejected before buffering, so a lying or stalled client cannot hold a large
  * buffer; the streaming check still guards a body with no `content-length`.
  */
-function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
-  const declared = Number(request.headers["content-length"])
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return Promise.reject(new PayloadTooLargeError(`request body exceeds ${maxBytes} bytes`))
-  }
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length
-      if (size > maxBytes) {
-        // Stop reading without destroying the socket, so the handler can still send
-        // the 413 before the connection is closed.
-        request.pause()
-        reject(new PayloadTooLargeError(`request body exceeds ${maxBytes} bytes`))
-        return
-      }
-      chunks.push(chunk)
+async function readBody(
+  request: IncomingMessage,
+  maxBytes = MAX_BODY_BYTES,
+  chargeRequest?: RequestBodyCharge,
+): Promise<string> {
+  try {
+    const { bytes } = await readBoundedBody(request, {
+      maxBytes,
+      tooLargeMessage: `request body exceeds ${maxBytes} bytes`,
+      ...(chargeRequest === undefined ? {} : { charge: chargeRequest }),
     })
-    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
-    request.on("error", reject)
-  })
+    return bytes.toString("utf8")
+  } catch (error) {
+    if (error instanceof BoundedBodyError) {
+      if (error.kind === "too-large") {
+        throw new PayloadTooLargeError(error.message)
+      }
+      if (error.kind === "refused") {
+        throw new HttpError(429, error.message)
+      }
+    }
+    throw error
+  }
 }
 
-function listen(server: Server, host: string, port: number, scheme: string): Promise<GossipServer> {
+function listen(
+  server: Server,
+  host: string,
+  port: number,
+  scheme: string,
+  drain?: {
+    readonly begin: () => void
+    readonly wait: (timeoutMs: number) => Promise<void>
+    readonly timeoutMs: number
+  },
+): Promise<GossipServer> {
   return new Promise((resolve, reject) => {
     server.on("error", reject)
     server.listen(port, host, () => {
       const address = server.address() as AddressInfo
       const authority = formatHostPort(host, address.port)
+      let closingPromise: Promise<void> | undefined
       resolve({
         address: authority,
         url: `${scheme}://${authority}`,
-        close: () =>
-          new Promise((done, fail) => {
-            server.closeAllConnections()
-            server.close((error) => (error === undefined ? done() : fail(error)))
-          }),
+        close: () => {
+          if (closingPromise !== undefined) {
+            return closingPromise
+          }
+          drain?.begin()
+          closingPromise = (async () => {
+            const closed = new Promise<void>((done, fail) => {
+              if (!server.listening) {
+                done()
+                return
+              }
+              server.close((error) => (error === undefined ? done() : fail(error)))
+            })
+            server.closeIdleConnections?.()
+            await drain?.wait(drain.timeoutMs)
+            server.closeAllConnections?.()
+            await closed
+          })()
+          return closingPromise
+        },
       })
     })
   })

@@ -7,16 +7,28 @@
  * parsed the same way wherever it is read.
  */
 
-/** Parse a boolean flag (`true`/`1`/`yes`, `false`/`0`/`no`); `name` labels errors. */
+/** Split a comma-separated environment list, trimming entries and dropping empty ones. */
+export function parseCommaList(value: string | undefined): string[] {
+  const trimmed = value?.trim()
+  if (trimmed === undefined || trimmed === "") {
+    return []
+  }
+  return trimmed
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+}
+
+/** Parse a boolean flag (`true`/`1`/`yes`/`on`, `false`/`0`/`no`/`off`); `name` labels errors. */
 export function parseFlag(value: string | undefined, fallback: boolean, name: string): boolean {
   const trimmed = value?.trim().toLowerCase()
   if (trimmed === undefined || trimmed === "") {
     return fallback
   }
-  if (trimmed === "true" || trimmed === "1" || trimmed === "yes") {
+  if (trimmed === "true" || trimmed === "1" || trimmed === "yes" || trimmed === "on") {
     return true
   }
-  if (trimmed === "false" || trimmed === "0" || trimmed === "no") {
+  if (trimmed === "false" || trimmed === "0" || trimmed === "no" || trimmed === "off") {
     return false
   }
   throw new Error(`Invalid boolean for ${name}: ${value}`)

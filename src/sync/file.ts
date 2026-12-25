@@ -13,17 +13,30 @@ import {
   rename,
   stat,
   unlink,
-  utimes,
 } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { sha256Hex } from "../canonical.js"
 import { isNotFound } from "../errors.js"
 import {
+  createHolderFile,
+  holderToken,
+  removeOwnHolderFile,
+  startHolderHeartbeat,
+  stealStaleHolderFile,
+} from "../file-lock.js"
+import { scopeDirectory } from "../paths.js"
+import {
+  assertObjectKey,
   assertShardName,
   CONTENTION_BUDGET_MS,
   delay,
   isSafeNodeId,
   NO_SHARD,
   nodeOfShard,
+  type ObjectInfo,
+  type ObjectRead,
+  type ObjectStat,
+  objectChanged,
   SHARD_EXTENSION,
   type ShardStat,
   type SyncBackend,
@@ -58,10 +71,24 @@ const LOCK_MAX_WAIT_MS = CONTENTION_BUDGET_MS
  * every path and an abandoned one is stolen after {@link LOCK_STALE_MS}.
  */
 export class FileBackend implements SyncBackend {
+  readonly kind = "file" as const
   private readonly directory: string
 
   constructor(directory: string) {
     this.directory = directory
+  }
+
+  scoped(scope: string): SyncBackend {
+    if (scope === "default") {
+      return this
+    }
+    return new FileBackend(scopeDirectory(this.directory, scope))
+  }
+
+  /** Resolve one validated object key under the store directory. */
+  private objectPath(key: string): string {
+    assertObjectKey(key)
+    return join(this.directory, ...key.split("/"))
   }
 
   async list(): Promise<string[]> {
@@ -136,6 +163,165 @@ export class FileBackend implements SyncBackend {
     return (await this.stat(name))?.token ?? NO_SHARD
   }
 
+  /** The object layer's token for a file, or `undefined` when it is absent. */
+  private async objectStat(path: string): Promise<ObjectStat | undefined> {
+    try {
+      const info = await stat(path)
+      return {
+        token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
+        size: info.size,
+        modifiedAt: info.mtimeMs,
+      }
+    } catch (error) {
+      if (isNotFound(error)) {
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  async getObject(key: string): Promise<ObjectRead | undefined> {
+    const path = this.objectPath(key)
+    try {
+      const bytes = await readFile(path)
+      const info = await stat(path)
+      return {
+        bytes: new Uint8Array(bytes),
+        token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
+        size: info.size,
+        modifiedAt: info.mtimeMs,
+      }
+    } catch (error) {
+      if (isNotFound(error)) {
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  async statObject(key: string): Promise<ObjectStat | undefined> {
+    return this.objectStat(this.objectPath(key))
+  }
+
+  async putObject(
+    key: string,
+    bytes: Uint8Array | string,
+    expected: string | undefined,
+  ): Promise<void> {
+    const path = this.objectPath(key)
+    const data = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes
+    await mkdir(dirname(path), { recursive: true })
+    if (expected === undefined) {
+      let handle: FileHandle
+      try {
+        handle = await open(path, "wx")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          throw objectChanged(key)
+        }
+        throw error
+      }
+      try {
+        await handle.writeFile(data)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      return
+    }
+    const lockName = `object-${sha256Hex(key).slice(0, 24)}`
+    await withLock(this.directory, lockName, async () => {
+      const current = await this.objectStat(path)
+      if (current === undefined || current.token !== expected) {
+        throw objectChanged(key)
+      }
+      const temp = join(dirname(path), `.noonien-${randomBytes(8).toString("hex")}.tmp`)
+      try {
+        const handle = await open(temp, "w")
+        try {
+          await handle.writeFile(data)
+          await handle.sync()
+        } finally {
+          await handle.close()
+        }
+        const again = await this.objectStat(path)
+        if (again === undefined || again.token !== expected) {
+          throw objectChanged(key)
+        }
+        await rename(temp, path)
+      } catch (error) {
+        await unlink(temp).catch(() => undefined)
+        throw error
+      }
+    })
+  }
+
+  async deleteObject(key: string, expected: string | undefined): Promise<void> {
+    const path = this.objectPath(key)
+    await mkdir(this.directory, { recursive: true })
+    const lockName = `object-${sha256Hex(key).slice(0, 24)}`
+    await withLock(this.directory, lockName, async () => {
+      const current = await this.objectStat(path)
+      if (current === undefined || expected === undefined || current.token !== expected) {
+        throw objectChanged(key)
+      }
+      try {
+        await unlink(path)
+      } catch (error) {
+        if (isNotFound(error)) {
+          throw objectChanged(key)
+        }
+        throw error
+      }
+    })
+  }
+
+  async listObjects(prefix: string): Promise<ObjectInfo[]> {
+    if (
+      prefix.includes("\u0000") ||
+      prefix.includes("\\") ||
+      prefix.startsWith("/") ||
+      prefix.split("/").some((segment) => segment === ".." || segment === ".")
+    ) {
+      throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
+    }
+    const objects: ObjectInfo[] = []
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: recursive walk skips internal files and follows symlink policy
+    const walk = async (directory: string, relative: string): Promise<void> => {
+      const entries = await readDirectory(directory)
+      if (entries === undefined) {
+        return
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith(".noonien-") || entry.name === ".nooniend-peers.json") {
+          continue
+        }
+        if (entry.name.endsWith(".lock") || entry.name.endsWith(".tmp")) {
+          continue
+        }
+        const key = relative === "" ? entry.name : `${relative}/${entry.name}`
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) {
+          await walk(path, key)
+        } else if (entry.isFile()) {
+          if (!key.startsWith(prefix)) {
+            continue
+          }
+          const info = await stat(path)
+          objects.push({
+            key,
+            token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
+            size: info.size,
+            modifiedAt: info.mtimeMs,
+          })
+        }
+      }
+    }
+    await walk(this.directory, "")
+    objects.sort((left, right) => left.key.localeCompare(right.key))
+    return objects
+  }
+
   /**
    * Rewrite a shard through a temporary file in the same directory, synced and
    * then renamed over the target, so readers see either the whole old shard or
@@ -188,89 +374,26 @@ async function withLock<T>(directory: string, name: string, task: () => Promise<
   const lockPath = join(directory, `${name}.lock`)
   // A random token names this holder, so a lock stolen as stale is never released
   // by the process that no longer owns it.
-  const token = randomBytes(8).toString("hex")
+  const token = holderToken()
   const deadline = Date.now() + LOCK_MAX_WAIT_MS
   for (;;) {
-    const handle = await tryOpenLock(lockPath, token)
-    if (handle !== undefined) {
+    if (await createHolderFile(lockPath, token)) {
       // Keep the lock fresh while the task runs, so a long append or rewrite is
       // never mistaken for an abandoned lock and stolen by another process.
-      const heartbeat = setInterval(() => {
-        const now = new Date()
-        void utimes(lockPath, now, now).catch(() => undefined)
-      }, LOCK_HEARTBEAT_MS)
+      const heartbeat = startHolderHeartbeat(lockPath, LOCK_HEARTBEAT_MS)
       try {
         return await task()
       } finally {
         clearInterval(heartbeat)
-        await handle.close()
-        await releaseLock(lockPath, token)
+        await removeOwnHolderFile(lockPath, token)
       }
     }
-    if (await stealStaleLock(lockPath)) {
+    if (await stealStaleHolderFile(lockPath, LOCK_STALE_MS)) {
       continue
     }
     if (Date.now() >= deadline) {
       throw shardContended(name)
     }
     await delay(LOCK_RETRY_MS)
-  }
-}
-
-/** Create the lock exclusively and stamp it with the holder's token. */
-async function tryOpenLock(lockPath: string, token: string): Promise<FileHandle | undefined> {
-  let handle: FileHandle
-  try {
-    handle = await open(lockPath, "wx")
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      return undefined
-    }
-    throw error
-  }
-  try {
-    await handle.writeFile(token)
-  } catch (error) {
-    await handle.close()
-    await unlink(lockPath).catch(() => undefined)
-    throw error
-  }
-  return handle
-}
-
-/** Remove the lock only while it is still the one this holder created. */
-async function releaseLock(lockPath: string, token: string): Promise<void> {
-  try {
-    if ((await readFile(lockPath, "utf8")) === token) {
-      await unlink(lockPath)
-    }
-  } catch {
-    // Missing already (stolen as stale): nothing of ours to release.
-  }
-}
-
-/**
- * Remove the lock when it is stale, re-checking its age immediately before the
- * unlink so a lock a live holder just refreshed is not stolen (a narrow race that
- * the mtime re-read makes much less likely). The age is compared by distance, so a
- * lock stamped by a machine whose clock runs ahead — one a synced folder replicates —
- * is stale here too, instead of being waited out until the write gives up.
- */
-async function stealStaleLock(lockPath: string): Promise<boolean> {
-  try {
-    const before = await stat(lockPath)
-    if (Math.abs(Date.now() - before.mtimeMs) <= LOCK_STALE_MS) {
-      return false
-    }
-    const again = await stat(lockPath)
-    if (again.mtimeMs !== before.mtimeMs) {
-      return false
-    }
-    await unlink(lockPath)
-    return true
-  } catch {
-    // Not stealable (missing already, or a lock this process may not remove):
-    // wait and retry the create, which the caller's deadline still bounds.
-    return false
   }
 }

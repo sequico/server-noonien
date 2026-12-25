@@ -74,6 +74,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run gate
+          npm run bench
       # The gate proves the tree builds and passes; this proves the *release* is coherent:
       # every versioned artifact carries the version release-please computed, every `bin`
       # is in the tarball, and the changelog's top heading either is `Unreleased` or names
@@ -157,6 +158,45 @@ jobs:
       # `npm publish` runs prepublishOnly (the full gate) and prepack (build); access
       # and provenance come from `publishConfig`, so no flag can drift here.
       - run: npm publish
+      # The standalone client package publishes after the core package because
+      # `@sequico/noonien-htclient` peers on `server-noonien >=2.0.0`; its access and
+      # provenance also come from its own `publishConfig`. The package must have its
+      # Trusted Publisher bound to this workflow and the `npm` environment on npm.
+      - name: Publish the standalone client package
+        run: |
+          npm publish ./packages/client
+
+  mcpb:
+    name: attach the MCPB bundle
+    needs: [ release, publish ]
+    if: needs.release.outputs.release_created == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # upload the Claude Desktop bundle to the GitHub Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.release.outputs.tag_name }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          # No cache in a release job: a poisoned cache must never reach a published artifact.
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the MCPB bundle
+        run: npm run mcpb
+      - name: Attach the MCPB bundle to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+        run: |
+          version=$(jq -r .version package.json)
+          bundle="server-noonien-${version}.mcpb"
+          test -f "$bundle"
+          gh release upload "$TAG" "$bundle" --clobber
 
   registry:
     name: publish to the MCP Registry

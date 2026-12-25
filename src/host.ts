@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { createHash } from "node:crypto"
 import { hostname } from "node:os"
+import { sha256Hex } from "./canonical.js"
+import { effectiveEnv } from "./settings.js"
 
 /** Resolve the node id that names this machine's shard. */
-export function resolveNodeId(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveNodeId(source: NodeJS.ProcessEnv = process.env): string {
+  const env = effectiveEnv(source)
   const raw = env["NOONIEN_NODE_ID"]?.trim()
   return sanitizeNodeId(raw !== undefined && raw !== "" ? raw : hostname())
 }
@@ -44,7 +46,7 @@ export function sanitizeNodeId(value: string): string {
   // `..` (which no shard stem may), or is empty gains a digest of the original
   // appended to its (bounded) stem — so the empty label can never collide with the
   // literal id "node".
-  const digest = createHash("sha256").update(trimmed).digest("hex").slice(0, 8)
+  const digest = sha256Hex(trimmed).slice(0, 8)
   const stem = cleaned === "" ? "node" : cleaned.slice(0, MAX_STEM).replace(/\.{2,}/g, ".")
   return `${stem}-${digest}`
 }

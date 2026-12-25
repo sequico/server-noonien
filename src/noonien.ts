@@ -5,8 +5,10 @@
 
 import { runCli } from "./cli.js"
 import { CLI_PREFIX, fatal, setPrefix } from "./diagnostics.js"
+import { migrateLegacySettings } from "./settings.js"
 
 setPrefix(CLI_PREFIX)
+migrateLegacySettings(process.env, { allowDefaultPath: true })
 
 // The maintenance CLI (`noonien`): serve, import, export, merge, compact, stats,
 // doctor, query and help. With no command it prints the help. The MCP memory

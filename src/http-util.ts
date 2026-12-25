@@ -1,0 +1,182 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { readFile } from "node:fs/promises"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { resolvePath } from "./paths.js"
+
+/** True when a bind host is one of the local loopback names or addresses. */
+export function isLoopbackHost(host: string): boolean {
+  const trimmed = host.trim().toLowerCase()
+  return (
+    trimmed === "127.0.0.1" || trimmed === "localhost" || trimmed === "::1" || trimmed === "[::1]"
+  )
+}
+
+/** Resolve and read TLS certificate, key and optional CA files for HTTP and daemon listeners. */
+export async function loadTlsCredentials(
+  paths: { readonly cert: string; readonly key: string; readonly ca?: string | undefined },
+  env: NodeJS.ProcessEnv,
+): Promise<{ readonly cert: Buffer; readonly key: Buffer; readonly ca?: Buffer }> {
+  const cert = await readFile(resolvePath(paths.cert, env))
+  const key = await readFile(resolvePath(paths.key, env))
+  const ca =
+    paths.ca === undefined || paths.ca === ""
+      ? undefined
+      : await readFile(resolvePath(paths.ca, env))
+  return { cert, key, ...(ca === undefined ? {} : { ca }) }
+}
+
+/** One body-read failure classified for the caller to map to its HTTP error type. */
+export class BoundedBodyError extends Error {
+  readonly kind: "too-large" | "refused" | "aborted"
+  constructor(kind: "too-large" | "refused" | "aborted", message: string) {
+    super(message)
+    this.name = "BoundedBodyError"
+    this.kind = kind
+  }
+}
+
+export interface BoundedBodyOptions {
+  readonly maxBytes: number
+  /** Message for an over-limit body; defaults to `request body exceeds <n> bytes`. */
+  readonly tooLargeMessage?: string
+  /** Refuse one chunk before buffering it (for example rate limits); the error is `kind: "refused"`. */
+  readonly charge?: (bytes: number) => string | undefined
+  /** Keep the first chunk even over the limit and stop after it, returning `truncated: true`. */
+  readonly keepFirstChunk?: boolean
+  /** Treat a client abort as a body-read error instead of an ordinary stream close. */
+  readonly rejectOnAborted?: boolean
+}
+
+export interface BoundedBodyResult {
+  readonly bytes: Buffer
+  readonly truncated: boolean
+}
+
+function chunkLimit(
+  keepFirstChunk: boolean,
+  bufferedChunks: number,
+  nextBytes: number,
+  maxBytes: number,
+): "truncate" | "too-large" | undefined {
+  if (keepFirstChunk) {
+    return nextBytes > maxBytes && bufferedChunks > 0 ? "truncate" : undefined
+  }
+  return nextBytes > maxBytes ? "too-large" : undefined
+}
+
+/** Collect one bounded HTTP request or response body through one listener lifecycle. */
+export function readBoundedBody(
+  request: IncomingMessage,
+  options: BoundedBodyOptions,
+): Promise<BoundedBodyResult> {
+  const tooLarge = options.tooLargeMessage ?? `request body exceeds ${options.maxBytes} bytes`
+  if (!options.keepFirstChunk) {
+    const declared = Number(request.headers["content-length"])
+    if (Number.isFinite(declared) && declared > options.maxBytes) {
+      return Promise.reject(new BoundedBodyError("too-large", tooLarge))
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    let settled = false
+    const finish = (result: BoundedBodyResult): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      resolve(result)
+    }
+    const fail = (error: Error): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      reject(error)
+    }
+    const consume = (chunk: Buffer | string): void => {
+      if (settled) {
+        return
+      }
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      const next = total + buffer.length
+      const limit = chunkLimit(
+        options.keepFirstChunk === true,
+        chunks.length,
+        next,
+        options.maxBytes,
+      )
+      if (limit === "truncate") {
+        request.destroy()
+        finish({ bytes: Buffer.concat(chunks), truncated: true })
+        return
+      }
+      if (limit === "too-large") {
+        request.pause()
+        fail(new BoundedBodyError("too-large", tooLarge))
+        return
+      }
+      const refusal = options.charge?.(buffer.length)
+      if (refusal !== undefined) {
+        request.pause()
+        fail(new BoundedBodyError("refused", refusal))
+        return
+      }
+      total = next
+      chunks.push(buffer)
+    }
+    request.on("data", consume)
+    request.on("end", () => finish({ bytes: Buffer.concat(chunks), truncated: false }))
+    request.on("error", (error: Error) => fail(error))
+    if (options.rejectOnAborted === true) {
+      request.on("aborted", () => fail(new BoundedBodyError("aborted", "request aborted")))
+    }
+  })
+}
+
+/** Write one JSON response with the shared headers used by the API and local listener. */
+export function sendJsonResponse(response: ServerResponse, status: number, payload: unknown): void {
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  })
+  response.end(JSON.stringify(payload))
+}
+
+/** One browser-origin check for the Streamable HTTP API. */
+export function isOriginAllowed(
+  request: IncomingMessage,
+  tls: boolean,
+  extraOrigins: ReadonlySet<string>,
+  behindProxy: boolean,
+): boolean {
+  const origin = request.headers.origin
+  if (typeof origin !== "string" || origin === "") {
+    return true
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  if (parsed.origin !== origin) {
+    return false
+  }
+  const host = request.headers.host
+  if (typeof host === "string" && host !== "") {
+    try {
+      const scheme = tls || behindProxy ? "https" : "http"
+      const own = `${scheme}://${host}`
+      if (parsed.origin === new URL(own).origin) {
+        return true
+      }
+    } catch {
+      return false
+    }
+  }
+  return extraOrigins.has(parsed.origin)
+}

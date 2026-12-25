@@ -1,0 +1,69 @@
+name: Upstream watch
+
+# Weekly conformance check against the latest @modelcontextprotocol/server-memory
+# release: opens or updates one tracking issue on the first divergence, so the pin in
+# test/conformance.test.ts is bumped deliberately and never by surprise.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    name: conformance against upstream latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write # open or update the single tracking issue on divergence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install the latest upstream release without changing the lockfile
+        run: npm install --no-save --ignore-scripts @modelcontextprotocol/server-memory@latest
+      - name: Run the conformance suite against upstream latest
+        id: conformance
+        continue-on-error: true
+        env:
+          NOONIEN_UPSTREAM_WATCH: "1"
+        run: |
+          set -o pipefail
+          npx vitest run test/conformance.test.ts 2>&1 | tee conformance.log
+      - name: Open or update the tracking issue on divergence
+        if: steps.conformance.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="Upstream conformance divergence (@modelcontextprotocol/server-memory@latest)"
+          body=$(mktemp)
+          {
+            printf "The weekly conformance suite diverged from the latest \`@modelcontextprotocol/server-memory\` release.\n\n"
+            printf 'Workflow run: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
+            printf '```\n'
+            tail -c 60000 conformance.log
+            printf '\n```\n'
+          } > "$body"
+          existing=$(gh issue list --state open --limit 100 --json number,title \
+            --jq '[.[] | select(.title == "'"$title"'") | .number] | first // ""')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body"
+          else
+            gh issue create --title "$title" --body-file "$body"
+          fi
+      - name: Fail the run on divergence
+        if: steps.conformance.outcome == 'failure'
+        run: exit 1

@@ -3,16 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { mkdtemp, rm } from "node:fs/promises"
+import { get as httpGet } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { BlobStore } from "../../src/blobs.js"
 import { bucketOf, DIGEST_BUCKETS } from "../../src/gossip/digest.js"
 import { syncWith } from "../../src/gossip/exchange.js"
 import { PeerKnowledge } from "../../src/gossip/knowledge.js"
 import type { Membership } from "../../src/gossip/membership.js"
-import { DIGEST_CAPABILITY, PROTOCOL_VERSION } from "../../src/gossip/protocol.js"
+import { PROTOCOL_VERSION, V2_CAPABILITIES } from "../../src/gossip/protocol.js"
 import { ReplicaStore } from "../../src/gossip/replica.js"
 import {
+  buildSyncView,
   type GossipServer,
   type GossipServerOptions,
   startGossipServer,
@@ -24,8 +27,10 @@ import type { Operation, OperationDraft } from "../../src/graph/operations.js"
 import { Metrics } from "../../src/metrics.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
+import { MemoryBackend } from "../../src/sync/memory.js"
 import { testMembership } from "../support/gossip.js"
 import { op, T1 } from "../support/operations.js"
+import { ownValue } from "../support/properties.js"
 
 const A_DRAFTS: OperationDraft[] = [
   { type: "entity.create", name: "Ada", entityType: "person" },
@@ -98,11 +103,118 @@ describe("gossip HTTP service", () => {
       address: "ai:0",
       version: 1,
       protocol: PROTOCOL_VERSION,
-      capabilities: [DIGEST_CAPABILITY],
+      capabilities: [...V2_CAPABILITIES],
+      scopes: ["default"],
+      now: expect.any(Number),
     })
     expect(await transport.membership()).toEqual([{ node: "ai", address: "ai:0", version: 1 }])
     expect(await transport.shards()).toEqual([{ node: "ai", count: 2, maxSeq: 1, generation: 0 }])
     expect((await transport.opsAfter("ai", 0)).map((op) => op.seq)).toEqual([1])
+  })
+
+  it("refuses an invalid after cursor on a shard route", async () => {
+    const node = await newNode("ai")
+    await author(node, A_DRAFTS)
+    for (const after of ["junk", "1.5", "Infinity", "-2", ""]) {
+      const response = await fetch(`${node.url}/shards/ai/ops?after=${encodeURIComponent(after)}`)
+      expect(response.status).toBe(400)
+    }
+  })
+
+  it("answers 416 for a malformed Range header on a blob", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-http-blob-"))
+    directories.push(directory)
+    const replica = new ReplicaStore(directory, "ai")
+    const membership = testMembership("ai", "ai:0")
+    const server = await startGossipServer({
+      host: "127.0.0.1",
+      port: 0,
+      tls: undefined,
+      membership,
+      scopes: ["default"],
+      scopeData: () => ({ replica, backend: new FileBackend(directory) }),
+    })
+    servers.push(server)
+    const meta = await new BlobStore(new FileBackend(directory)).put(
+      new TextEncoder().encode("hello"),
+      "text/plain",
+    )
+    const response = await fetch(`${server.url}/blobs/${meta.hash}`, {
+      headers: { range: "bytes=bad" },
+    })
+    expect(response.status).toBe(416)
+    expect(await response.json()).toEqual({ error: "unsupported range" })
+  })
+
+  it("keeps prototype-named shards in the sync view", async () => {
+    const backend = new MemoryBackend()
+    const replica = new ReplicaStore("unused", "ai", undefined, backend)
+    await replica.receive("__proto__", [
+      op(
+        { type: "entity.create", name: "Ada", entityType: "person" },
+        { node: "__proto__", seq: 0, ts: T1 },
+      ),
+    ])
+    const membership = testMembership("ai", "ai:0")
+    membership.merge([{ node: "peer", address: "peer:1", version: 1 }])
+    const view = await buildSyncView(
+      { host: "127.0.0.1", port: 0, tls: undefined, replica, membership },
+      "default",
+      { replica },
+    )
+    const shards = view.peers.find((peer) => peer.node === "peer")?.shards
+    expect(Object.hasOwn(shards ?? {}, "__proto__")).toBe(true)
+    expect(ownValue(shards, "__proto__")).toEqual({ ackedSeq: -1, localMaxSeq: 0, lag: 1 })
+  })
+
+  it("lists only peers serving the requested scope as sync blockers", async () => {
+    const backend = new MemoryBackend()
+    const replica = new ReplicaStore("unused", "ai", undefined, backend)
+    const membership = testMembership("ai", "ai:0")
+    membership.merge([
+      {
+        node: "default-peer",
+        address: "default-peer:1",
+        version: 1,
+        capabilities: ["v2", "scopes"],
+        scopes: ["default"],
+      },
+      {
+        node: "team-peer",
+        address: "team-peer:1",
+        version: 1,
+        capabilities: ["v2", "scopes"],
+        scopes: ["team"],
+      },
+    ])
+    const view = await buildSyncView(
+      {
+        host: "127.0.0.1",
+        port: 0,
+        tls: undefined,
+        replica,
+        membership,
+        scopes: ["default", "team"],
+      },
+      "team",
+      { replica },
+    )
+    expect(view.blockers).toEqual(["team-peer"])
+    expect(view.peers.map((peer) => peer.node)).toEqual(["team-peer"])
+    const defaultView = await buildSyncView(
+      {
+        host: "127.0.0.1",
+        port: 0,
+        tls: undefined,
+        replica,
+        membership,
+        scopes: ["default", "team"],
+      },
+      "default",
+      { replica },
+    )
+    expect(defaultView.blockers).toEqual(["default-peer"])
+    expect(defaultView.peers.map((peer) => peer.node)).toEqual(["default-peer"])
   })
 
   it("says so when a page cannot carry one operation, instead of a silent stall", async () => {
@@ -290,6 +402,41 @@ describe("gossip HTTP service", () => {
     expect(knowledge.frontier("z600")).toEqual(new Map([["z600", 0]]))
   })
 
+  it("attributes a pushed one-off shard to the node that owns it", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-knowledge-variant-"))
+    directories.push(directory)
+    const knowledge = await PeerKnowledge.load(join(directory, ".nooniend-peers.json"))
+    const node = await newNode("ai", { knowledge })
+    const source = await mkdtemp(join(tmpdir(), "noonien-src-variant-"))
+    directories.push(source)
+    await new ShardLog(new FileBackend(source), "z600-import").append(A_DRAFTS.slice(0, 1))
+    const ops = await new ShardLog(new FileBackend(source), "z600-import").read()
+    const transport = new HttpTransport(node.address, undefined, 10_000, undefined, undefined, {
+      node: "z600",
+      address: "z600:49778",
+      version: 1,
+    })
+    await transport.pushOps("z600-import", ops)
+    expect(knowledge.frontier("z600")).toEqual(new Map([["z600-import", 0]]))
+    expect(knowledge.frontier("z600-import")).toBeUndefined()
+  })
+
+  it("does not record peer knowledge for an empty push to an absent shard", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-knowledge-empty-"))
+    directories.push(directory)
+    const knowledge = await PeerKnowledge.load(join(directory, ".nooniend-peers.json"))
+    const node = await newNode("ai", { knowledge })
+    const response = await fetch(`http://${node.address}/shards/invented/ops`, {
+      method: "POST",
+      headers: { "content-type": "application/x-ndjson" },
+      body: "",
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ appended: 0, maxSeq: -1 })
+    expect(knowledge.nodes()).toEqual([])
+    expect(await node.store.list()).toEqual([])
+  })
+
   it("converges two nodes over real HTTP", async () => {
     const ai = await newNode("ai")
     const z600 = await newNode("z600")
@@ -332,14 +479,16 @@ describe("gossip HTTP service", () => {
 
   it("refuses a push for the local node's own shard", async () => {
     const node = await newNode("ai")
-    const own = op(A_DRAFTS[0] as OperationDraft, { ts: T1, node: "ai", seq: 9 })
-    const response = await fetch(`http://${node.address}/shards/ai/ops`, {
-      method: "POST",
-      headers: { "content-type": "application/x-ndjson" },
-      body: `${encodeOperation(own)}\n`,
-    })
-    expect(response.status).toBe(403)
-    expect(((await response.json()) as { error: string }).error).toContain("own shard")
+    for (const shard of ["ai", "ai-import", "ai-restore", "ai-daemon"]) {
+      const own = op(A_DRAFTS[0] as OperationDraft, { ts: T1, node: shard, seq: 9 })
+      const response = await fetch(`http://${node.address}/shards/${shard}/ops`, {
+        method: "POST",
+        headers: { "content-type": "application/x-ndjson" },
+        body: `${encodeOperation(own)}\n`,
+      })
+      expect(response.status).toBe(403)
+      expect(((await response.json()) as { error: string }).error).toContain("own shard")
+    }
   })
 
   it("refuses a new shard once the store is at its ceiling", async () => {
@@ -496,6 +645,52 @@ describe("gossip HTTP service", () => {
     const ops = await transport.opsAfter("ai", -1)
     expect(ops).toHaveLength(2001)
     expect(ops.map((entry) => entry.seq)).toEqual(Array.from({ length: 2001 }, (_, i) => i))
+  })
+
+  it("stops streaming an aborted shard response instead of waiting for drain", async () => {
+    const node = await newNode("ai", { drainTimeoutMs: 5_000 })
+    await author(node, [
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { type: "observation.add", entityName: "Ada", content: "x".repeat(8_000_000) },
+    ])
+    await new Promise<void>((resolve) => {
+      const request = httpGet(`http://${node.address}/shards/ai/ops`, (response) => {
+        response.pause()
+        setTimeout(() => {
+          response.destroy()
+          resolve()
+        }, 150)
+      })
+      request.on("error", () => resolve())
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await expect(
+      Promise.race([
+        node.server.close().then(() => "closed"),
+        new Promise<string>((resolve) => setTimeout(() => resolve("timed out"), 1_000)),
+      ]),
+    ).resolves.toBe("closed")
+  })
+
+  it("filters purged operations from the folded graph", async () => {
+    const node = await newNode("ai")
+    await author(node, A_DRAFTS)
+    const before = await node.store.allOps()
+    await author(node, [
+      {
+        type: "purge.marker",
+        markerId: "purge-graph",
+        targets: { opIds: before.map((entry) => entry.id), digests: [] },
+        createdAt: T1,
+      },
+    ])
+    const response = await fetch(`http://${node.address}/graph`)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ entities: [], relations: [] })
+    const ops = await fetch(`http://${node.address}/shards/ai/ops?after=-1`).then((res) =>
+      res.text(),
+    )
+    expect(ops).not.toContain("Ada")
   })
 
   it("refuses operations from a revoked node", async () => {

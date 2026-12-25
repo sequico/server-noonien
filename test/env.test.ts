@@ -7,10 +7,10 @@ import { parseFlag, parseInteger } from "../src/env.js"
 
 describe("parseFlag", () => {
   it("accepts the spellings an operator writes and falls back on nothing", () => {
-    for (const value of ["true", "TRUE", " 1 ", "yes"]) {
+    for (const value of ["true", "TRUE", " 1 ", "yes", "on", "ON"]) {
       expect(parseFlag(value, false, "X")).toBe(true)
     }
-    for (const value of ["false", "0", "no"]) {
+    for (const value of ["false", "0", "no", "off", "OFF"]) {
       expect(parseFlag(value, true, "X")).toBe(false)
     }
     // Nothing set, or set to nothing, is the fallback — not `false`.

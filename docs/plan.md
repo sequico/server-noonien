@@ -1,10 +1,23 @@
 # server-noonien — Plan
 
+## At a glance
+
+- **Goal**: a local-first, serverless, multi-machine knowledge-graph memory for agents, drop-in
+  compatible with `@modelcontextprotocol/server-memory` and convergent without conflicts.
+- **Model**: append-only per-node shards folded as an LWW-Element-Set ordered by
+  `(HLC, node, seq)`; metadata side maps stay additive and ignorable by v1 peers.
+- **Transports**: `file`, `s3` and `memory` shared areas, plus the peer-to-peer `nooniend` daemon
+  with mTLS, discovery, verified snapshots, blob replication and knowledge-gated collection.
+- **Surface**: the nine official tools unchanged, three grouped extension tools, MCP resources,
+  HTTP auth/profiles, encryption at rest and the `noonien` maintenance CLI.
+- **Quality**: property-tested CRDT laws, conformance and mesh tests, the documentation accuracy
+  gate, and current-state docs under `docs/` indexed by [`docs/README.md`](README.md).
+
 ## Goal
 
 A **local-first, serverless, multi-machine** knowledge-graph memory for AI agents, drop-in
 compatible with the official `@modelcontextprotocol/server-memory`, that converges without conflicts
-across hosts through pluggable sync backends.
+across hosts through selectable sync backends.
 
 ## Problem statement
 
@@ -16,9 +29,10 @@ across hosts through pluggable sync backends.
 
 ## Non-goals
 
-- Not a vector/semantic memory store (embeddings, RAG). This is an explicit knowledge graph.
+- Not a separate vector database or RAG platform: the explicit knowledge graph is authoritative,
+  searched in-process with BM25, fuzzy fallback and filters.
 - Not a real-time chat backend. Convergence is eventual, not synchronous.
-- Not a hosted service. It runs as a local MCP server on each machine.
+- Not a hosted service or database. It runs as a local MCP server on each machine.
 
 ## Architecture
 
@@ -43,10 +57,18 @@ Represent every mutation as an operation in an append-only log. The merged state
   last-writer-wins tie-break. An observation delete is content-level, so it removes every occurrence
   whose add is older than it.
 - `delete_entities` also tombstones the deleted entity's observations and its incident relations.
-- Observations match the official server: `create_entities` preserves duplicate contents as given
-  (each occurrence is its own element), `add_observations` adds each content that is not already
-  present and collapses a content repeated within one request, and deleting an observation removes
-  every occurrence of that content.
+- Observations match the official server 2.2.4: `create_entities` deduplicates repeated contents
+  within one created entity, `add_observations` adds each content that is not already present and
+  collapses a content repeated within one request, and deleting an observation removes every
+  occurrence of that content.
+- Metadata operations (`observation.annotate`, `observation.confirm`,
+  `observation.attachment`, `observation.metadata.clear`, `conflict.settle`, `entity.alias` and
+  `entity.alias.remove`, `purge.marker`/`purge.redacted`/`purge.ack`) are not graph elements: the
+  fold keeps them in side maps (element-scoped, scope-scoped or durable purge markers), and the
+  envelope's
+  optional `actor` and `session` fields are additive. v1 peers ignore the new operation types and
+  strip the envelope fields; v2 re-pulls restore them, and default-scope graph content keeps
+  converging on both.
 
 Properties required and tested:
 
@@ -57,11 +79,15 @@ Properties required and tested:
 
 ### Storage layout
 
-- Each node owns one shard: `<sync-dir>/<node>.jsonl`. The node id defaults to the hostname and is
-  normalized to a safe file stem **injectively** — a label that had to be replaced gains a digest of
-  the original — so two different labels can never collapse onto one shard. Normal writes only
-  append to it; compaction is the one rewrite, and it is atomic (a temporary file renamed over the
-  shard on the `file` backend, a conditional write on `s3`), so a crash midway cannot truncate it.
+- Each node authors `<node>.jsonl` plus its one-off `<node>-import`, `<node>-restore` and
+  `<node>-daemon` shards. The default scope keeps the legacy store root; a non-default scope lives
+  under `scopes/<name>/`, with node-local state (`state/<node>/`), configuration (`config/`), blobs
+  (`blobs/`), quarantine (`quarantine/`) and daemon peer knowledge beside the shards (the layout is
+  in [`scopes.md`](scopes.md)). The node id defaults to the hostname and is normalized to a safe
+  file stem **injectively** — a label that had to be replaced gains a digest of the original — so
+  two different labels can never collapse onto one shard. Normal writes only append to a shard;
+  compaction is the one rewrite, and it is atomic (a temporary file renamed over the shard on the
+  `file` backend, a conditional write on `s3`), so a crash midway cannot truncate it.
 - A shard is **single-writer**: exactly one author per node id. The `file` backend serializes
   `append` and `replace` through a per-shard lock and `s3` through conditional writes, so the
   writers — the server, the compaction timer, the `nooniend` daemon recovering the own shard —
@@ -80,7 +106,12 @@ Properties required and tested:
   same corruption in the same shard is said once, not once a round for a peer that keeps pushing the
   same body, and a rewrite that would erase an unreadable line refuses and names it. A last line a
   crash cut short is closed before the next append — a fragment that is not JSON is dropped, a
-  complete line is kept — so a torn line never swallows the operation that follows it.
+  complete line is kept — so a torn line never swallows the operation that follows it. The
+  per-shard fold state and its metadata side maps are checkpointed at
+  `state/<node>/checkpoint.json` so a restart resumes from the checkpoint; as-of and historical
+  reads bypass the current-state checkpoint and fold the retained log at the requested
+  cut. When `NOONIEN_KEY_FILE` is set, shards, checkpoints, state, configuration, blobs, quarantine
+  and daemon peer knowledge are sealed with AES-256-GCM.
 - **Compaction** — online and via `noonien compact`: rewrite a node's shard keeping, per element,
   only the operations no later one shadows, as a compare-and-swap that re-reads and retries on a
   conflict. Each compaction stamps a `shard.compact` metadata operation (never a graph element)
@@ -89,9 +120,9 @@ Properties required and tested:
   generation from `/shards` and replace a stale replica with the compacted shard. Only this node's
   own shard and any `*-import` shard are rewritten; a peer's own shard is never touched.
 
-### Sync backends (pluggable)
+### Sync backends
 
-`NOONIEN_BACKEND` selects one of three backends — `file`, `s3` or `memory`. The `file` and `s3`
+`NOONIEN_BACKEND` selects one of three built-in backends — `file`, `s3` or `memory`. The `file` and `s3`
 backends converge through a **shared area** — a replicated directory or a shared bucket; noonien
 merges the shards, it does not move them. The `gossip` transport is **not** a backend: it is the
 companion daemon **`nooniend`**, which removes the shared-area requirement by replicating the
@@ -124,16 +155,16 @@ on a specific provider.
   the digest at 16 buckets.
 - **Authentication: mTLS with per-peer certificates** — the transport is underlay-agnostic, so
   authorization cannot be borrowed from a mesh identity; mTLS authenticates each peer and maps the
-  certificate's common name to a node id, so a peer may only push the shard it authors while reads
+  certificate's common name to a node id, so a peer may only push the shards it owns while reads
   stay open to any authenticated peer — which is what lets a node relay. A VPN's own encryption is
   welcome but not relied on. Without TLS the daemon trusts the underlay.
 - **Bind `0.0.0.0:PORT` (configurable), limited by the host firewall / the VPN** — portable across
   any underlay; the exposure is contained by the firewall, as on the hosts today.
 - **No consensus; eventual delivery only** — operations are idempotent and the fold is commutative,
   so anti-entropy needs no ordering and no coordinator, only that the deltas eventually arrive.
-- **Repair and relay** — a node whose own shard is lost or truncated recovers it from any peer's
-  replica, re-appending operations that already belong to it; a node serves every replica it holds,
-  so an offline peer keeps converging through any online one.
+- **Repair and relay** — a node whose own shards are lost or truncated recovers them from any
+  peer's replica, re-appending operations that already belong to it; a node serves every replica it
+  holds, so an offline peer keeps converging through any online one.
 - **Compaction generation and snapshot replacement** — the owner bumps a per-shard generation on
   every compaction, announced in `/shards`; a peer that sees a newer generation replaces its replica
   with the compacted shard (a snapshot, then deltas), so replicas converge to the compacted content
@@ -175,7 +206,7 @@ on a specific provider.
 - **Physical deletion as a per-element, knowledge-gated collection** — a delete is a tombstone, so
   the log keeps it unless something removes it, and removing it while a concurrent add that folded
   the element still exists would revive it. `nooniend` prunes the shadowed operations of the shard
-  it authors, then drops a surviving tombstone once no peer off the mesh could causally contest its
+  it owns, then drops a surviving tombstone once no peer off the mesh could causally contest its
   element. Two conditions gate it per peer: the peer's durable knowledge frontier (persisted per
   peer in `.nooniend-peers.json`) must be a subset of what this node already holds — a peer holding
   any operation this node lacks could hold a relayed operation on the element — and it must cover no
@@ -241,184 +272,156 @@ on a specific provider.
 
 ## Tool surface
 
-| Tool                  | Kind                 |
-| --------------------- | -------------------- |
-| `create_entities`     | additive             |
-| `add_observations`    | additive             |
-| `create_relations`    | additive             |
-| `delete_entities`     | tombstone            |
-| `delete_observations` | tombstone            |
-| `delete_relations`    | tombstone            |
-| `read_graph`          | read                 |
-| `search_nodes`        | read                 |
-| `open_nodes`          | read                 |
-| `update_entities`     | additive + tombstone |
-| `update_observations` | additive + tombstone |
-| `update_relations`    | additive + tombstone |
-| `merge_entities`      | additive + tombstone |
-| `read_conflicts`      | read                 |
-| `resolve_conflict`    | additive + tombstone |
-| `read_changes`        | read                 |
-| `find_nodes`          | read                 |
-| `expand_nodes`        | read                 |
-| `find_duplicates`     | read                 |
-| `read_history`        | read                 |
-| `set_observations`    | additive + tombstone |
+| Tool                  | Kind            |
+| --------------------- | --------------- |
+| `create_entities`     | additive        |
+| `add_observations`    | additive        |
+| `create_relations`    | additive        |
+| `delete_entities`     | tombstone       |
+| `delete_observations` | tombstone       |
+| `delete_relations`    | tombstone       |
+| `read_graph`          | read            |
+| `search_nodes`        | read            |
+| `open_nodes`          | read            |
+| `noonien_find`        | read (actions)  |
+| `noonien_edit`        | write (actions) |
+| `noonien_decide`      | write (actions) |
 
-The nine official tools are drop-in. The `update_*`, `merge_entities`, `read_conflicts`,
-`resolve_conflict`, `read_changes`, `find_nodes`, `expand_nodes`, `find_duplicates`, `read_history`
-and `set_observations` extensions are additions the official server does not have: an edit, a merge,
-a settle or a `key: value` write is a tombstone of what it replaces plus an add of what it becomes,
-so they introduce no operation type and leave the nine unchanged. `read_graph` and `search_nodes`
-take optional paging (and a single-type filter) beside the official server's own `entityTypes` and
+The nine official tools are drop-in. Three extension tools carry the rest by a required `action`:
+`noonien_find` (`find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`),
+`noonien_edit` (`update_entities`, `update_observations`, `update_relations`, `set_observations`,
+`merge_entities`, `attach_blob`) and `noonien_decide` (`resolve_conflict`). An
+edit, a merge, a settle or a `key: value` write is a tombstone of what it replaces
+plus an add of what it becomes, so they introduce no operation type and leave the nine unchanged.
+The 1.x flat extension names stay callable as deprecated aliases (never listed in `tools/list`) and
+resolve to the grouped action with the legacy result shape. `read_graph` and `search_nodes` take
+optional paging (and a single-type filter) beside the official server's own `entityTypes` and
 `observationLimit`, all of which default to the official behaviour.
 
 Two decisions shape this surface:
 
-- **A better search is a tool beside the nine, never a change to them.** `find_nodes` matches every
-  word as a prefix and ranks the results; `search_nodes` stays the literal substring, and neither
-  contains the other.
+- **A better search is an action beside the nine, never a change to them.** `noonien_find` action
+  `find_nodes` matches every word as a prefix and ranks the results; `search_nodes` stays the
+  literal substring, and neither contains the other.
 - **A conflict is settled by a fresh stamp, not by re-creating.** A create of what already exists is
-  skipped and a delete already in the log changes nothing, so `resolve_conflict` writes the operation
-  drafts directly and reports `changed: false` where the fold already agreed.
+  skipped and a delete already in the log changes nothing, so `noonien_decide` action
+  `resolve_conflict` writes the operation drafts directly and reports `changed: false` where the
+  fold already agreed.
 
-The full graph is served at the `memory://knowledge-graph` resource and the `read_changes` window at
-`memory://changes` and `memory://changes{?since}`: on the 2025-era protocol a client subscribes with `resources/subscribe`
-and receives `notifications/resources/updated` after every mutation; on the 2026-07-28 revision it
-opens a `subscriptions/listen` stream instead. The server speaks both.
+The full graph is served at the `memory://knowledge-graph` resource and the changes window at
+`memory://changes` — with `since`, `until` and attribute filters — through a query-aware
+`resources/read` dispatcher; the complete resource table (versions, aliases, quota, blobs,
+historical search) is in README's Resources section. On the
+legacy protocol era a client subscribes with `resources/subscribe` and receives
+`notifications/resources/updated` after every mutation; on the modern protocol era (revision
+`2026-07-28`) it opens a `subscriptions/listen` stream instead. The server speaks both protocol eras
+and both transports (stdio and Streamable HTTP).
 
 ## CLI
 
-The package ships three commands. `server-noonien` is the MCP server — with no argument (or `serve`)
-it serves over stdio, so the package name and the client entry are the same. The maintenance CLI is
-`noonien`, and the replication daemon is `nooniend`.
-
-- `server-noonien` / `server-noonien serve` — run the MCP server over stdio.
-- `noonien import <memory.jsonl>` — migrate an existing official-server graph (writes its own
-  `<node>-import` shard, so it runs online; the shard is pruned by `import` and by `compact` — it
-  only ever adds, so it needs neither the peer knowledge nor the promise).
-- `noonien export` — dump the folded graph; `--out <dir> --keep <n>` writes a dated snapshot and
-  prunes the oldest beyond `n` (7 by default), refusing to clobber one, so a timer needs no logic.
-- `noonien merge` — fold every shard and report the merged state.
-- `noonien compact` — maintain the local shard now: prune the shadowed operations and, when safe,
-  physically delete its tombstones (the server runs the same maintenance, outside the write path and
-  on a timer); where a daemon
-  owns the directory it keeps the whole view and leaves the shard to the daemon. It also prunes
-  every `*-import` shard in the directory, a peer's replicated one included: such a shard only ever
-  adds, so its shadowed operations are the only thing that can go (its surviving tombstones, if any,
-  are kept), and the conflicts a one-off migration leaves behind clear from any node.
-- `noonien stats` — count the graph, the type spread, the largest entities and what nobody has
-  confirmed in 90 days; `--json` emits the same numbers as one object for a timer.
-- `noonien doctor` — verify the store: parse errors, torn lines, orphan relations, shards untouched
-  for a week. Read-only, and exits 1 on a defect; a repair is a different decision and a different
-  command.
-- `noonien query <text>` — search entities and print the matching subgraph.
-- `noonien help` — list the commands; `--version` prints the version.
-
-`nooniend` is the peer-to-peer replication daemon; it takes no arguments and is configured entirely
-through environment variables: the shared `NOONIEN_DIR` and `NOONIEN_NODE_ID` plus the daemon's
-`NOONIEND_*`.
+The package ships three commands. `server-noonien` is the MCP server — stdio by default, or
+Streamable HTTP with `--transport streamable-http`. `noonien` is the maintenance CLI: it covers
+serving, official-server import, export/restore/verify-backup, compact, stats/review,
+doctor/repair, forget/audit/revert, alias, quota/blob, status/upgrade/reseal and help;
+[the CLI reference](cli.md) is the complete
+list of commands, arguments and behaviour, and README carries the summary table. `nooniend` is the
+peer-to-peer replication daemon; it takes no operational arguments (`--help` and `--version` only)
+and is configured through the shared `NOONIEN_DIR` and `NOONIEN_NODE_ID` plus the `NOONIEND_*`
+variables.
 
 ## Distribution
 
 - Language: **TypeScript** (the `@modelcontextprotocol/server` SDK); the npm package `server-noonien`
   runs via `npx server-noonien` (published on the public npm registry) and ships three commands:
   `server-noonien` (the MCP server), `noonien` (the CLI) and `nooniend` (the replication daemon).
+  Node.js 24 or later is supported (`engines.node >= 24`); development, the type toolchain and the
+  CI baseline use Node 26 (`.nvmrc`) and CI also checks Node 24.
+- The standalone `@sequico/noonien-htclient` (`packages/client`, typed HTTP/in-process SDK) is a
+  separate package directory built by an explicit `tsc` invocation in the root `build` script.
 - S3 support is the only optional dependency (`@aws-sdk/client-s3`), loaded lazily.
 - License: MPL 2.0.
 
 ## Testing
 
-- Property-based tests for the CRDT laws (idempotence, commutativity, associativity, convergence),
+- Property-based tests for the CRDT laws (idempotence, commutativity, associativity, convergence)
   and that compaction preserves the merged graph.
-- Unit tests for the fold, the shard log and the six operations, including the incremental shard
-  cache, HLC ordering, cross-shard compaction and the case where a peer recovers the local shard
-  while the server is running.
-- Integration tests that drive the real serving entry (`serveStdio`) over an in-memory transport and
-  assert the nine-tool drop-in contract plus the extension tools, including the official outputs
-  and messages, and that every tool carries a description and its expected annotations.
-- Migration round-trip from an official `memory.jsonl`.
+- Unit tests for the fold, the shard log, the graph and metadata operations, incremental and
+  checkpointed reads, HLC ordering, scopes and layout, search/BM25, blobs, sealing, export/restore
+  and the maintenance commands.
+- Integration tests over the real serving entry (stdio and Streamable HTTP, both protocol eras)
+  asserting the nine-tool drop-in contract, the grouped extension tools and deprecated 1.x aliases,
+  resources, progress and logging.
+- Conformance against pinned `@modelcontextprotocol/server-memory`; migration round-trips from an
+  official `memory.jsonl`; the mixed v1/v2 mesh matrix, snapshot bootstrap, blob replication and
+  fault injection; parser/route fuzzing, benchmark thresholds and the multi-process mesh smoke/soak.
 - Gossip: unit tests for the replica store, membership, bootstrap, configuration (including the
   membership TTL forget and the revocation list), the seeded sampler and the shard digest; a
   property test that reconciliation converges from any generated set of shards — including when only
   a subset of pairs reconciles each round; the digest path converges and falls back to the list for
   a peer without the capability; a newer compaction generation replaces a stale replica, and
   propagates through a fanout-capped mesh within a round budget; integration tests over the real
-  HTTP service — the digest, ops, health, peers, status, graph, metrics and watermark routes — and
-  over TLS with per-peer certificates.
+  HTTP service — health, info, digest, coverage, ops, snapshots, blobs, sync, peers, status, graph,
+  metrics and watermark routes — and over TLS with per-peer certificates.
+- `npm run docs:check` keeps every registered tool, resource template, CLI command, capability,
+  route, environment variable and client id aligned with the code and checks relative links and
+  anchors; `npm run test` verifies that the client snippets equal the shipped setup snippets.
 
 ## Documentation
 
-`README.md` and `docs/plan.md` are the project's current-state documentation: they describe how things
-are now — no history, no before/after, no changelog — and are revised alongside the code
-(`CHANGELOG.md` is the one historical artifact, kept concise by hand: one line per release).
-`README.md` is the user-facing guide: what server-noonien is, the three commands and how to run each,
-sharing across machines, the configuration tables, how the CRDT and compaction work, drop-in
-compatibility and security. This document is the architecture and the design decisions behind it, the
-tool surface, the CLI, distribution, testing and the current state; work that is explicitly
-forward-looking is kept under a `## Planned:` heading, labelled as such. The wire protocol, the frozen
-report and the forward-looking plans are the other documents listed in the README's
-[Documentation](../README.md#documentation) section, which is the one index of them.
-
-## Planned: inspection tooling
-
-The machine-readable observability is already complete — the daemon serves `/health`, `/info`,
-`/peers`, `/status`, `/graph`, `/membership`, `/shards`, `/shards/digest`, `/metrics` and
-`/watermark`, and renders Prometheus metrics for liveness, peer health, the stable watermark and
-collection (`noonien_gossip_frozen_elements`, `noonien_gossip_absent_nodes`,
-`noonien_gossip_absent_seconds`) — but there is no **visual** surface to inspect the graph and the
-mesh, which the hosted memory services (Mem0, Zep) bundle as a dashboard. This is a
-product-maturity gap, not a technical one: what is missing is a renderer over routes that already
-exist, never new backend capability.
-
-The design keeps the project's ethos — local-first, no service to host, drop-in:
-
-- **Read-only by construction.** The UI reads the GET routes and never mutates; mutations stay on
-  the MCP tools, so it adds no write surface.
-- **No new runtime dependency.** The graph renders in plain SVG from the wire JSON; no framework
-  enters `dependencies` or the packaged tree.
-- **The routes are the SSOT.** The UI consumes the documented HTTP API and the graph JSON shape; it
-  never reimplements the fold or the CRDT.
-
-Three levels, cheapest first:
-
-1. **Grafana dashboard** — a dashboard JSON committed to the repo plus a `curl | jq` cookbook, over
-   the existing `/metrics`, `/status`, `/graph` and `/watermark`. No code, no dependency.
-2. **`noonien dashboard`** — an optional, read-only subcommand that serves a single-page UI (the
-   graph, the peer table with health, the shards and the stable watermark) from the local
-   directory, or proxied to a daemon through `/graph`, `/peers`, `/status` and `/watermark`. Bound
-   to `127.0.0.1` by default; a remote peer is authenticated with the same mTLS material the
-   transport already uses. A subcommand, not a daemon route: the daemon is a wire protocol
-   (`docs/protocol.md`), and a UI must not widen it.
-3. **Mesh and convergence debug** — a topology view (every peer from `/peers` and `/status`) and the
-   convergence state (the stable watermark and the frozen elements `noonien_gossip_frozen_elements`
-   reports) — the CRDT's debuggability, which today lives in `src/gossip/collection.ts`.
-
-Deliberate non-goals:
-
-- **No token tracing.** Mem0 and Zep trace tokens because an LLM sits in their pipeline; noonien is
-  an explicit knowledge graph with no LLM in the loop, so there is nothing to trace. Observing a
-  client's MCP calls would be a different feature (OpenTelemetry export from the MCP server), not
-  part of this.
-- **No mutation from the UI**, no dashboard route inside the daemon, and no framework in the runtime
-  package.
-
-Decisions taken: the UI ships **in the npm package**, opt-in — it is a subcommand of `noonien`, not
-a new bin, and runs only when invoked — and its assets are **hand-written with no build step** (HTML,
-ES modules and inline SVG; no bundler and no framework in the toolchain or the runtime).
+`README.md` and the documents under `docs/` are the project's current-state documentation: they
+describe how things are now — no history, no before/after, no changelog — and are revised alongside
+the code (`CHANGELOG.md` is the one historical artifact, kept concise by hand: one line per release).
+`README.md` is the user-facing overview: what server-noonien is, the three commands, sharing across
+machines, the configuration summary, how the CRDT and compaction work, drop-in compatibility and
+security. Each guide under `docs/` opens with a quick summary and continues with a detailed reference
+and examples: [Getting started](getting-started.md), [MCP tools and resources](mcp-tools.md),
+[CLI reference](cli.md), [Recipes](recipes.md), [Concepts](concepts.md),
+[Configuration](configuration.md), [Authentication](authentication.md),
+[Scopes and deployment](scopes.md), [Operations](operations.md), [Client setup](clients.md),
+[Export format](export-format.md), [Migration](migration.md),
+[Extensions and SDK](extensions.md) and the [legacy environment reference](configuration-env.md).
+This document is the architecture and the design decisions behind it, the tool surface, the CLI,
+distribution, testing and the current state; the [wire protocol](protocol.md) and the frozen
+[technical report](paper.md) complete it, and work that is explicitly forward-looking lives under
+[`docs/wayforward/`](wayforward/) and is not duplicated here. The one index of every document is
+[`docs/README.md`](README.md); the package is also self-documenting from the binaries
+(`--help`, `noonien help <command>`, `nooniend --help`) and in-band at `memory://guide`.
 
 ## Current state
 
-- **Core CRDT and the `file` backend** — an append-only operation log, the fold, the nine drop-in
-  tools over stdio and the extension tools (`update_entities`, `update_observations`,
-  `update_relations`, `merge_entities`, `read_conflicts`, `resolve_conflict`, `read_changes`,
-  `find_nodes`, `expand_nodes`, `find_duplicates`, `read_history`, `set_observations`), with an
-  optional page on the reads.
-- **Maintenance CLI** (`noonien`) — `serve`, `import`, `export` (with `--out`/`--keep` snapshots),
-  `merge`, `compact`, `stats` (with `--json`), `doctor`, `query`, `help`; `import` migrates an
-  official `memory.jsonl`.
+- **Core CRDT and storage** — an append-only operation log, the fold and its metadata side maps,
+  checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, and three
+  grouped extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`, with `attach_blob` as a
+  `noonien_edit` action) plus deprecated 1.x extension aliases accepted but unlisted; optional paging
+  on the reads.
+- **Retrieval and provenance** — as-of views, entity versions, graph diffs, filtered watch, BM25
+  ranking with language-neutral Unicode analysis and CJK segmentation, matched-observation results
+  with `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, structured
+  filters, recent sort and graph proximity, historical search with `includeDeleted`, provenance/TTL
+  annotations, confirmations, `review`, `read_history` with content/key and since/until filters,
+  canonical aliases and canonical conflict listing/settling.
+- **Maintenance and safety** — `repair` with sealed quarantine, `doctor --json`,
+  conditional writes with structured refusals, verified deletion (`forget`) with purge markers/acks
+  across shards, replicas and blobs, active retention (`NOONIEN_RETENTION=enforce`), content
+  hygiene (`NOONIEN_HYGIENE=strict`), limits and cancellation, `audit`, `revert` and operation
+  sessions.
+- **Scopes and quota** — `NOONIEN_SCOPE` with the `scopes/<name>/` layout and certificate scope
+  grants and per-scope quotas.
+- **HTTP and operations** — Streamable HTTP on both protocol eras (`/mcp`, `/metrics`,
+  `/admin/reload`), bearer auth with `memory:read`/`write`/`admin` scopes, least-privilege tool
+  profiles with admin reload, Brotli/gzip compression for large JSON and SSE responses, graceful
+  drain, per-peer limits and byte budgets, structured audit trail, actor/session envelopes,
+  `memory://diff`, `memory://health`, `memory://quota`, mesh `/sync` health and `noonien status`.
+- **MCP-native surface and SDK** — progress notifications, logging notifications and the standalone
+  `@sequico/noonien-htclient` typed SDK.
+- **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
+  catch-up, blob replication by hash, per-scope crypto keys, optional AES-256-GCM encryption at rest
+  (`NOONIEN_KEY_FILE`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
+  policy and certificate-CN validation, corruption detection with automatic replica re-pull, and the
+  `noonien upgrade` layout validation.
 - **S3 backend** — shards as objects written with versioned conditional writes that are retried on
-  contention, verified against an S3-compatible store.
+  contention, with metadata listings instead of per-object HEADs, verified against an S3-compatible
+  store.
 - **Compaction** — outside the write path in the server (a timer, plus a startup attempt for a shard
   already larger than the byte threshold, then by bytes or by operation count, backing off after a
   failure) and by hand via `noonien compact`, preserving the merged graph.
@@ -431,16 +434,25 @@ ES modules and inline SVG; no bundler and no framework in the toolchain or the r
   refuses a non-`file` `NOONIEN_BACKEND`.
 - **Peer-to-peer sync** (`nooniend`) — the daemon replicates the shards directly between nodes over
   any IP-reachable underlay, with no shared area, over HTTP/JSON with optional mTLS, static/DNS-SRV/
-  Tailscale bootstrap and a gossiped peer set.
-- **Scaling foundations and adaptive topology** — HLC ordering, incremental reads with a memoized
-  fold, cross-shard compaction, the daemon `/health`, `/peers`, `/status`, `/graph`, `/metrics` and
-  `/watermark`, an operator hook POSTed when the stable watermark advances, membership TTL and node
-  revocation, the bounded retention of silent peers (a retired
-  frontier plus durable blankets); fanout-capped peer sampling with a seeded RNG and opt-in relays;
-  a fixed-size shard digest above a threshold behind an additive `/info` capability; a membership
-  channel split; and a stable watermark kept conservative across rounds. The scaling plan (partial
-  replication) is in `docs/wayforward/scaling.md`.
+  Tailscale bootstrap and a gossiped peer set; mixed v1/v2 meshes keep converging default-scope graph
+  content while v2 metadata degrades and recovers by content-digest re-pull.
+- **Scaling foundations and cost model** — HLC ordering, incremental reads with a memoized fold,
+  checkpointed state and cost-model benchmarks (fold, read after write, checkpoint write/load/size,
+  heap on the `file` backend at 20k and 50k operations), cross-shard compaction, cost signals in
+  health/status/doctor and `noonien_memory_*` gauges, a placement seam in the collection gate
+  (full-mesh placement today), and the versioned content-addressed shard snapshot artifact. The
+  daemon serves `/health`, `/info`, `/peers`, `/status`, `/graph`, `/membership`, `/shards`,
+  `/shards/digest`, `/shards/coverage`, `/metrics`, `/sync`, `/watermark`, snapshot and blob routes;
+  adaptive topology uses fanout-capped sampling with a seeded RNG and opt-in relays, a fixed-size
+  digest above a threshold, a membership channel split and a conservative stable watermark. The
+  forward plan beyond one island (partial replication, snapshot publication, federation) is in
+  [`wayforward/v3.md`](wayforward/v3.md#g8--scaling-beyond-one-island-100010000-nodes).
 - **Packaging** — npm metadata and three commands (`server-noonien`, `noonien`, `nooniend`) on the
-  public npm registry; CI (Node 26) runs the gate and verifies the packed tarball; releases
-  are automated with **release-please** and **Trusted Publishing** — a single manual trigger opens
-  and merges the Release PR, tags the version and publishes to npm, and ordinary pushes run CI only.
+  public npm registry, plus the standalone `@sequico/noonien-htclient` package built by an explicit
+  `tsc` invocation in the root `build` script. CI runs the gate on Node 26 and Node 24
+  (`engines >= 24`), runs the guarantees job (fuzz, benchmarks, mesh smoke) on the Node 26
+  baseline, and verifies the packed tarball; releases are automated with **release-please** and
+  **Trusted Publishing** — a single manual trigger opens and merges the Release PR, tags the
+  version, publishes `server-noonien` and `@sequico/noonien-htclient` to npm and the server to the
+  MCP Registry, and builds and attaches the MCPB bundle for Claude Desktop to the GitHub Release;
+  ordinary pushes run CI only.

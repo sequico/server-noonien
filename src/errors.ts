@@ -9,3 +9,8 @@
 export function isNotFound(error: unknown): boolean {
   return error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT"
 }
+
+/** The message of an unknown thrown value. */
+export function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

@@ -3,9 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { hostname } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import { formatHostPort, parseHostPort } from "../../src/gossip/address.js"
-import { DEFAULT_GOSSIP_PORT, loadGossipConfig } from "../../src/gossip/config.js"
+import {
+  DEFAULT_GOSSIP_PORT,
+  loadGossipConfig as loadGossipConfigRaw,
+} from "../../src/gossip/config.js"
+import { startGossip } from "../../src/gossip/daemon.js"
+
+function loadGossipConfig(env: NodeJS.ProcessEnv = {}) {
+  return loadGossipConfigRaw({ NOONIEN_CONFIG_FILE: "", ...env })
+}
 
 /** Run a config load and return what it wrote to stderr. */
 function stderrOf(env: NodeJS.ProcessEnv): string {
@@ -54,7 +63,9 @@ describe("loadGossipConfig", () => {
     )
     expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "ai:0" })).toThrow(/host:port/)
     expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "http://ai:49778" })).toThrow(/host:port/)
+    expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "[::::]:49778" })).toThrow(/host:port/)
     expect(loadGossipConfig({ NOONIEND_ADVERTISE: "ai:49778" }).advertise).toBe("ai:49778")
+    expect(loadGossipConfig({ NOONIEND_ADVERTISE: "[::1]:49778" }).advertise).toBe("[::1]:49778")
   })
 
   it("refuses a hook URL that is not an http(s) URL", () => {
@@ -120,6 +131,12 @@ describe("loadGossipConfig", () => {
     expect(loadGossipConfig({}).revoked.size).toBe(0)
   })
 
+  it("parses the daemon scope list without turning empty entries into default", () => {
+    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha, beta" }).scopes).toEqual(["alpha", "beta"])
+    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha," }).scopes).toEqual(["alpha"])
+    expect(() => loadGossipConfig({ NOONIEND_SCOPES: "," })).toThrow(/at least one scope/)
+  })
+
   it("parses the departed node list", () => {
     expect([...loadGossipConfig({ NOONIEND_DEPARTED: "a, b ,,c" }).departed].sort()).toEqual([
       "a",
@@ -154,6 +171,21 @@ describe("loadGossipConfig", () => {
       ca: "/tmp/ca.pem",
       requireClient: true,
     })
+  })
+
+  it("expands a leading tilde in daemon TLS paths", async () => {
+    const home = join("/tmp", `noonien-daemon-tls-${String(Date.now())}`)
+    await expect(
+      startGossip({
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "file",
+        NOONIEN_DIR: home,
+        NOONIEN_NODE_ID: "n1",
+        HOME: home,
+        NOONIEND_TLS_CERT: "~/cert.pem",
+        NOONIEND_TLS_KEY: "~/key.pem",
+      }),
+    ).rejects.toThrow(join(home, "cert.pem"))
   })
 
   it("defaults the adaptive topology to the full mesh and the plain list", () => {

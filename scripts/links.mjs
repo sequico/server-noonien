@@ -17,31 +17,76 @@ const files = execFileSync("git", ["ls-files", "*.md"], { cwd: root, encoding: "
   .split("\n")
   .filter((file) => file.trim() !== "")
 
+function headingSlug(heading) {
+  return heading
+    .replace(/`/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s/g, "-")
+}
+
+const anchorCache = new Map()
+function anchorsOf(file) {
+  let slugs = anchorCache.get(file)
+  if (slugs !== undefined) {
+    return slugs
+  }
+  slugs = new Set()
+  const counts = new Map()
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const match = /^#{1,6}\s+(.*)$/.exec(line.trim())
+    if (match?.[1] === undefined) {
+      continue
+    }
+    const base = headingSlug(match[1])
+    const count = counts.get(base) ?? 0
+    counts.set(base, count + 1)
+    slugs.add(count === 0 ? base : `${base}-${count}`)
+  }
+  anchorCache.set(file, slugs)
+  return slugs
+}
+
 let checked = 0
 let broken = 0
 for (const file of files) {
   const text = readFileSync(join(root, file), "utf8")
   for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
     const target = match[1]
-    if (target === undefined || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#")) {
+    if (target === undefined || /^[a-z][a-z0-9+.-]*:/i.test(target)) {
       continue
     }
-    const path = target.split("#")[0] ?? ""
-    if (path === "") {
-      continue
+    const [path, anchor] = target.split("#")
+    const targetFile =
+      path === undefined || path === "" ? join(root, file) : resolve(root, dirname(file), path)
+    if (path !== undefined && path !== "") {
+      checked += 1
+      try {
+        accessSync(targetFile)
+      } catch {
+        process.stderr.write(`links: ${file} -> ${target}\n`)
+        broken += 1
+        continue
+      }
     }
-    checked += 1
-    try {
-      accessSync(resolve(root, dirname(file), path))
-    } catch {
-      process.stderr.write(`links: ${file} -> ${target}\n`)
+    if (
+      anchor !== undefined &&
+      anchor !== "" &&
+      targetFile.endsWith(".md") &&
+      !anchorsOf(targetFile).has(anchor.toLowerCase())
+    ) {
+      checked += 1
+      process.stderr.write(`links: ${file} -> ${target} (missing anchor)\n`)
       broken += 1
     }
   }
 }
 
 if (broken > 0) {
-  process.stderr.write(`links: ${broken} broken of ${checked} relative links\n`)
+  process.stderr.write(`links: ${broken} broken of ${checked} links/anchors\n`)
   process.exit(1)
 }
-process.stdout.write(`links: ${checked} relative links in ${files.length} files, none broken\n`)
+process.stdout.write(
+  `links: ${checked} relative links and anchors in ${files.length} files, none broken\n`,
+)

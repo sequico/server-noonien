@@ -2,29 +2,104 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { serveStdio } from "@modelcontextprotocol/server/stdio"
-import { createMemoryGraph } from "./config.js"
+import { randomUUID } from "node:crypto"
+import type { McpRequestContext, McpServer, Transport } from "@modelcontextprotocol/server"
+import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio"
 import { warn } from "./diagnostics.js"
+import { describe } from "./errors.js"
+import { serverLimitsFromEnv } from "./limits.js"
 import { PACKAGE } from "./package.js"
-import { createMemoryServer } from "./server.js"
+import { ALL_TOOLS, effectiveTools, profileFromEnv } from "./profile.js"
+import { bootstrapRuntime } from "./runtime.js"
+import { applyToolProfile, createMemoryServer, updateMemoryServerLimits } from "./server.js"
+import { SubscriptionRegistry, wrapTransportForSubscriptions } from "./subscriptions.js"
 
-/** How often the server asks whether a maintenance pass is due. */
-const MAINTENANCE_INTERVAL_MS = 60_000
+/**
+ * Serve the memory MCP over a transport with the F2 subscription registry
+ * wrapped in front of `serveStdio`, so modern listen filters are validated
+ * before acknowledgement and tracked while their stream is open.
+ */
+export function serveMemoryStdio(
+  factory: (registry: SubscriptionRegistry, ctx: McpRequestContext) => McpServer,
+  options: { readonly transport?: Transport; readonly onerror?: (error: Error) => void } = {},
+): { readonly close: () => Promise<void> } {
+  const registry = new SubscriptionRegistry()
+  const wire = wrapTransportForSubscriptions(
+    options.transport ?? new StdioServerTransport(),
+    registry,
+  )
+  return serveStdio((ctx) => factory(registry, ctx), {
+    transport: wire,
+    ...(options.onerror === undefined ? {} : { onerror: options.onerror }),
+  })
+}
 
 /** Serve the memory MCP over stdio, one graph instance per process. */
-export function runStdioServer(env: NodeJS.ProcessEnv = process.env): void {
-  const graph = createMemoryGraph(env)
-  // Maintenance runs outside the write path: once at startup, because a session may
-  // close before the timer ever fires, and then on a timer that never keeps the process
-  // alive on its own. A pass that is not due costs one stat; a failing store must not
-  // take the server down, so both are reported and swallowed.
-  const maintain = (): void => {
-    void graph.maintain().catch((error: unknown) => warn(`maintenance failed: ${String(error)}`))
-  }
-  maintain()
-  const timer = setInterval(maintain, MAINTENANCE_INTERVAL_MS)
-  timer.unref()
-  serveStdio(() => createMemoryServer(graph, PACKAGE), {
-    onerror: (error) => warn(error.message),
+export async function runStdioServer(source: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const runtime = await bootstrapRuntime({
+    env: source,
+    lock: true,
+    autoImport: true,
+    startMaintenance: false,
   })
+  const graph = runtime.graph
+  const config = runtime.config
+  runtime.maintenance.start()
+  // Maintenance runs outside the write path: once at startup, because a session may
+  // close before the timer ever fires, and then on the shared tick.
+  void runtime.maintenance.runNow()
+  let env = runtime.env
+  let profile = profileFromEnv(env)
+  let tools = effectiveTools({
+    registered: ALL_TOOLS,
+    profile: profile.profile,
+    customTools: profile.customTools,
+    scopes: undefined,
+  })
+  let limits = serverLimitsFromEnv(env)
+  const liveServers = new Set<McpServer>()
+  serveMemoryStdio(
+    (registry, ctx) => {
+      const server = createMemoryServer(graph, PACKAGE, {
+        subscriptions: registry,
+        tools,
+        limits,
+        toolsListChanged: true,
+        legacy: ctx.era === "legacy",
+        scope: config.scope,
+        session: randomUUID(),
+      })
+      liveServers.add(server)
+      return server
+    },
+    {
+      onerror: (error) => warn(error.message),
+    },
+  )
+  const reload = (): void => {
+    try {
+      runtime.reload((nextEnv) => {
+        const nextProfile = profileFromEnv(nextEnv)
+        const nextTools = effectiveTools({
+          registered: ALL_TOOLS,
+          profile: nextProfile.profile,
+          customTools: nextProfile.customTools,
+          scopes: undefined,
+        })
+        const nextLimits = serverLimitsFromEnv(nextEnv)
+        env = nextEnv
+        profile = nextProfile
+        tools = nextTools
+        limits = nextLimits
+        for (const server of liveServers) {
+          applyToolProfile(server, tools)
+          updateMemoryServerLimits(server, limits)
+          server.sendToolListChanged()
+        }
+      })
+    } catch (error) {
+      warn(`config reload failed: ${describe(error)}`)
+    }
+  }
+  process.on("SIGHUP", reload)
 }

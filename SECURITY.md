@@ -44,15 +44,56 @@ Three assumptions the collection gate makes explicit, and does not defend agains
 
 ## Process execution
 
-The package spawns one external process, in the `nooniend` daemon only:
-`execFile("tailscale", ["status", "--json"], { maxBuffer: 8 * 1024 * 1024 })` in
-`src/gossip/bootstrap.ts`, which backs the Tailscale discovery adapter and runs only when the
-operator sets `NOONIEND_TAILSCALE=true` (off by default). It is `execFile`, not `exec`: there is no
-shell, the binary and its arguments are constants, and no tool input, environment value or
-peer-supplied string ever reaches the command line, so the call carries no injection path. The MCP
-server (`server-noonien`) imports neither the daemon nor this adapter. A static source scanner flags
-the `node:child_process` import itself (`MTC-SRC-002` in mcprush's trust report for the listing):
-that is the capability, not a vulnerability.
+The package spawns external processes only through `execFile`, never a shell:
+
+- `nooniend` runs `tailscale status --json` in `src/gossip/bootstrap.ts` when the operator sets
+  `NOONIEND_TAILSCALE=true` (off by default), with constant arguments.
+- Keyring lookups run `secret-tool lookup service noonien account <name>` (`src/keyring.ts`) only
+  when an operator-configured keyring entry or event secret uses `keyring:<name>`; the account name
+  comes from operator configuration, never from tool input or a peer, and reaches `execFile` as a
+  single argument with no shell expansion.
+
+No tool input or peer-supplied string ever reaches a command line, so the calls carry no injection
+path. The MCP server (`server-noonien`) imports neither the daemon nor the Tailscale adapter. A
+static source scanner flags the `node:child_process` import itself (`MTC-SRC-002` in mcprush's
+trust report for the listing): that is the capability, not a vulnerability.
+
+## Runtime and authentication
+
+- **Node 24 or later** is supported (`engines.node >= 24`); the development and CI baseline is Node 26.
+- The stdio server and CLI are local processes under the host's operating-system permissions.
+- The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/profile`, `/admin/reload`, `/blobs`,
+  `/ui`) is off by default and binds loopback; exposing it requires authentication
+  (`NOONIEN_AUTH=bearer|oauth|hybrid`),
+  explicit allowed origins, and TLS when non-loopback. Tokens and OAuth scopes authorize
+  `memory:read`, `memory:write` and `memory:admin`; tool profiles only narrow the tools the
+  scopes already allow. Refused tool calls and authentication failures are logged structurally.
+- The local viewer is read-only unless an explicit admin token or `memory:admin` scope is present;
+  non-loopback binds require a token plus TLS or a trusted TLS-terminating proxy, reject foreign
+  browser origins and send a strict CSP without CORS headers.
+
+## Encryption at rest and TLS
+
+- `NOONIEN_KEY_FILE` enables optional AES-256-GCM sealing of shards, checkpoints, blobs, state,
+  config, quarantine objects and the daemon's `.nooniend-peers.json`, from a key file or the OS
+  keyring (`keyring:<name>`, with `NOONIEN_KEYRING_<name>` override); `noonien reseal
+  --new-key-file` rotates all of them under an exclusive store lock and is resumable. A wrong key
+  fails loudly and never falls back to plaintext. A shared sealed area requires v2 writers on every
+  node; a node-local sealed store behind `nooniend` is compatible with v1 peers because the daemon
+  decrypts for transfer.
+- TLS 1.2 is the minimum by default; `NOONIEND_TLS_MIN_VERSION`/`_CIPHERS` and
+  `NOONIEN_HTTP_TLS_MIN_VERSION`/`_CIPHERS` are validated at load. A daemon certificate CN must be
+  a safe node id. The client always verifies the peer certificate; an expiring certificate is
+  reported as `noonien_gossip_cert_expiry_seconds` and a warning.
+
+## Purge and erasure limits
+
+`noonien forget` erases covered operations from authored shards, checkpoints, quarantine and
+unreferenced blobs and records opaque digests/markers/acks; the purge view hides covered content in
+every read, search, export and doctor surface even before replicas are replaced. Erasure cannot
+reach copies already exported outside the store, revoked or unreachable nodes, or content delivered
+to an external webhook with `payload: "content"`; completion is certified only by acknowledgements
+from reachable replicas and blob-absence acks. Exported snapshot paths are reported as warnings.
 
 ## Supported versions
 

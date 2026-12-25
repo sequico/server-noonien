@@ -3,12 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import {
+  assertObjectKey,
   assertShardName,
   CONTENTION_BUDGET_MS,
   delay,
   isSafeNodeId,
   NO_SHARD,
   nodeOfShard,
+  type ObjectInfo,
+  type ObjectRead,
+  type ObjectStat,
+  objectChanged,
   SHARD_EXTENSION,
   type ShardStat,
   type SyncBackend,
@@ -18,13 +23,24 @@ import {
 
 /** An object and the version token a conditional write must match. */
 export interface VersionedObject {
-  readonly content: string
+  readonly content: string | Uint8Array
   readonly version: string
+  readonly modifiedAt?: number
+}
+
+/** One entry from an S3 ListObjects response: its key and cheap metadata. */
+export interface S3ListEntry extends ObjectStamp {
+  readonly key: string
 }
 
 /** The subset of S3 object operations a shard store needs. */
 export interface S3Operations {
   list(prefix: string): Promise<string[]>
+  /**
+   * ListObjects with the size/ETag/LastModified the response already carries, avoiding
+   * one HEAD per object. Optional: backends without it fall back to list() + head().
+   */
+  listEntries?(prefix: string): Promise<S3ListEntry[]>
   /** The object and its version token, or `undefined` when it does not exist. */
   getVersioned(key: string): Promise<VersionedObject | undefined>
   /** The object's version token and byte length without fetching the body. */
@@ -34,13 +50,20 @@ export interface S3Operations {
    * it must not exist yet). Returns `false` when the precondition failed, so the
    * caller can retry against the new version.
    */
-  putConditional(key: string, content: string, version: string | undefined): Promise<boolean>
+  putConditional(
+    key: string,
+    content: string | Uint8Array,
+    version: string | undefined,
+  ): Promise<boolean>
+  /** Delete an object conditionally on `version`; false when it no longer matches. */
+  delete(key: string, version?: string): Promise<boolean>
 }
 
 /** An object's cheap fingerprint: its version token and byte length. */
 export interface ObjectStamp {
   readonly version: string
   readonly size: number
+  readonly modifiedAt?: number
 }
 
 /** Connection settings for an S3-compatible object store. */
@@ -73,6 +96,7 @@ const CONTENTION_BACKOFF_MAX_MS = 1000
  * setup.
  */
 export class S3Backend implements SyncBackend {
+  readonly kind = "s3" as const
   private readonly prefix: string
   private readonly load: S3OperationsLoader
   private loaded: Promise<S3Operations> | undefined
@@ -89,6 +113,143 @@ export class S3Backend implements SyncBackend {
     )
   }
 
+  scoped(scope: string): SyncBackend {
+    if (scope === "default") {
+      return this
+    }
+    return new S3Backend(`${this.prefix}scopes/${scope}/`, this.load)
+  }
+
+  async getObject(key: string): Promise<ObjectRead | undefined> {
+    assertObjectKey(key)
+    const operations = await this.operations()
+    const object = await operations.getVersioned(this.prefix + key)
+    if (object === undefined) {
+      return undefined
+    }
+    const bytes =
+      typeof object.content === "string"
+        ? new Uint8Array(Buffer.from(object.content, "utf8"))
+        : new Uint8Array(object.content)
+    return {
+      bytes,
+      token: object.version,
+      size: bytes.byteLength,
+      modifiedAt: object.modifiedAt ?? 0,
+    }
+  }
+
+  async statObject(key: string): Promise<ObjectStat | undefined> {
+    assertObjectKey(key)
+    const operations = await this.operations()
+    const object = await operations.head(this.prefix + key)
+    return object === undefined
+      ? undefined
+      : { token: object.version, size: object.size, modifiedAt: object.modifiedAt ?? 0 }
+  }
+
+  async putObject(
+    key: string,
+    bytes: Uint8Array | string,
+    expected: string | undefined,
+  ): Promise<void> {
+    assertObjectKey(key)
+    const operations = await this.operations()
+    if (!(await operations.putConditional(this.prefix + key, bytes, expected))) {
+      throw objectChanged(key)
+    }
+  }
+
+  async deleteObject(key: string, expected: string | undefined): Promise<void> {
+    assertObjectKey(key)
+    if (expected === undefined) {
+      throw objectChanged(key)
+    }
+    const operations = await this.operations()
+    if ((await operations.delete(this.prefix + key, expected)) === false) {
+      throw objectChanged(key)
+    }
+  }
+
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: listing handles metadata and HEAD fallback paths
+  async listObjects(prefix: string): Promise<ObjectInfo[]> {
+    if (prefix.includes("..") || prefix.includes("\u0000") || prefix.startsWith("/")) {
+      throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
+    }
+    const operations = await this.operations()
+    const objects: ObjectInfo[] = []
+    if (operations.listEntries !== undefined) {
+      for (const entry of await operations.listEntries(this.prefix + prefix)) {
+        if (!entry.key.startsWith(this.prefix)) {
+          continue
+        }
+        objects.push({
+          key: entry.key.slice(this.prefix.length),
+          token: entry.version,
+          size: entry.size,
+          modifiedAt: entry.modifiedAt ?? 0,
+        })
+      }
+    } else {
+      const keys = await operations.list(this.prefix + prefix)
+      for (const full of keys) {
+        if (!full.startsWith(this.prefix)) {
+          continue
+        }
+        const head = await operations.head(full)
+        if (head === undefined) {
+          continue
+        }
+        objects.push({
+          key: full.slice(this.prefix.length),
+          token: head.version,
+          size: head.size,
+          modifiedAt: head.modifiedAt ?? 0,
+        })
+      }
+    }
+    objects.sort((left, right) => left.key.localeCompare(right.key))
+    return objects
+  }
+
+  /**
+   * Shard summaries from one ListObjects pass when the backend supplies metadata
+   * (S3 avoids one HEAD per shard); otherwise falls back to list() + head().
+   */
+  async listShardStats(): Promise<readonly { readonly name: string; readonly stat: ShardStat }[]> {
+    const operations = await this.operations()
+    const entries: readonly S3ListEntry[] =
+      operations.listEntries !== undefined
+        ? await operations.listEntries(this.prefix)
+        : await Promise.all(
+            (await operations.list(this.prefix)).map(async (key) => {
+              const head = await operations.head(key)
+              return {
+                key,
+                version: head?.version ?? "",
+                size: head?.size ?? 0,
+                ...(head?.modifiedAt === undefined ? {} : { modifiedAt: head.modifiedAt }),
+              }
+            }),
+          )
+    const shards: { name: string; stat: ShardStat }[] = []
+    for (const entry of entries) {
+      if (!entry.key.startsWith(this.prefix)) {
+        continue
+      }
+      const name = entry.key.slice(this.prefix.length)
+      if (
+        !name.endsWith(SHARD_EXTENSION) ||
+        name.includes("/") ||
+        !isSafeNodeId(nodeOfShard(name))
+      ) {
+        continue
+      }
+      shards.push({ name, stat: { token: entry.version, size: entry.size } })
+    }
+    return shards.sort((left, right) => left.name.localeCompare(right.name))
+  }
+
   async list(): Promise<string[]> {
     const operations = await this.operations()
     return (await operations.list(this.prefix))
@@ -101,7 +262,13 @@ export class S3Backend implements SyncBackend {
   async read(name: string): Promise<string | undefined> {
     assertShardName(name)
     const operations = await this.operations()
-    return (await operations.getVersioned(this.prefix + name))?.content
+    const object = await operations.getVersioned(this.prefix + name)
+    if (object === undefined) {
+      return undefined
+    }
+    return typeof object.content === "string"
+      ? object.content
+      : Buffer.from(object.content).toString("utf8")
   }
 
   async stat(name: string): Promise<ShardStat | undefined> {
@@ -119,14 +286,26 @@ export class S3Backend implements SyncBackend {
         // would write a sequence another writer already spent.
         throw shardChanged(name)
       }
-      return `${current?.content ?? ""}${text}`
+      const currentText =
+        current === undefined
+          ? ""
+          : typeof current.content === "string"
+            ? current.content
+            : Buffer.from(current.content).toString("utf8")
+      return `${currentText}${text}`
     })
   }
 
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     assertShardName(name)
     await this.conditional(name, (current) => {
-      if (current?.content !== expected) {
+      const currentText =
+        current === undefined
+          ? undefined
+          : typeof current.content === "string"
+            ? current.content
+            : Buffer.from(current.content).toString("utf8")
+      if (currentText !== expected) {
         throw shardChanged(name)
       }
       return text

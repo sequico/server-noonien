@@ -5,10 +5,11 @@
 /**
  * The release preflight: run it on the tree about to be released. It checks what the
  * Release workflow's gate does not — that every versioned artifact carries the version
- * going out, that the packed tarball ships every declared `bin`, that the changelog's
- * top heading is either `Unreleased` or exactly that version, and that the README
- * documents every tool the built server registers. `--tools-only` runs that last check
- * alone, which is what CI does on every pull request.
+ * going out, that the packed tarball ships every declared `bin`, that each standalone
+ * package tarball carries its dist, README, LICENSE and NOTICE without source files,
+ * that the changelog's top heading is either `Unreleased` or exactly that version, and
+ * that the README documents every tool the built server registers. `--tools-only` runs
+ * that last check alone, which is what CI does on every pull request.
  */
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -121,12 +122,27 @@ const pkg = readJson("package.json")
 const server = readJson("server.json")
 const version = pkg.version
 
+const STANDALONE_PACKAGES = [{ dir: "packages/client", name: "@sequico/noonien-htclient" }]
+
 const artifacts = [
   [".release-please-manifest.json", readJson(".release-please-manifest.json")["."]],
   ["server.json $.version", server.version],
   ["server.json $.packages[*].version", server.packages?.[0]?.version],
   ["mcpb/manifest.json $.version", readJson("mcpb/manifest.json").version],
 ]
+for (const entry of STANDALONE_PACKAGES) {
+  const manifest = readJson(`${entry.dir}/package.json`)
+  if (manifest.name !== entry.name) {
+    fail(`${entry.dir}/package.json is named ${String(manifest.name)}, expected ${entry.name}`)
+  }
+  if (manifest.private === true) {
+    fail(`${entry.name} is marked private and cannot be published`)
+  }
+  if (manifest.publishConfig?.access !== "public" || manifest.publishConfig?.provenance !== true) {
+    fail(`${entry.name} must set publishConfig.access=public and publishConfig.provenance=true`)
+  }
+  artifacts.push([`${entry.dir}/package.json $.version`, manifest.version])
+}
 for (const [where, value] of artifacts) {
   if (value !== version) {
     fail(`${where} is ${String(value)}, package.json is ${version}`)
@@ -142,14 +158,20 @@ if (heading !== "Unreleased" && !heading.startsWith(`${version} `)) {
 // `--dry-run --json` reports the packaged files without writing a tarball, so the
 // preflight leaves no artifact behind. npm keys the report by package name (an array
 // on older npm), so accept both shapes.
-let packed
-try {
-  packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: root }))
-} catch (error) {
-  fail(`npm pack --dry-run failed: ${error instanceof Error ? error.message : String(error)}`)
+function packedFiles(cwd, label) {
+  let packed
+  try {
+    packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd }))
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    fail(`${label}: npm pack --dry-run failed: ${message}`)
+  }
+  const report = Array.isArray(packed) ? packed[0] : Object.values(packed)[0]
+  return new Set((report?.files ?? []).map((file) => file.path))
 }
-const report = Array.isArray(packed) ? packed[0] : Object.values(packed)[0]
-const files = new Set((report?.files ?? []).map((file) => file.path))
+
+// The root pack runs `prepack` (the root build), which also builds the standalone package.
+const files = packedFiles(root, "server-noonien")
 const bins = Object.values(pkg.bin ?? {})
 if (bins.length === 0) {
   fail("package.json declares no bin")
@@ -160,8 +182,32 @@ for (const target of bins) {
   }
 }
 
+const requiredPackageFiles = [
+  "package.json",
+  "README.md",
+  "LICENSE",
+  "NOTICE",
+  "dist/index.js",
+  "dist/index.d.ts",
+]
+for (const entry of STANDALONE_PACKAGES) {
+  const packageFiles = packedFiles(join(root, entry.dir), entry.name)
+  for (const required of requiredPackageFiles) {
+    if (!packageFiles.has(required)) {
+      fail(`${entry.name} tarball is missing ${required}`)
+    }
+  }
+  const unwanted = [...packageFiles].filter(
+    (file) => file.startsWith("src/") || file === "tsconfig.json",
+  )
+  if (unwanted.length > 0) {
+    fail(`${entry.name} tarball includes source files: ${unwanted.join(", ")}`)
+  }
+}
+
 process.stdout.write(
   `release-check: ${version} agrees across ${artifacts.length + 1} artifacts, ` +
-    `${bins.length} bin targets are packed, the changelog says "${heading}", ` +
-    `${checkTools()} tools documented\n`,
+    `${bins.length} bin targets are packed, ` +
+    `${STANDALONE_PACKAGES.length} standalone packages are packed, ` +
+    `the changelog says "${heading}", ${checkTools()} tools documented\n`,
 )

@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { warn } from "./diagnostics.js"
 import { parseFlag, parseInteger } from "./env.js"
@@ -10,8 +9,14 @@ import { collectionGuard } from "./gossip/collection.js"
 import { hasPeerKnowledge } from "./gossip/knowledge.js"
 import { MemoryGraph } from "./graph/graph.js"
 import { resolveNodeId } from "./host.js"
+import { IMPORT_SHARD_SUFFIX, isOwnShardFile, parseScopeName } from "./layout.js"
+import type { Metrics } from "./metrics.js"
+import { expandPath, homeDirectory, scopeDirectory } from "./paths.js"
+import { loadSealingKey, SealedBackend } from "./sealing.js"
+import { effectiveEnv } from "./settings.js"
+import { CheckpointStore } from "./store/checkpoint.js"
 import { ShardLog } from "./store/log.js"
-import { type SyncBackend, shardName } from "./sync/backend.js"
+import type { SyncBackend } from "./sync/backend.js"
 import { FileBackend } from "./sync/file.js"
 import { MemoryBackend } from "./sync/memory.js"
 import type { S3Settings } from "./sync/s3.js"
@@ -23,6 +28,8 @@ export interface Config {
   readonly backend: BackendKind
   readonly directory: string
   readonly nodeId: string
+  /** F5 scope this process works in; default keeps the legacy root layout. */
+  readonly scope: string
   readonly s3: S3Settings | undefined
   /** Operations appended before the online maintenance runs (0 disables). */
   readonly compactAfter: number
@@ -34,6 +41,8 @@ export interface Config {
    * sound. Nothing in the directory can prove it — see {@link collectionDecision}.
    */
   readonly collect: boolean
+  /** F13: optional key file for encryption at rest. */
+  readonly keyFile: string | undefined
 }
 
 /**
@@ -59,12 +68,15 @@ export interface Config {
  *   off: prune only). It has no effect where a daemon owns the directory — the daemon
  *   holds the peer knowledge and collects.
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
+  const env = effectiveEnv(source)
   const backend = parseBackend(env["NOONIEN_BACKEND"])
+  const home = homeDirectory(env)
   return {
     backend,
-    directory: expandHome(env["NOONIEN_DIR"]) ?? join(homedir(), ".noonien"),
+    directory: expandPath(env["NOONIEN_DIR"], env) ?? join(home, ".noonien"),
     nodeId: resolveNodeId(env),
+    scope: parseScopeName(env["NOONIEN_SCOPE"]),
     s3: backend === "s3" ? parseS3Settings(env) : undefined,
     compactAfter: parseInteger(
       env["NOONIEN_COMPACT_AFTER"],
@@ -79,6 +91,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       0,
     ),
     collect: parseFlag(env["NOONIEN_GC"], false, "NOONIEN_GC"),
+    keyFile:
+      env["NOONIEN_KEY_FILE"]?.trim() === undefined || env["NOONIEN_KEY_FILE"]?.trim() === ""
+        ? undefined
+        : env["NOONIEN_KEY_FILE"]?.trim(),
   }
 }
 
@@ -88,45 +104,35 @@ const DEFAULT_COMPACT_AFTER = 1000
 /** Bytes the own shard may grow by before a compaction pass (0 disables). */
 const DEFAULT_COMPACT_BYTES = 8 * 1024 * 1024
 
-/**
- * Expand a leading `~` to the home directory. MCP clients pass `NOONIEN_DIR`
- * from a JSON config, where no shell does the expansion, so an unexpanded `~`
- * would otherwise be read as a relative directory literally named `~`.
- */
-function expandHome(value: string | undefined): string | undefined {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
-    return undefined
-  }
-  if (trimmed === "~") {
-    return homedir()
-  }
-  return trimmed.startsWith("~/") ? join(homedir(), trimmed.slice(2)) : trimmed
-}
-
 /** Build the shard log described by the environment, optionally for another node id. */
 export function createShardLog(env: NodeJS.ProcessEnv = process.env, nodeId?: string): ShardLog {
   const config = loadConfig(env)
-  return new ShardLog(createBackend(config), nodeId ?? config.nodeId)
+  return new ShardLog(createBackend(config, env), nodeId ?? config.nodeId)
 }
 
-/**
- * The suffix of the shard an import authors: `${nodeId}-import`. It is a distinct author,
- * so an import can run while the node's server is live, and it only ever adds.
- */
-export const IMPORT_SHARD_SUFFIX = "-import"
+export { IMPORT_SHARD_SUFFIX }
 
 /** Build the knowledge graph described by the environment. */
-export function createMemoryGraph(env: NodeJS.ProcessEnv = process.env): MemoryGraph {
+export function createMemoryGraph(
+  source: NodeJS.ProcessEnv = process.env,
+  backendOverride?: SyncBackend,
+  metrics?: Metrics,
+): MemoryGraph {
+  const env = effectiveEnv(source)
   const config = loadConfig(env)
-  const log = new ShardLog(createBackend(config), config.nodeId)
+  const backend = backendOverride ?? createBackend(config, env)
+  const scopedMetrics = metrics?.withDefaults({ scope: config.scope })
+  const log = new ShardLog(backend, config.nodeId, scopedMetrics)
   // Only collect where it is sound, and report *once* when the operator's promise is
   // contradicted by what is actually in the directory (a peer's shard): collecting then
   // could lose that peer's unsynced writes.
   let reported = false
-  return new MemoryGraph(log, undefined, {
+  return new MemoryGraph(log, scopedMetrics, {
+    env,
+    scope: config.scope,
     compactAfter: config.compactAfter,
     compactBytes: config.compactBytes,
+    checkpoint: new CheckpointStore(backend, config.nodeId),
     collection: async () => {
       const decision = await collectionDecision(config, log)
       if (decision.allowed) {
@@ -195,8 +201,9 @@ export async function collectionDecision(
     return { allowed: true, reason: undefined, contradicted: false, daemon: false }
   }
   // A daemon owns a local directory, never an object store; a stray knowledge file in
-  // the default directory must not stop an s3 node from maintaining its shards.
-  if (config.backend === "file" && (await hasPeerKnowledge(config.directory))) {
+  // the root directory must not stop an s3 node from maintaining its shards.
+  const directory = scopeDirectory(config.directory, config.scope)
+  if (config.backend === "file" && (await hasPeerKnowledge(directory))) {
     return {
       allowed: false,
       contradicted: false,
@@ -212,11 +219,7 @@ export async function collectionDecision(
       reason: "prune only: set NOONIEN_GC=true where this directory is written by this node alone",
     }
   }
-  const own = new Set([
-    shardName(config.nodeId),
-    shardName(`${config.nodeId}${IMPORT_SHARD_SUFFIX}`),
-  ])
-  const foreign = (await log.shards()).filter((name) => !own.has(name))
+  const foreign = (await log.shards()).filter((name) => !isOwnShardFile(config.nodeId, name))
   if (foreign.length > 0) {
     return {
       allowed: false,
@@ -240,7 +243,7 @@ export async function collectionDecision(
 export function createImportGraph(env: NodeJS.ProcessEnv = process.env): MemoryGraph {
   const config = loadConfig(env)
   return new MemoryGraph(
-    new ShardLog(createBackend(config), `${config.nodeId}${IMPORT_SHARD_SUFFIX}`),
+    new ShardLog(createBackend(config, env), `${config.nodeId}${IMPORT_SHARD_SUFFIX}`),
   )
 }
 
@@ -282,7 +285,7 @@ function normalizePrefix(value: string | undefined): string {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`
 }
 
-function createBackend(config: Config): SyncBackend {
+export function createRootBackend(config: Config): SyncBackend {
   switch (config.backend) {
     case "file":
       return new FileBackend(config.directory)
@@ -294,4 +297,15 @@ function createBackend(config: Config): SyncBackend {
       }
       return S3Backend.fromConfig(config.s3)
   }
+}
+
+export function createBackend(
+  config: Config,
+  source: NodeJS.ProcessEnv = process.env,
+): SyncBackend {
+  const scoped = createRootBackend(config).scoped(config.scope)
+  if (config.keyFile === undefined) {
+    return scoped
+  }
+  return new SealedBackend(scoped, loadSealingKey(config.keyFile, source))
 }

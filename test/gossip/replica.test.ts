@@ -12,7 +12,17 @@ import { encodeHlc } from "../../src/graph/hlc.js"
 import type { Operation, OperationDraft } from "../../src/graph/operations.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
+import { MemoryBackend } from "../../src/sync/memory.js"
 import { op, T1, T2 } from "../support/operations.js"
+
+class CountingMemoryBackend extends MemoryBackend {
+  reads = 0
+
+  override async read(name: string): Promise<string | undefined> {
+    this.reads += 1
+    return super.read(name)
+  }
+}
 
 const DRAFTS: OperationDraft[] = [
   { type: "entity.create", name: "Ada", entityType: "person" },
@@ -82,6 +92,15 @@ describe("ReplicaStore", () => {
     expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0, 1])
   })
 
+  it("keeps the index of a newly created shard cached after the first write", async () => {
+    const backend = new CountingMemoryBackend()
+    const store = new ReplicaStore("unused", "me", undefined, backend)
+    await store.receive("peer", peerOps("peer", 1))
+    backend.reads = 0
+    expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0])
+    expect(backend.reads).toBe(0)
+  })
+
   it("appends only the operations not already present", async () => {
     const store = new ReplicaStore(directory, "me")
     await store.receive("peer", peerOps("peer", 1))
@@ -112,9 +131,41 @@ describe("ReplicaStore", () => {
     expect(text.trimEnd().split("\n")).toHaveLength(2)
   })
 
+  it("closes a torn replica tail before appending fresh operations", async () => {
+    const store = new ReplicaStore(directory, "me")
+    const [first, second] = peerOps("peer", 2)
+    if (first === undefined || second === undefined) {
+      throw new Error("expected two operations")
+    }
+    await writeFile(join(directory, "peer.jsonl"), `${encodeOperation(first)}\n{"partial":`)
+    expect(await store.receive("peer", [second])).toBe(1)
+    const text = await readFile(join(directory, "peer.jsonl"), "utf8")
+    expect(text).not.toContain("partial")
+    expect(text.trimEnd().split("\n")).toHaveLength(2)
+    expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0, 1])
+  })
+
+  it("restores the newline after a complete unclosed replica tail", async () => {
+    const store = new ReplicaStore(directory, "me")
+    const [first, second] = peerOps("peer", 2)
+    if (first === undefined || second === undefined) {
+      throw new Error("expected two operations")
+    }
+    await writeFile(join(directory, "peer.jsonl"), encodeOperation(first))
+    expect(await store.receive("peer", [second])).toBe(1)
+    const text = await readFile(join(directory, "peer.jsonl"), "utf8")
+    expect(text.endsWith("\n")).toBe(true)
+    expect(text.trimEnd().split("\n")).toHaveLength(2)
+    expect((await store.opsAfter("peer", -1)).map((entry) => entry.seq)).toEqual([0, 1])
+  })
+
   it("refuses to write the local node's own shard", async () => {
     const store = new ReplicaStore(directory, "me")
-    await expect(store.receive("me", peerOps("me", 1))).rejects.toThrow(/local shard/)
+    for (const node of ["me", "me-import", "me-restore", "me-daemon"]) {
+      await expect(store.receive(node, peerOps(node, 1))).rejects.toThrow(/local shard/)
+      await expect(store.replace(node, peerOps(node, 1))).rejects.toThrow(/local shard/)
+    }
+    expect(await store.recover(peerOps("me-import", 2), "me-import")).toBe(2)
   })
 
   it("recovers operations into the local shard", async () => {

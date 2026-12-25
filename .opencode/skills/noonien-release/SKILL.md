@@ -1,66 +1,98 @@
 ---
 
 name: server-noonien releases
-description: How server-noonien releases work — release-please, versioning, npm Trusted Publishing and the release workflow. Use when cutting a release, bumping a version, or touching the release/CI workflows.
+description: How server-noonien releases work — release-please, versioning, npm Trusted Publishing and the release workflow. Use when cutting a release, bumping a version, or touching release/CI/update configuration.
 ---
 
 # server-noonien releases
 
 Releases are automated with **release-please** and are **never** started by an ordinary push: a push
-runs CI only (`.github/workflows/ci.yml`).
+runs CI only (`.github/workflows/ci.yml`). Changes to `.github/workflows/` and release configuration
+require the owner's approval.
 
 ## Flow
 
 1. Land feature work on `main` with **Conventional Commits** (`fix:`, `feat:`, `feat!:` / `BREAKING
-   CHANGE`).
+   CHANGE`). A v2 release ships the complete v2 tree; do not ship a partial release.
 2. Trigger the **Release** workflow manually (`workflow_dispatch`, the "Run workflow" button). It
    does everything else itself: release-please opens or refreshes the Release PR, the workflow gates
-   its head (`npm run gate`) and runs the **release preflight** (`npm run release:check`: the five
-   versioned artifacts agree, every `bin` is in the tarball, the changelog's top heading is
-   `Unreleased` or exactly the version going out), then merges it, then release-please tags
-   `vX.Y.Z` and creates the GitHub Release, and the same run publishes to npm with provenance.
+   its head (`npm run gate`) and runs the **release preflight** (`npm run release:check`: every
+   versioned artifact and packed tarball agrees, every `bin` is in the tarball, the changelog's top
+   heading is `Unreleased` or exactly the version going out), then merges it, then release-please tags
+   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien`,
+   `@sequico/noonien-htclient` and `@sequico/noonien-connectors` to npm with provenance.
    Ordinary pushes to `main` run CI only and never release.
 3. Nothing else to do: the `npm` environment has no required reviewers, so the publish runs
-   automatically.
+   automatically. The standalone packages' Trusted Publishers must be bound to this workflow and the
+   `npm` environment before the first release; npm only allows that after their one-time bootstrap
+   publish (see `CONTRIBUTING.md`, "One-time npm setup for the standalone packages").
+4. After the npm publish has succeeded, **deprecate only older minor and patch versions within the
+   same major line** as the release just published, never an older major line: releasing `2.3.0`
+   deprecates older `2.x`, while every `1.x` stays installable and undeprecated (its last patch
+   remains available); releasing `3.0.0` likewise leaves `2.x` undeprecated. Use an upgrade message
+   pointing at the release just published:
+   `npm deprecate 'server-noonien@<version>' "Upgrade to X.Y.Z: this version is superseded by the
+   current release."`. `npm deprecate` needs a logged-in npm user token with 2FA (the headless
+   web-auth flow); Trusted Publishing's OIDC token only publishes and cannot deprecate. Verify in
+   `https://registry.npmjs.org/server-noonien` that only the older versions of the new major line
+   (when any exist) are deprecated and `X.Y.Z` is not.
 
 ## Versioning
 
 - `release-type: node` with `bump-minor-pre-major`: `fix` → patch, `feat` → minor; a breaking change
-  bumped the minor while the project was 0.x (`0.8.0` → `0.9.0`) and bumps the major now that it is
-  past 1.0.
+  bumps the major now that the project is past 1.0.
 - Tags are `vX.Y.Z` (`include-component-in-tag: false`).
 - The Release PR bumps **every versioned artifact**: `package.json` and
-  `.release-please-manifest.json` by the strategy, plus `server.json` (both version fields) and
-  `mcpb/manifest.json` through `extra-files`. Those files join `package.json` in being excluded from
-  Biome's formatter, because release-please owns their formatting — a hand-edit must match what its
-  JSON updater writes (arrays expanded, two-space indent).
+  `.release-please-manifest.json` by the strategy, plus `server.json` (both version fields),
+  `mcpb/manifest.json`, `packages/client/package.json` and `packages/connectors/package.json` through
+  `extra-files`. Those files join `package.json` in being excluded from Biome's formatter, because
+  release-please owns their formatting — a hand-edit must match what its JSON updater writes (arrays
+  expanded, two-space indent).
 - `skip-changelog: true`: release-please does not write `CHANGELOG.md`. That file is the one
   historical artifact, kept concise by hand — one line per release, with the pending change under
-  `Unreleased` until the release turns it into the version and its date. `README.md`/`docs/plan.md` stay
-  snapshot-only.
+  `Unreleased` until the release turns it into the version and its date. `README.md`/`docs/plan.md`
+  stay snapshot-only, and in-binary help/guide/descriptions ship the same contract.
 
 ## Files
 
 - `release-please-config.json` — release-please configuration.
 - `.release-please-manifest.json` — the last released version; release-please maintains it.
 - `CHANGELOG.md` — the release history, one line per release, maintained by hand.
-- `.github/workflows/release.yml` — release-please plus the npm publish.
-- `scripts/release-check.mjs` — the release preflight (`npm run release:check`).
+- `.github/workflows/release.yml` — release-please and npm publish.
+- `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including standalone
+  package metadata and tarballs.
+- `docs/wayforward/v3.md` — the forward-looking plan after shipped v2.
+- `packages/client` and `packages/connectors` — the `@sequico/noonien-htclient` and
+  `@sequico/noonien-connectors` packages, published in lockstep with the root release.
 
 ## Rules
 
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
+  The single exception is the owner's one-time bootstrap publish of the two standalone packages before
+  their Trusted Publishers exist, documented in `CONTRIBUTING.md`.
+- **Always deprecate the older minor/patch versions of the same major line after a successful
+  publish** (the release step above); never deprecate an older major line — prior majors stay
+  available and undeprecated. A release is finished only when the registry metadata shows the new
+  version and the older major lines undeprecated.
 - npm uses **Trusted Publishing** (OIDC via `id-token: write`); there is no `NPM_TOKEN`. A published
   version is immutable, so any change means a new version.
 - The publish step is gated on the action output `release_created`, so it runs only in the run that
   actually creates a release.
 - The Release PR is created with `GITHUB_TOKEN`, so its own CI does not run unless a PAT is
   configured; `main` does not require status checks, so it is still mergeable.
+- Before hand-signing anything for tests/manual checks, use documented local tooling and keep private
+  keys/tokens out of the repository, logs and shared memory.
 
 ## Verification
 
-- After a release: `gh release view vX.Y.Z` and `npm view server-noonien@X.Y.Z` (with its Provenance
-  badge).
+- After a release: `gh release view vX.Y.Z` and `npm view server-noonien@X.Y.Z`,
+  `npm view @sequico/noonien-htclient@X.Y.Z` and `npm view @sequico/noonien-connectors@X.Y.Z` (with
+  their Provenance badges), plus the `.mcpb` asset on the GitHub Release.
+- Deprecations: `curl -s https://registry.npmjs.org/server-noonien | jq '[.versions|to_entries[]|select(.value.deprecated)|.key]'`
+  — every older version of the same major as `X.Y.Z` (when any exist) must be listed, while `X.Y.Z`
+  and every older major line must not.
 - To prove a tag reproduces the published artifact: the tarball built from the tag must carry the
   same sha1 as the npm tarball (npm refuses to republish an existing version, which confirms the
   match).
+- Gates run once on the tree being released; do not rerun passing gates after an unrelated docs-only
+  change.

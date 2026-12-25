@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe, expect, it } from "vitest"
-import { foldOperations } from "../../src/graph/fold.js"
+import { foldOperations, foldState } from "../../src/graph/fold.js"
+import { collectPurgeState } from "../../src/graph/purge.js"
 import { op, T1, T2, T3 } from "../support/operations.js"
+import { ownValue } from "../support/properties.js"
 
 describe("foldOperations", () => {
   it("creates an entity together with its observations", () => {
@@ -120,6 +122,69 @@ describe("foldOperations", () => {
       ),
     ])
     expect(created.entities[0]?.entityType).toBe("from-b")
+  })
+
+  it("keeps the latest duplicate purge marker independently of order", () => {
+    const first = op(
+      {
+        type: "purge.marker",
+        markerId: "marker-1",
+        targets: { opIds: ["first"], digests: [] },
+        createdAt: T1,
+      },
+      { ts: T1, node: "a", seq: 0 },
+    )
+    const second = op(
+      {
+        type: "purge.marker",
+        markerId: "marker-1",
+        targets: { opIds: ["second"], digests: [] },
+        createdAt: T2,
+      },
+      { ts: T2, node: "b", seq: 0 },
+    )
+    const foldedForward = foldState([first, second]).purgeMarkers.get("marker-1")
+    const foldedReverse = foldState([second, first]).purgeMarkers.get("marker-1")
+    expect(foldedForward?.targets.opIds).toEqual(["second"])
+    expect(foldedReverse).toEqual(foldedForward)
+    const collectedForward = collectPurgeState([first, second]).markers.get("marker-1")
+    const collectedReverse = collectPurgeState([second, first]).markers.get("marker-1")
+    expect(collectedForward?.targets.opIds).toEqual(["second"])
+    expect(collectedReverse).toEqual(collectedForward)
+  })
+
+  it("keeps prototype-named shard sequences in purge acks", () => {
+    const first = op(
+      {
+        type: "purge.ack",
+        markerId: "marker-1",
+        ackingNode: "n1",
+        shards: Object.fromEntries([["__proto__", 1]]),
+      },
+      { ts: T1, node: "a", seq: 0 },
+    )
+    expect(first.type).toBe("purge.ack")
+    const firstShards = first.type === "purge.ack" ? first.shards : {}
+    expect(Object.hasOwn(firstShards, "__proto__")).toBe(true)
+    expect(ownValue(firstShards, "__proto__")).toBe(1)
+    const second = op(
+      {
+        type: "purge.ack",
+        markerId: "marker-1",
+        ackingNode: "n1",
+        shards: Object.fromEntries([
+          ["__proto__", 4],
+          ["constructor", 2],
+        ]),
+      },
+      { ts: T2, node: "a", seq: 1 },
+    )
+    const folded = foldState([first, second]).purgeAcks.get("marker-1\u0000n1")
+    expect(Object.hasOwn(folded?.shards ?? {}, "__proto__")).toBe(true)
+    expect(ownValue(folded?.shards, "__proto__")).toBe(4)
+    expect(folded?.shards["constructor"]).toBe(2)
+    const collected = collectPurgeState([first, second]).acks.get("marker-1\u0000n1")
+    expect(ownValue(collected?.shards, "__proto__")).toBe(4)
   })
 
   it("is independent of iteration order", () => {

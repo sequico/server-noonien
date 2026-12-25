@@ -2,11 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { createHash } from "node:crypto"
 import type { IncomingMessage } from "node:http"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { decodeOperations, encodeOperation } from "../graph/codec.js"
-import type { Operation } from "../graph/operations.js"
+import { Readable } from "node:stream"
+import { createGunzip } from "node:zlib"
+import { describe } from "../errors.js"
+import { createOperationStreamDecoder, decodeOperations, encodeOperation } from "../graph/codec.js"
+import { maxGeneration, type Operation } from "../graph/operations.js"
+import { BoundedBodyError, readBoundedBody } from "../http-util.js"
 import type { Metrics } from "../metrics.js"
 import { shardName } from "../sync/backend.js"
 import {
@@ -14,13 +19,14 @@ import {
   DigestSchema,
   MAX_WIRE_BYTES,
   MembershipSchema,
-  type PeerEntryDto,
   type PeerInfoDto,
   PeerInfoSchema,
   ReceiveResultSchema,
   type ShardSummaryDto,
   ShardsSchema,
 } from "./protocol.js"
+import { headerValue, type ShardSnapshotManifest, snapshotManifestFromHeaders } from "./snapshot.js"
+import type { PeerEntry } from "./types.js"
 
 /** Counter names the daemon reads back; defined once so a rename cannot drift. */
 export const BYTES_SENT_METRIC = "noonien_gossip_bytes_sent_total"
@@ -66,6 +72,8 @@ export interface ClientTls {
   readonly cert: Buffer
   readonly ca: Buffer | undefined
   readonly rejectUnauthorized: boolean
+  readonly minVersion?: "TLSv1.2" | "TLSv1.3" | undefined
+  readonly ciphers?: string | undefined
 }
 
 /**
@@ -85,17 +93,52 @@ export interface Announce {
 export interface PeerTransport {
   readonly address: string
   info(): Promise<PeerInfoDto>
-  membership(): Promise<PeerEntryDto[]>
-  shards(): Promise<ShardSummaryDto[]>
+  membership(): Promise<readonly PeerEntry[]>
+  shards(scope?: string): Promise<ShardSummaryDto[]>
   /** The peer's compact shard digest; only called when it advertises the capability. */
-  digest(): Promise<DigestDto>
+  digest(scope?: string): Promise<DigestDto>
   /** The shard summaries of the given digest buckets, in one call. */
-  digestBuckets(indexes: readonly number[]): Promise<ShardSummaryDto[]>
-  opsAfter(node: string, afterSeq: number): Promise<Operation[]>
-  pushOps(node: string, ops: readonly Operation[]): Promise<void>
+  digestBuckets(indexes: readonly number[], scope?: string): Promise<ShardSummaryDto[]>
+  opsAfter(node: string, afterSeq: number, scope?: string): Promise<Operation[]>
+  pushOps(node: string, ops: readonly Operation[], scope?: string): Promise<void>
+  /** F32: fetch one content-addressed blob; bytes are verified by the caller. */
+  blob?(hash: string, scope?: string): Promise<Uint8Array>
+  /** F36: a verified exact snapshot of a shard, when the peer serves one. */
+  snapshot?(
+    node: string,
+    scope?: string,
+  ): Promise<{
+    readonly generation: number
+    readonly maxSeq: number
+    readonly sha256: string
+    readonly length: number
+    readonly manifest?: ShardSnapshotManifest | undefined
+    readonly ops: readonly Operation[]
+  }>
+}
+
+/** Append the optional F5 `?scope=` query parameter to a route path. */
+function scopedPath(path: string, scope: string | undefined): string {
+  if (scope === undefined || scope === "default") {
+    return path
+  }
+  return `${path}${path.includes("?") ? "&" : "?"}scope=${encodeURIComponent(scope)}`
 }
 
 /** HTTP/JSON transport over TCP; TLS when client material is given. */
+interface SnapshotPartial {
+  bytes: Buffer
+  total?: number | undefined
+  generation?: string | undefined
+  maxSeq?: string | undefined
+  sha256?: string | undefined
+  compressedSha?: string | undefined
+  length?: string | undefined
+  encoding?: string | undefined
+}
+
+const snapshotPartials = new Map<string, SnapshotPartial>()
+
 export class HttpTransport implements PeerTransport {
   readonly address: string
   private readonly tls: ClientTls | undefined
@@ -124,25 +167,27 @@ export class HttpTransport implements PeerTransport {
     return PeerInfoSchema.parse(await this.getJson("/info"))
   }
 
-  async membership(): Promise<PeerEntryDto[]> {
+  async membership(): Promise<readonly PeerEntry[]> {
     return MembershipSchema.parse(await this.getJson("/membership")).peers
   }
 
-  async shards(): Promise<ShardSummaryDto[]> {
-    return ShardsSchema.parse(await this.getJson("/shards")).shards
+  async shards(scope?: string): Promise<ShardSummaryDto[]> {
+    return ShardsSchema.parse(await this.getJson(scopedPath("/shards", scope))).shards
   }
 
-  async digest(): Promise<DigestDto> {
-    return DigestSchema.parse(await this.getJson("/shards/digest"))
+  async digest(scope?: string): Promise<DigestDto> {
+    return DigestSchema.parse(await this.getJson(scopedPath("/shards/digest", scope)))
   }
 
-  async digestBuckets(indexes: readonly number[]): Promise<ShardSummaryDto[]> {
+  async digestBuckets(indexes: readonly number[], scope?: string): Promise<ShardSummaryDto[]> {
     const query = indexes.join(",")
-    return ShardsSchema.parse(await this.getJson(`/shards/digest?buckets=${query}`)).shards
+    return ShardsSchema.parse(
+      await this.getJson(scopedPath(`/shards/digest?buckets=${query}`, scope)),
+    ).shards
   }
 
-  opsAfter(node: string, afterSeq: number): Promise<Operation[]> {
-    return this.pullOps(node, afterSeq)
+  opsAfter(node: string, afterSeq: number, scope?: string): Promise<Operation[]> {
+    return this.pullOps(node, afterSeq, scope)
   }
 
   /**
@@ -151,12 +196,12 @@ export class HttpTransport implements PeerTransport {
    * last sequence received, so a fresh peer can catch up on a shard of any size
    * instead of failing against the single-response cap.
    */
-  private async pullOps(node: string, afterSeq: number): Promise<Operation[]> {
+  private async pullOps(node: string, afterSeq: number, scope?: string): Promise<Operation[]> {
     const collected: Operation[] = []
     let after = afterSeq
     for (;;) {
       const { text, truncated } = await this.getPage(
-        `/shards/${encodeURIComponent(node)}/ops?after=${after}`,
+        scopedPath(`/shards/${encodeURIComponent(node)}/ops?after=${after}`, scope),
       )
       // A truncated page can end mid-line: cut it back to the last whole line so the
       // codec never reports a torn line, and the next page re-fetches the rest.
@@ -183,7 +228,213 @@ export class HttpTransport implements PeerTransport {
     }
   }
 
-  async pushOps(node: string, ops: readonly Operation[]): Promise<void> {
+  async blob(hash: string, scope?: string): Promise<Uint8Array> {
+    const path = scopedPath(`/blobs/${encodeURIComponent(hash)}`, scope)
+    const response = await this.request("GET", path)
+    const bytes = await readBuffer(response, this.metrics, this.maxResponseBytes)
+    if (response.statusCode === undefined || response.statusCode >= 300) {
+      throw new Error(`peer ${this.address} answered ${response.statusCode} for ${path}`)
+    }
+    return new Uint8Array(bytes)
+  }
+
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: snapshot fetch handles resume, validation and fallback state
+  async snapshot(
+    node: string,
+    scope?: string,
+  ): Promise<{
+    readonly generation: number
+    readonly maxSeq: number
+    readonly sha256: string
+    readonly length: number
+    readonly manifest?: ShardSnapshotManifest | undefined
+    readonly ops: readonly Operation[]
+  }> {
+    const path = scopedPath(`/shards/${encodeURIComponent(node)}/snapshot`, scope)
+    const key = `${this.address}|${scope ?? "default"}|${node}`
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const existing = snapshotPartials.get(key)
+      const extraHeaders =
+        existing !== undefined && existing.bytes.length > 0
+          ? { range: `bytes=${existing.bytes.length}-` }
+          : undefined
+      let response: IncomingMessage
+      try {
+        response = await this.request("GET", path, undefined, extraHeaders)
+      } catch (error) {
+        if (existing !== undefined && attempt < 2) {
+          continue
+        }
+        throw error
+      }
+      const status = response.statusCode ?? 0
+      if (status === 416) {
+        snapshotPartials.delete(key)
+        continue
+      }
+      const header = (name: string): string | undefined => headerValue(response.headers, name)
+      if (status < 200 || status >= 300) {
+        await readAll(response, this.metrics, this.maxResponseBytes).catch(() => "")
+        throw new Error(`peer ${this.address} answered ${status} for ${path}`)
+      }
+      const generation = header("x-noonien-generation")
+      const maxSeq = header("x-noonien-max-seq")
+      const expectedSha = header("x-noonien-sha256")
+      const compressedSha = header("x-noonien-compressed-sha256")
+      const expectedLength = header("x-noonien-length")
+      const encoding = header("x-noonien-encoding") ?? header("content-encoding")
+      const contentRange = header("content-range")
+      const rangeTotal =
+        contentRange === undefined
+          ? undefined
+          : Number(/\/\s*(\d+)\s*$/.exec(contentRange)?.[1] ?? "NaN")
+      const contentLength = Number(header("content-length") ?? "NaN")
+      let partial = existing
+      if (
+        status === 200 ||
+        partial === undefined ||
+        partial.generation !== generation ||
+        partial.maxSeq !== maxSeq ||
+        partial.sha256 !== expectedSha ||
+        partial.compressedSha !== compressedSha
+      ) {
+        partial = {
+          bytes: Buffer.alloc(0),
+          generation,
+          maxSeq,
+          sha256: expectedSha,
+          compressedSha,
+          length: expectedLength,
+          encoding,
+          ...(rangeTotal !== undefined && Number.isFinite(rangeTotal) && rangeTotal > 0
+            ? { total: rangeTotal }
+            : status === 200 && Number.isFinite(contentLength)
+              ? { total: contentLength }
+              : {}),
+        }
+        snapshotPartials.set(key, partial)
+      }
+      const chunks: Buffer[] = partial.bytes.length > 0 ? [partial.bytes] : []
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let size = partial?.bytes.length ?? 0
+          response.on("data", (chunk: Buffer) => {
+            size += chunk.byteLength
+            if (size > this.maxResponseBytes) {
+              response.destroy()
+              reject(new Error(`snapshot of shard "${node}" exceeds the response limit`))
+              return
+            }
+            chunks.push(chunk)
+          })
+          response.on("end", () => resolve())
+          response.on("error", (error) => reject(error))
+          response.on("aborted", () => reject(new Error("snapshot transfer interrupted")))
+        })
+      } catch (error) {
+        partial.bytes = Buffer.concat(chunks)
+        snapshotPartials.set(key, partial)
+        if (attempt < 2) {
+          continue
+        }
+        throw error
+      }
+      const compressedHash = createHash("sha256")
+      let compressedBytes = 0
+      for (const chunk of chunks) {
+        compressedHash.update(chunk)
+        compressedBytes += chunk.byteLength
+      }
+      const total = partial.total ?? compressedBytes
+      if (compressedBytes < total) {
+        partial.bytes = Buffer.concat(chunks)
+        partial.total = total
+        snapshotPartials.set(key, partial)
+        if (attempt < 2) {
+          continue
+        }
+        throw new Error(`snapshot of shard "${node}" ended early`)
+      }
+      snapshotPartials.delete(key)
+      const actualCompressed = compressedHash.digest("hex")
+      if (compressedSha !== undefined && actualCompressed !== compressedSha) {
+        throw new Error(`snapshot of shard "${node}" failed its compressed checksum`)
+      }
+      const decoder = createOperationStreamDecoder(shardName(node))
+      const rawHash = createHash("sha256")
+      let rawLength = 0
+      const consume = (chunk: Uint8Array): void => {
+        rawLength += chunk.byteLength
+        rawHash.update(chunk)
+        decoder.write(chunk)
+      }
+      if (encoding === "gzip" || encoding === "x-gzip") {
+        const source = Readable.from(chunks)
+        const gunzip = createGunzip()
+        source.on("error", (error) => gunzip.destroy(error))
+        source.pipe(gunzip)
+        try {
+          for await (const chunk of gunzip) {
+            consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
+          }
+        } catch {
+          source.destroy()
+          throw new Error(`snapshot of shard "${node}" could not be decompressed`)
+        } finally {
+          source.destroy()
+        }
+      } else {
+        for (const chunk of chunks) {
+          consume(chunk)
+        }
+      }
+      const ops = decoder.end()
+      const actual = rawHash.digest("hex")
+      if (expectedSha !== undefined && expectedSha !== actual) {
+        throw new Error(`snapshot of shard "${node}" failed its checksum`)
+      }
+      const uncompressedLength = Number(expectedLength ?? String(rawLength))
+      if (Number.isFinite(uncompressedLength) && rawLength !== uncompressedLength) {
+        throw new Error(`snapshot of shard "${node}" had an unexpected length`)
+      }
+      const headerMaxSeq = Number(maxSeq ?? "-1")
+      const headerGeneration = Number(generation ?? "0")
+      const maxOpSeq = ops.reduce((max, op) => Math.max(max, op.seq), -1)
+      if (maxOpSeq > headerMaxSeq) {
+        throw new Error(
+          `snapshot of shard "${node}" contains operations beyond its maxSeq ${headerMaxSeq}`,
+        )
+      }
+      const actualGeneration = maxGeneration(ops)
+      if (actualGeneration !== headerGeneration) {
+        throw new Error(
+          `snapshot of shard "${node}" generation ${headerGeneration} does not match its body (${actualGeneration})`,
+        )
+      }
+      const manifest = snapshotManifestFromHeaders(response.headers, {
+        node,
+        scope: scope ?? "default",
+        generation: headerGeneration,
+        maxSeq: headerMaxSeq,
+        opsCount: ops.length,
+        bytes: rawLength,
+        sha256: actual,
+        compressedBytes,
+        compressedSha256: actualCompressed,
+      })
+      return {
+        generation: headerGeneration,
+        maxSeq: headerMaxSeq,
+        sha256: actual,
+        length: rawLength,
+        ...(manifest === undefined ? {} : { manifest }),
+        ops,
+      }
+    }
+    throw new Error(`snapshot of shard "${node}" could not be transferred`)
+  }
+
+  async pushOps(node: string, ops: readonly Operation[], scope?: string): Promise<void> {
     // A big delta is split into bounded batches: the server caps a request body,
     // so one giant POST would be rejected and the delta would never transfer.
     let lines: string[] = []
@@ -197,7 +448,7 @@ export class HttpTransport implements PeerTransport {
         )
       }
       if (bytes + size > MAX_PUSH_BYTES && lines.length > 0) {
-        await this.pushBatch(node, lines)
+        await this.pushBatch(node, lines, scope)
         lines = []
         bytes = 0
       }
@@ -205,14 +456,14 @@ export class HttpTransport implements PeerTransport {
       bytes += size
     }
     if (lines.length > 0) {
-      await this.pushBatch(node, lines)
+      await this.pushBatch(node, lines, scope)
     }
   }
 
-  private async pushBatch(node: string, lines: readonly string[]): Promise<void> {
+  private async pushBatch(node: string, lines: readonly string[], scope?: string): Promise<void> {
     const response = await this.request(
       "POST",
-      `/shards/${encodeURIComponent(node)}/ops`,
+      scopedPath(`/shards/${encodeURIComponent(node)}/ops`, scope),
       lines.join(""),
     )
     const text = await readAll(response, this.metrics, this.maxResponseBytes)
@@ -244,11 +495,18 @@ export class HttpTransport implements PeerTransport {
     return page
   }
 
-  private request(method: string, path: string, body?: string): Promise<IncomingMessage> {
+  private request(
+    method: string,
+    path: string,
+    body?: string,
+    extraHeaders?: Record<string, string>,
+  ): Promise<IncomingMessage> {
     const scheme = this.tls === undefined ? "http" : "https"
     const url = `${scheme}://${this.address}${path}`
-    const headers: Record<string, string> =
-      body === undefined ? {} : { "content-type": "application/x-ndjson" }
+    const headers: Record<string, string> = {
+      ...(body === undefined ? {} : { "content-type": "application/x-ndjson" }),
+      ...(extraHeaders ?? {}),
+    }
     if (this.self !== undefined) {
       headers["x-noonien-node"] = this.self.node
       headers["x-noonien-address"] = this.self.address
@@ -273,45 +531,33 @@ export class HttpTransport implements PeerTransport {
   }
 }
 
-function readAll(
+async function readBuffer(
+  response: IncomingMessage,
+  metrics: Metrics | undefined,
+  limit: number,
+): Promise<Buffer> {
+  try {
+    const { bytes } = await readBoundedBody(response, {
+      maxBytes: limit,
+      tooLargeMessage: `peer response exceeds ${limit} bytes`,
+    })
+    metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", bytes.byteLength)
+    return bytes
+  } catch (error) {
+    if (error instanceof BoundedBodyError) {
+      throw new Error(error.message)
+    }
+    throw new UnreachableError(describe(error))
+  }
+}
+
+async function readAll(
   response: IncomingMessage,
   metrics: Metrics | undefined,
   limit: number,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let settled = false
-    response.on("data", (chunk: Buffer) => {
-      if (settled) {
-        return
-      }
-      size += chunk.length
-      if (size > limit) {
-        settled = true
-        response.destroy()
-        reject(new Error(`peer response exceeds ${limit} bytes`))
-        return
-      }
-      chunks.push(chunk)
-    })
-    response.on("end", () => {
-      if (settled) {
-        return
-      }
-      settled = true
-      const text = Buffer.concat(chunks).toString("utf8")
-      metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", Buffer.byteLength(text))
-      resolve(text)
-    })
-    response.on("error", (error: Error) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      reject(new UnreachableError(error.message))
-    })
-  })
+  const bytes = await readBuffer(response, metrics, limit)
+  return bytes.toString("utf8")
 }
 
 /**
@@ -320,46 +566,23 @@ function readAll(
  * server streams a shard in order, so the caller continues from the last operation
  * instead of failing on a response larger than the cap.
  */
-function readPage(
+async function readPage(
   response: IncomingMessage,
   metrics: Metrics | undefined,
   limit: number,
 ): Promise<{ text: string; truncated: boolean }> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let settled = false
-    const finish = (truncated: boolean): void => {
-      settled = true
-      const text = Buffer.concat(chunks).toString("utf8")
-      metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", Buffer.byteLength(text))
-      resolve({ text, truncated })
+  try {
+    const { bytes, truncated } = await readBoundedBody(response, {
+      maxBytes: limit,
+      tooLargeMessage: `peer response exceeds ${limit} bytes`,
+      keepFirstChunk: true,
+    })
+    metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", bytes.byteLength)
+    return { text: bytes.toString("utf8"), truncated }
+  } catch (error) {
+    if (error instanceof BoundedBodyError) {
+      throw new Error(error.message)
     }
-    response.on("data", (chunk: Buffer) => {
-      if (settled) {
-        return
-      }
-      size += chunk.length
-      // Keep at least the first chunk, so a page always carries something and a single
-      // operation larger than the page budget still makes progress.
-      if (chunks.length > 0 && size > limit) {
-        response.destroy()
-        finish(true)
-        return
-      }
-      chunks.push(chunk)
-    })
-    response.on("end", () => {
-      if (!settled) {
-        finish(false)
-      }
-    })
-    response.on("error", (error: Error) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      reject(new UnreachableError(error.message))
-    })
-  })
+    throw new UnreachableError(describe(error))
+  }
 }

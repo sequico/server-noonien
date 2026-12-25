@@ -16,6 +16,8 @@ interface Series {
   readonly help: string
   /** The already-rendered `{k="v"}` suffix, or an empty string. */
   readonly labels: string
+  /** The merged label values this series was created with. */
+  readonly labelValues: Labels
   value: number
 }
 
@@ -40,15 +42,41 @@ function renderLabels(labels: Labels | undefined): string {
 }
 
 export class Metrics {
-  private readonly series = new Map<string, Series>()
+  private readonly series: Map<string, Series>
+  private readonly defaults: Labels | undefined
+
+  constructor(defaults?: Labels, series?: Map<string, Series>) {
+    this.defaults = defaults
+    this.series = series ?? new Map<string, Series>()
+  }
+
+  /** A view over the same series with default labels merged into every call. */
+  withDefaults(labels: Labels): Metrics {
+    return new Metrics({ ...(this.defaults ?? {}), ...labels }, this.series)
+  }
+
+  private merged(labels: Labels | undefined): Labels | undefined {
+    if (this.defaults === undefined) {
+      return labels
+    }
+    return { ...this.defaults, ...(labels ?? {}) }
+  }
 
   /** Add to a monotonic counter (created at `delta` on first use). */
   counter(name: string, help: string, delta = 1, labels?: Labels): void {
-    const suffix = renderLabels(labels)
+    const merged = this.merged(labels)
+    const suffix = renderLabels(merged)
     const key = `${name}${suffix}`
     const existing = this.series.get(key)
     if (existing === undefined) {
-      this.series.set(key, { kind: "counter", name, help, labels: suffix, value: delta })
+      this.series.set(key, {
+        kind: "counter",
+        name,
+        help,
+        labels: suffix,
+        labelValues: { ...(merged ?? {}) },
+        value: delta,
+      })
       return
     }
     existing.value += delta
@@ -56,13 +84,39 @@ export class Metrics {
 
   /** Set a gauge to its current value. */
   gauge(name: string, help: string, value: number, labels?: Labels): void {
-    const suffix = renderLabels(labels)
-    this.series.set(`${name}${suffix}`, { kind: "gauge", name, help, labels: suffix, value })
+    const merged = this.merged(labels)
+    const suffix = renderLabels(merged)
+    this.series.set(`${name}${suffix}`, {
+      kind: "gauge",
+      name,
+      help,
+      labels: suffix,
+      labelValues: { ...(merged ?? {}) },
+      value,
+    })
   }
 
   /** Drop a series, so a peer that no longer exists does not keep a metric forever. */
   remove(name: string, labels?: Labels): void {
-    this.series.delete(`${name}${renderLabels(labels)}`)
+    this.series.delete(`${name}${renderLabels(this.merged(labels))}`)
+  }
+
+  /** Drop every series with this name whose labels include all the given label values. */
+  removeMatching(name: string, labels?: Labels): void {
+    const selector = this.merged(labels) ?? {}
+    const entries = Object.entries(selector)
+    for (const [key, series] of this.series) {
+      if (series.name !== name) {
+        continue
+      }
+      const matches = entries.every(
+        ([label, value]) =>
+          Object.hasOwn(series.labelValues, label) && series.labelValues[label] === value,
+      )
+      if (matches) {
+        this.series.delete(key)
+      }
+    }
   }
 
   /** The current values, for tests and diagnostics, keyed by name plus labels. */

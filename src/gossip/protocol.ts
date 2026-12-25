@@ -9,6 +9,10 @@ const PeerEntrySchema = z.object({
   node: z.string().min(1),
   address: z.string().min(1),
   version: z.number().int().min(0),
+  /** Advertised `/info` capabilities, persisted with membership (F5/F13/F21). */
+  capabilities: z.array(z.string()).max(64).optional(),
+  /** Scope names the peer serves, advertised by v2 nodes. */
+  scopes: z.array(z.string()).max(64).optional(),
 })
 
 /**
@@ -56,7 +60,44 @@ export const DIGEST_BUCKETS = 16
 export const PeerInfoSchema = PeerEntrySchema.extend({
   protocol: z.literal(PROTOCOL_VERSION),
   capabilities: z.array(z.string()).max(MAX_CAPABILITIES).default([]),
+  /** Scope names this node serves; absent on a v1 peer (default scope only). */
+  scopes: z.array(z.string()).max(MAX_CAPABILITIES).optional(),
+  /** F21 time sample: responder's wall-clock milliseconds. */
+  now: z.number().optional(),
 })
+
+/** F4 additive capability: `GET /shards/coverage`. */
+export const COVERAGE_CAPABILITY = "coverage"
+/** F5 additive capability: this node is a v2 daemon. */
+export const V2_CAPABILITY = "v2"
+/** F5 additive capability: the optional `?scope=<name>` parameter and `/info.scopes`. */
+export const SCOPES_CAPABILITY = "scopes"
+
+/** F21 additive capability: `GET /sync` replication view and time sample. */
+export const SYNC_VIEW_CAPABILITY = "sync-view"
+/** F36 additive capability: compressed exact shard snapshots. */
+export const SNAPSHOTS_CAPABILITY = "snapshots"
+/** F32 additive capability: blob replication routes. */
+export const BLOBS_CAPABILITY = "blobs"
+
+/** Capability names advertised by the current v2 daemon. */
+export const V2_CAPABILITIES = [
+  DIGEST_CAPABILITY,
+  COVERAGE_CAPABILITY,
+  V2_CAPABILITY,
+  SCOPES_CAPABILITY,
+  SYNC_VIEW_CAPABILITY,
+  SNAPSHOTS_CAPABILITY,
+  BLOBS_CAPABILITY,
+] as const
+
+/** True when a peer advertises a capability. */
+export function hasCapability(
+  info: { readonly capabilities: readonly string[] } | undefined,
+  capability: string,
+): boolean {
+  return info?.capabilities.includes(capability) === true
+}
 
 /** Body of `GET /membership`. */
 export const MembershipSchema = z.object({

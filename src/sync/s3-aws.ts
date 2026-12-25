@@ -3,13 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3"
-import type { AwsS3Config, S3Operations } from "./s3.js"
+import type { AwsS3Config, S3ListEntry, S3Operations } from "./s3.js"
 
 /**
  * True when a lookup failed because the object is not there — never because the
@@ -56,35 +57,68 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
     forcePathStyle: config.forcePathStyle,
     ...(config.endpoint === undefined ? {} : { endpoint: config.endpoint }),
   })
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: pagination maps optional S3 fields
+  const listEntries = async (prefix: string): Promise<S3ListEntry[]> => {
+    const entries: S3ListEntry[] = []
+    let token: string | undefined
+    do {
+      const page = await client.send(
+        new ListObjectsV2Command({
+          Bucket: config.bucket,
+          Prefix: prefix,
+          ContinuationToken: token,
+        }),
+      )
+      for (const object of page.Contents ?? []) {
+        if (object.Key === undefined) {
+          continue
+        }
+        entries.push({
+          key: object.Key,
+          version: object.ETag ?? "",
+          size: object.Size ?? 0,
+          ...(object.LastModified === undefined
+            ? {}
+            : { modifiedAt: object.LastModified.getTime() }),
+        })
+      }
+      token = page.NextContinuationToken
+    } while (token !== undefined)
+    return entries
+  }
   return {
     async list(prefix: string): Promise<string[]> {
-      const keys: string[] = []
-      let token: string | undefined
-      do {
-        const page = await client.send(
-          new ListObjectsV2Command({
-            Bucket: config.bucket,
-            Prefix: prefix,
-            ContinuationToken: token,
-          }),
-        )
-        for (const object of page.Contents ?? []) {
-          if (object.Key !== undefined) {
-            keys.push(object.Key)
-          }
-        }
-        token = page.NextContinuationToken
-      } while (token !== undefined)
-      return keys
+      return (await listEntries(prefix)).map((entry) => entry.key)
     },
+    listEntries,
 
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response body has several SDK shapes and not-found handling
     async getVersioned(key: string) {
       try {
         const object = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }))
-        const content = object.Body === undefined ? "" : await object.Body.transformToString()
+        const body = object.Body as
+          | {
+              transformToByteArray?: () => Promise<Uint8Array>
+              transformToString?: () => Promise<string>
+            }
+          | undefined
+        const content =
+          body === undefined
+            ? ""
+            : typeof body.transformToByteArray === "function"
+              ? new Uint8Array(await body.transformToByteArray())
+              : typeof body.transformToString === "function"
+                ? await body.transformToString()
+                : ""
         // The raw token, like `head`: reading a shard must not depend on the token being
         // usable in a conditional write. The write path refuses an unusable one.
-        return { content, version: object.ETag ?? "" }
+        return {
+          content,
+          version: object.ETag ?? "",
+          ...(object.LastModified === undefined
+            ? {}
+            : { modifiedAt: object.LastModified.getTime() }),
+        }
       } catch (error) {
         if (isS3NotFound(error)) {
           return undefined
@@ -100,7 +134,13 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
         // answer it over a multipart ETag would fail every read of the shard — the
         // store itself rejects a conditional write carrying such a token, which is
         // where the refusal belongs.
-        return { version: object.ETag ?? "", size: object.ContentLength ?? 0 }
+        return {
+          version: object.ETag ?? "",
+          size: object.ContentLength ?? 0,
+          ...(object.LastModified === undefined
+            ? {}
+            : { modifiedAt: object.LastModified.getTime() }),
+        }
       } catch (error) {
         if (isS3NotFound(error)) {
           return undefined
@@ -109,7 +149,7 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
       }
     },
 
-    async putConditional(key: string, content: string, version: string | undefined) {
+    async putConditional(key: string, content: string | Uint8Array, version: string | undefined) {
       try {
         const etag = version === undefined ? undefined : requireEtag(key, version)
         await client.send(
@@ -120,6 +160,22 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
             ...(etag === undefined ? { IfNoneMatch: "*" } : { IfMatch: etag }),
           }),
         )
+        return true
+      } catch (error) {
+        if (isPreconditionFailed(error)) {
+          return false
+        }
+        throw error
+      }
+    },
+
+    async delete(key: string, version?: string) {
+      try {
+        const input: Record<string, unknown> = { Bucket: config.bucket, Key: key }
+        if (version !== undefined) {
+          input["IfMatch"] = requireEtag(key, version)
+        }
+        await client.send(new DeleteObjectCommand(input as never))
         return true
       } catch (error) {
         if (isPreconditionFailed(error)) {

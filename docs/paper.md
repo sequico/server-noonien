@@ -12,7 +12,7 @@
 
 > **Frozen report.** This document is a snapshot pinned to release 1.0.0: it describes that release
 > and is not revised as the code moves on. The project's current state lives in `README.md` and
-> `PLAN.md`; later work is not folded back into this report.
+> `docs/plan.md`; later work is not folded back into this report.
 >
 > © 2026 Sequi Company. This document is licensed under the [Creative Commons Attribution 4.0
 > International License (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/); the full text is

@@ -5,7 +5,10 @@
 import { hostname } from "node:os"
 import { loadConfig } from "../config.js"
 import { warn } from "../diagnostics.js"
-import { parseFlag, parseInteger } from "../env.js"
+import { parseCommaList, parseFlag, parseInteger } from "../env.js"
+import { parseScopeName } from "../layout.js"
+import { effectiveEnv } from "../settings.js"
+import { type TlsPolicy, tlsPolicyFromEnv } from "../tls-policy.js"
 import { formatHostPort, isPeerAddress, parseHostPort } from "./address.js"
 
 /**
@@ -40,6 +43,8 @@ export interface GossipTlsConfig {
 export interface GossipConfig {
   readonly directory: string
   readonly nodeId: string
+  /** F5 scopes this daemon serves and replicates; default is NOONIEN_SCOPE only. */
+  readonly scopes: readonly string[]
   readonly listenHost: string
   readonly listenPort: number
   readonly advertise: string
@@ -93,6 +98,7 @@ export interface GossipConfig {
    */
   readonly hookUrl: string | undefined
   readonly tls: GossipTlsConfig | undefined
+  readonly tlsPolicy: TlsPolicy
 }
 
 /**
@@ -151,7 +157,8 @@ export interface GossipConfig {
  * - `NOONIEND_TLS_CERT` / `_KEY` / `_CA` / `_REQUIRE_CLIENT` — enable TLS;
  *   a client certificate is required by default (mTLS).
  */
-export function loadGossipConfig(env: NodeJS.ProcessEnv = process.env): GossipConfig {
+export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): GossipConfig {
+  const env = effectiveEnv(source)
   const base = loadConfig(env)
   // The daemon replicates a **directory**: it has no object-store backend, so with
   // `NOONIEN_BACKEND=s3` (or `memory`) it would replicate a local folder the server
@@ -200,9 +207,11 @@ export function loadGossipConfig(env: NodeJS.ProcessEnv = process.env): GossipCo
         "with NOONIEND_GC=false.",
     )
   }
+  const scopes = parseDaemonScopes(env["NOONIEND_SCOPES"], base.scope)
   return {
     directory: base.directory,
     nodeId: base.nodeId,
+    scopes,
     listenHost,
     listenPort,
     advertise,
@@ -235,7 +244,25 @@ export function loadGossipConfig(env: NodeJS.ProcessEnv = process.env): GossipCo
     departed: parseNodeList(env["NOONIEND_DEPARTED"]),
     hookUrl,
     tls: parseTls(env),
+    tlsPolicy: tlsPolicyFromEnv(env, "NOONIEND_TLS"),
   }
+}
+
+/** Parse NOONIEND_SCOPES: comma-separated scope names; absent means NOONIEN_SCOPE only. */
+function parseDaemonScopes(value: string | undefined, fallback: string): readonly string[] {
+  if (value === undefined || value.trim() === "") {
+    return [fallback]
+  }
+  const scopes: string[] = []
+  for (const name of parseCommaList(value).map(parseScopeName)) {
+    if (!scopes.includes(name)) {
+      scopes.push(name)
+    }
+  }
+  if (scopes.length === 0) {
+    throw new Error("NOONIEND_SCOPES must list at least one scope")
+  }
+  return scopes
 }
 
 /**
@@ -328,14 +355,5 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 /** A comma-separated list of node ids. */
 function parseNodeList(value: string | undefined): ReadonlySet<string> {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
-    return new Set()
-  }
-  return new Set(
-    trimmed
-      .split(",")
-      .map((node) => node.trim())
-      .filter((node) => node !== ""),
-  )
+  return new Set(parseCommaList(value))
 }

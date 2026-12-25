@@ -4,10 +4,10 @@
 
 import type { JSONRPCResultResponse } from "@modelcontextprotocol/server"
 import { InMemoryTransport } from "@modelcontextprotocol/server"
-import { serveStdio } from "@modelcontextprotocol/server/stdio"
 import { MemoryGraph } from "../../src/graph/graph.js"
 import { PACKAGE } from "../../src/package.js"
-import { createMemoryServer } from "../../src/server.js"
+import { serveMemoryStdio } from "../../src/serve.js"
+import { createMemoryServer, type MemoryServerOptions } from "../../src/server.js"
 import { ShardLog } from "../../src/store/log.js"
 import { MemoryBackend } from "../../src/sync/memory.js"
 
@@ -19,15 +19,22 @@ export interface ToolCallResult {
 
 export interface TestClient {
   readonly graph: MemoryGraph
-  request(method: string, params?: Record<string, unknown>): Promise<JSONRPCResultResponse>
+  request(
+    method: string,
+    params?: Record<string, unknown>,
+    extraMeta?: Record<string, unknown>,
+  ): Promise<JSONRPCResultResponse>
   notify(method: string, params?: Record<string, unknown>): Promise<void>
-  initialize(): Promise<JSONRPCResultResponse>
+  initialize(capabilities?: Record<string, unknown>): Promise<JSONRPCResultResponse>
   discoverModern(): Promise<JSONRPCResultResponse>
-  listen(resourceSubscriptions: string[]): void
+  listen(resourceSubscriptions: string[]): Promise<JSONRPCResultResponse>
   callTool(name: string, args?: Record<string, unknown>): Promise<ToolCallResult>
+  setClientCapabilities(capabilities: Record<string, unknown>): void
   nextNotification(method: string): Promise<unknown>
   /** How many notifications of one method have arrived so far. */
   notificationCount(method: string): number
+  /** The params of every notification of one method received so far. */
+  notificationParams(method: string): unknown[]
   close(): Promise<void>
 }
 
@@ -39,15 +46,22 @@ export function newGraph(nodeId = "test-node"): MemoryGraph {
  * Serve a graph over an in-memory transport through the real `serveStdio`
  * entry, so the tests exercise the same era negotiation as a client would.
  */
-export function connect(graph: MemoryGraph): TestClient {
+export function connect(graph: MemoryGraph, options: MemoryServerOptions = {}): TestClient {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-  const handle = serveStdio(() => createMemoryServer(graph, PACKAGE), {
-    transport: serverTransport,
-  })
+  const handle = serveMemoryStdio(
+    (registry, ctx) =>
+      createMemoryServer(graph, PACKAGE, {
+        ...options,
+        legacy: ctx.era === "legacy",
+        subscriptions: registry,
+      }),
+    { transport: serverTransport },
+  )
 
   const pending = new Map<number, (message: JSONRPCResultResponse) => void>()
   const notificationWaiters = new Map<string, ((params: unknown) => void)[]>()
   const notificationCounts = new Map<string, number>()
+  const notificationHistory = new Map<string, unknown[]>()
   let nextId = 1
   clientTransport.onmessage = (message) => {
     if (
@@ -62,8 +76,12 @@ export function connect(graph: MemoryGraph): TestClient {
     }
     if ("method" in message) {
       notificationCounts.set(message.method, (notificationCounts.get(message.method) ?? 0) + 1)
+      const params = (message as { params?: unknown }).params
+      const history = notificationHistory.get(message.method) ?? []
+      history.push(params)
+      notificationHistory.set(message.method, history)
       const waiter = notificationWaiters.get(message.method)?.shift()
-      waiter?.((message as { params?: unknown }).params)
+      waiter?.(params)
     }
   }
   void clientTransport.start()
@@ -72,33 +90,49 @@ export function connect(graph: MemoryGraph): TestClient {
   // `server/discover`, after which every request carries the per-request `_meta`
   // envelope. Otherwise the 2025 `initialize` handshake is used.
   let era: "legacy" | "modern" = "legacy"
+  let clientCapabilities: Record<string, unknown> = {}
   const envelope = (): Record<string, unknown> => ({
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientInfo": { name: "noonien-tests", version: "0.0.0" },
-    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
   })
-  const withEnvelope = (params?: Record<string, unknown>): Record<string, unknown> | undefined =>
-    era === "modern" ? { ...params, _meta: envelope() } : params
+  const withEnvelope = (
+    params?: Record<string, unknown>,
+    extraMeta?: Record<string, unknown>,
+  ): Record<string, unknown> | undefined =>
+    era === "modern"
+      ? { ...params, _meta: { ...envelope(), ...(extraMeta ?? {}) } }
+      : params === undefined && extraMeta === undefined
+        ? params
+        : { ...params, ...(extraMeta === undefined ? {} : { _meta: extraMeta }) }
 
   const request = (
     method: string,
     params?: Record<string, unknown>,
+    extraMeta?: Record<string, unknown>,
   ): Promise<JSONRPCResultResponse> => {
     const id = nextId
     nextId += 1
     return new Promise((resolve) => {
       pending.set(id, resolve)
-      void clientTransport.send({ jsonrpc: "2.0", id, method, params: withEnvelope(params) })
+      void clientTransport.send({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: withEnvelope(params, extraMeta),
+      })
     })
   }
 
   const notify = (method: string, params?: Record<string, unknown>): Promise<void> =>
     clientTransport.send({ jsonrpc: "2.0", method, params })
 
-  const initialize = async (): Promise<JSONRPCResultResponse> => {
+  const initialize = async (
+    capabilities: Record<string, unknown> = {},
+  ): Promise<JSONRPCResultResponse> => {
     const response = await request("initialize", {
       protocolVersion: "2025-06-18",
-      capabilities: {},
+      capabilities,
       clientInfo: { name: "noonien-tests", version: "0.0.0" },
     })
     await notify("notifications/initialized")
@@ -116,9 +150,8 @@ export function connect(graph: MemoryGraph): TestClient {
    * is a long-lived stream with no immediate result: the server acknowledges it
    * with `notifications/subscriptions/acknowledged`.
    */
-  const listen = (resourceSubscriptions: string[]): void => {
-    void request("subscriptions/listen", { notifications: { resourceSubscriptions } })
-  }
+  const listen = (resourceSubscriptions: string[]): Promise<JSONRPCResultResponse> =>
+    request("subscriptions/listen", { notifications: { resourceSubscriptions } })
 
   const callTool = async (
     name: string,
@@ -143,8 +176,12 @@ export function connect(graph: MemoryGraph): TestClient {
     discoverModern,
     listen,
     callTool,
+    setClientCapabilities(capabilities: Record<string, unknown>) {
+      clientCapabilities = capabilities
+    },
     nextNotification,
     notificationCount: (method: string) => notificationCounts.get(method) ?? 0,
+    notificationParams: (method: string) => notificationHistory.get(method) ?? [],
     async close() {
       await handle.close()
       await clientTransport.close()

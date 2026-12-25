@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest"
 import {
   collectable,
   type Frontier,
+  fullMeshPlacement,
   meshState,
+  type Placement,
   retainedPeers,
 } from "../../src/gossip/collection.js"
 import { materialize } from "../support/operations.js"
@@ -165,6 +167,28 @@ describe("collectable", () => {
     expect(collectable({ suspended: false, peers: [new Map([["c", 3]])], local: none }, ops)).toBe(
       false,
     )
+  })
+
+  it("reads the gate through the placement seam", () => {
+    // The full-mesh placement is the default; a placement source may answer that a
+    // peer does not hold this element, without changing the collection rule itself.
+    const local = new Map([["a", 0]])
+    const peer = new Map([["a", 0]])
+    const blocking = { suspended: false, peers: [peer], local }
+    expect(collectable(blocking, ops)).toBe(false)
+    const emptyPlacement: Placement = { contesters: () => [] }
+    expect(collectable({ ...blocking, placement: emptyPlacement }, ops)).toBe(true)
+    const factory = (peers: readonly (Frontier | undefined)[]) => fullMeshPlacement(peers)
+    const state = meshState({
+      pending: [],
+      reachable: () => false,
+      frontier: () => undefined,
+      retired: new Map(),
+      blanket: false,
+      local,
+      placement: factory,
+    })
+    expect(state.placement?.contesters(ops)).toEqual([new Map()])
   })
 })
 

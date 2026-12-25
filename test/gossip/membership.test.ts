@@ -212,6 +212,20 @@ describe("Membership", () => {
     expect(set.contactable()).toEqual([])
   })
 
+  it("clears clock skew samples when a peer is dropped or forgotten", () => {
+    const set = membership()
+    set.merge([{ node: "peer", address: "peer:1", version: 1 }])
+    set.sampleClock("peer", 1000, 0, 0)
+    expect(set.clockSkewOf("peer")).toBe(1000)
+    set.drop("peer")
+    expect(set.clockSkewOf("peer")).toBe(0)
+    set.merge([{ node: "peer", address: "peer:1", version: 2 }])
+    set.sampleClock("peer", 1000, 0, 0)
+    kill(set, "peer", Date.now())
+    expect(set.prune(Date.now() + MEMBERSHIP_TTL_MS + 1)).toBe(1)
+    expect(set.clockSkewOf("peer")).toBe(0)
+  })
+
   it("re-adopts a forgotten node when it is configured as a seed", () => {
     const set = membership()
     set.merge([{ node: "peer", address: "peer:1", version: 1 }])
@@ -228,10 +242,13 @@ describe("Membership", () => {
     set.merge([{ node: "with-userinfo", address: "user@host:1", version: 1 }])
     set.merge([{ node: "no-port", address: "host", version: 1 }])
     set.merge([{ node: "port-zero", address: "host:0", version: 1 }])
+    set.merge([{ node: "bad-v6", address: "[::::]:1", version: 1 }])
+    set.merge([{ node: "bracketed-v4", address: "[1.2.3.4]:1", version: 1 }])
     expect(set.known().map((entry) => entry.node)).toEqual(["self"])
     // A valid entry for the same node is still adopted afterwards.
     set.merge([{ node: "with-path", address: "evil.com:80", version: 2 }])
-    expect(set.known().map((entry) => entry.node)).toEqual(["self", "with-path"])
+    set.merge([{ node: "good-v6", address: "[::1]:49778", version: 1 }])
+    expect(set.known().map((entry) => entry.node)).toEqual(["self", "with-path", "good-v6"])
   })
 
   it("ignores a peer whose node id is not path-safe", () => {
@@ -249,6 +266,18 @@ describe("Membership", () => {
       set.merge([{ node: `peer-${index}`, address: `host-${index}:1`, version: 1 }])
     }
     // The peer set (local node included) is bounded; the overflow is dropped.
+    expect(set.known().length).toBe(MAX_PEERS)
+  })
+
+  it("caps operator seeds at the peer-set ceiling", () => {
+    const set = membership()
+    set.seed(
+      Array.from({ length: MAX_PEERS + 5 }, (_unused, index) => ({
+        node: `seed-${index}`,
+        address: `seed-${index}:1`,
+        version: 1,
+      })),
+    )
     expect(set.known().length).toBe(MAX_PEERS)
   })
 })

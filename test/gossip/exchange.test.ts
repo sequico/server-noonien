@@ -297,6 +297,38 @@ describe("syncWith", () => {
     }
   })
 
+  it("pushes the node's own one-off shards and reports their frontier", async () => {
+    const directories = await tempDirectories(2, "noonien-own-variants-")
+    try {
+      const directory = directories[0] ?? tmpdir()
+      const self = directPeer("self", directory)
+      for (const [suffix, name] of [
+        ["-import", "Imported"],
+        ["-restore", "Restored"],
+        ["-daemon", "Maintained"],
+      ] as const) {
+        await new ShardLog(new FileBackend(directory), `self${suffix}`).append([
+          { type: "entity.create", name, entityType: "t" },
+        ])
+      }
+      const fresh = directPeer("fresh", directories[1] ?? tmpdir())
+      const result = await syncWith(
+        fresh.membership.self(),
+        new DirectTransport(fresh),
+        self.store,
+        self.membership,
+      )
+      expect(result.ok).toBe(true)
+      expect(result.pushed).toBe(3)
+      for (const suffix of ["-import", "-restore", "-daemon"]) {
+        expect((await fresh.store.opsAfter(`self${suffix}`, -1)).map((op) => op.seq)).toEqual([0])
+        expect(result.shards.get(`self${suffix}`)).toBe(0)
+      }
+    } finally {
+      await cleanUp(directories)
+    }
+  })
+
   it("reports the own compacted shard to a fresh peer", async () => {
     const directories = await tempDirectories(2, "noonien-frontier-generation-")
     try {

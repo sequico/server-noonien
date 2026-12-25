@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { createHash } from "node:crypto"
+import { sha256Hex } from "../canonical.js"
 import { isSafeNodeId } from "../sync/backend.js"
 import { DIGEST_BUCKETS, DIGEST_CAPABILITY, type DigestDto, type PeerInfoDto } from "./protocol.js"
 import type { ShardState, ShardSummary } from "./types.js"
@@ -14,13 +15,9 @@ export function supportsDigest(info: PeerInfoDto): boolean {
   return info.capabilities.includes(DIGEST_CAPABILITY)
 }
 
-function hash(text: string): string {
-  return createHash("sha256").update(text).digest("hex")
-}
-
 /** The canonical text of one summary inside a bucket hash. */
 function line(summary: ShardSummary): string {
-  return `${summary.node}\u0000${summary.maxSeq}\u0000${summary.generation}`
+  return `${summary.node}\u0000${summary.count}\u0000${summary.maxSeq}\u0000${summary.generation}`
 }
 
 /** The bucket a node's summary belongs to, from a stable hash of the node id. */
@@ -39,9 +36,9 @@ export function computeDigest(
   }
   const entries = grouped.map((lines, index) => {
     lines.sort()
-    return { index, hash: hash(lines.join("\n")), count: lines.length }
+    return { index, hash: sha256Hex(lines.join("\n")), count: lines.length }
   })
-  return { root: hash(entries.map((entry) => entry.hash).join("\n")), buckets: entries }
+  return { root: sha256Hex(entries.map((entry) => entry.hash).join("\n")), buckets: entries }
 }
 
 /**

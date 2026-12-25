@@ -1,0 +1,189 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { autoImportFromMemoryFile } from "./adoption.js"
+import { type Config, createBackend, createMemoryGraph, loadConfig } from "./config.js"
+import { describe, warn } from "./diagnostics.js"
+import type { MemoryGraph } from "./graph/graph.js"
+import type { Metrics } from "./metrics.js"
+import {
+  loadSettingsSnapshot,
+  migrateLegacySettings,
+  reloadEffectiveEnv,
+  restoreConfigResolution,
+  type SettingsSnapshot,
+  snapshotConfigResolution,
+} from "./settings.js"
+import { acquireStoreLock, type StoreLock } from "./store/lock.js"
+
+/** How often the shared maintenance tick asks whether work is due. */
+export const MAINTENANCE_INTERVAL_MS = 60_000
+
+/** The one maintenance tick shared by every long-running runtime. */
+export interface MaintenanceScheduler {
+  /** Run one full pass now. */
+  runNow(): Promise<void>
+  /** Start the unref'd interval (idempotent). */
+  start(): void
+  /** Stop the interval and return the last in-flight pass. */
+  stop(): Promise<void>
+}
+
+export function createMaintenanceScheduler(options: {
+  readonly graph: MemoryGraph
+  readonly intervalMs?: number
+  readonly label?: string
+}): MaintenanceScheduler {
+  const intervalMs = options.intervalMs ?? MAINTENANCE_INTERVAL_MS
+  const label = options.label ?? "maintenance"
+  let timer: NodeJS.Timeout | undefined
+  let inFlight: Promise<void> | undefined
+
+  const runNow = (): Promise<void> => {
+    if (inFlight !== undefined) {
+      return inFlight
+    }
+    inFlight = options.graph
+      .maintain()
+      .catch((error: unknown) => warn(`${label} failed: ${describe(error)}`))
+      .finally(() => {
+        inFlight = undefined
+      })
+    return inFlight
+  }
+
+  return {
+    runNow,
+    start(): void {
+      if (timer !== undefined) {
+        return
+      }
+      timer = setInterval(() => {
+        void runNow()
+      }, intervalMs)
+      timer.unref()
+    },
+    async stop(): Promise<void> {
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+      await inFlight
+    },
+  }
+}
+
+/** Roll back settings caches when a reload's apply callback fails. */
+export function reloadRuntimeSettings<T>(sourceEnv: NodeJS.ProcessEnv, apply: () => T): T {
+  const cacheSnapshot = snapshotConfigResolution()
+  try {
+    reloadEffectiveEnv(sourceEnv)
+    return apply()
+  } catch (error) {
+    restoreConfigResolution(cacheSnapshot)
+    throw error
+  }
+}
+
+export interface RuntimeBootstrapOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined
+  readonly graph?: MemoryGraph | undefined
+  readonly metrics?: Metrics | undefined
+  /** Acquire the shared file-store lock when this runtime owns the graph. */
+  readonly lock?: boolean | undefined
+  /** Import MEMORY_FILE_PATH on first start (stdio server). */
+  readonly autoImport?: boolean | undefined
+  /** Start the maintenance tick immediately (long-running transports). */
+  readonly startMaintenance?: boolean | undefined
+  readonly maintenanceIntervalMs?: number | undefined
+}
+
+/** The runtime-owned settings, graph, lock, services and timers shared by entry points. */
+export interface RuntimeHandle {
+  readonly settings: SettingsSnapshot
+  readonly config: Config
+  readonly graph: MemoryGraph
+  readonly ownsGraph: boolean
+  readonly storeLock: StoreLock | undefined
+  readonly maintenance: MaintenanceScheduler
+  /** The current resolved environment; updated by {@link reload}. */
+  readonly env: NodeJS.ProcessEnv
+  /** Re-read the JSON settings and apply the non-bind policy atomically. */
+  reload<T>(apply?: (nextEnv: NodeJS.ProcessEnv) => T): T
+  close(): Promise<void>
+}
+
+/** Build the shared runtime: settings snapshot, backend/graph, lock and tick. */
+export async function bootstrapRuntime(
+  options: RuntimeBootstrapOptions = {},
+): Promise<RuntimeHandle> {
+  const sourceEnv = options.env ?? process.env
+  migrateLegacySettings(sourceEnv, {
+    allowDefaultPath: sourceEnv["XDG_CONFIG_HOME"] !== undefined,
+  })
+  let settings = loadSettingsSnapshot(sourceEnv)
+  let currentEnv = settings.env as NodeJS.ProcessEnv
+  const config = loadConfig(currentEnv)
+  let ownsGraph = false
+  let storeLock: StoreLock | undefined
+  let graph = options.graph
+  if (graph === undefined) {
+    ownsGraph = true
+    if (config.backend === "file" && options.lock !== false) {
+      storeLock = await acquireStoreLock(config.directory, "shared")
+    }
+    try {
+      if (options.autoImport === true) {
+        const backend = createBackend(config, currentEnv)
+        await autoImportFromMemoryFile(currentEnv, { backend }).catch((error: unknown) => {
+          warn(`auto-import failed: ${describe(error)}`)
+        })
+      }
+      graph = createMemoryGraph(currentEnv, undefined, options.metrics)
+    } catch (error) {
+      await storeLock?.release()
+      throw error
+    }
+  }
+  const activeGraph = graph
+  const maintenance = createMaintenanceScheduler({
+    graph: activeGraph,
+    ...(options.maintenanceIntervalMs === undefined
+      ? {}
+      : { intervalMs: options.maintenanceIntervalMs }),
+  })
+  if (options.startMaintenance !== false) {
+    maintenance.start()
+    void maintenance.runNow()
+  }
+  const reload = <T>(apply: (nextEnv: NodeJS.ProcessEnv) => T = () => undefined as T): T => {
+    return reloadRuntimeSettings(sourceEnv, () => {
+      const nextSettings = loadSettingsSnapshot(sourceEnv)
+      const nextEnv = nextSettings.env as NodeJS.ProcessEnv
+      const result = apply(nextEnv)
+      settings = nextSettings
+      currentEnv = nextEnv
+      activeGraph.updateEnvironment(nextEnv)
+      return result
+    })
+  }
+  return {
+    get settings() {
+      return settings
+    },
+    get env() {
+      return currentEnv
+    },
+    config,
+    graph: activeGraph,
+    ownsGraph,
+    storeLock,
+    maintenance,
+    reload,
+    async close(): Promise<void> {
+      await maintenance.stop()
+      await storeLock?.release()
+    },
+  }
+}

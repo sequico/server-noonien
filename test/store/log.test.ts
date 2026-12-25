@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import { collectable } from "../../src/gossip/collection.js"
 import { decodeOperations, encodeOperation } from "../../src/graph/codec.js"
 import { foldOperations } from "../../src/graph/fold.js"
 import { Metrics } from "../../src/metrics.js"
+import { acquireStoreLock, LOCKS_DIRECTORY, releaseHeldLocksSync } from "../../src/store/lock.js"
 import { type CollectionGuard, ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
 import { MemoryBackend } from "../../src/sync/memory.js"
@@ -27,6 +28,73 @@ class GatedBackend extends MemoryBackend {
     await super.replace(name, text, expected)
   }
 }
+
+/** A memory backend that grows its shard on the second directory listing. */
+class GrowingOnSecondListBackend extends MemoryBackend {
+  private lists = 0
+  private readonly extraLine: string
+
+  constructor(extraLine: string) {
+    super()
+    this.extraLine = extraLine
+  }
+
+  override async list(): Promise<string[]> {
+    this.lists += 1
+    if (this.lists === 2) {
+      await this.append("n1.jsonl", this.extraLine)
+    }
+    return super.list()
+  }
+}
+
+/** A memory backend whose next read runs a hook after capturing the old bytes. */
+class ReadHookBackend extends MemoryBackend {
+  afterRead: ((name: string) => Promise<void>) | undefined
+
+  override async read(name: string): Promise<string | undefined> {
+    const value = await super.read(name)
+    const hook = this.afterRead
+    if (hook !== undefined) {
+      this.afterRead = undefined
+      await hook(name)
+    }
+    return value
+  }
+}
+
+describe("store lock", () => {
+  it("does not remove a lock file whose holder changed", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-lock-"))
+    try {
+      const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+      const path = join(directory, LOCKS_DIRECTORY, "exclusive")
+      await writeFile(path, "another-holder")
+      releaseHeldLocksSync()
+      expect(await readFile(path, "utf8")).toBe("another-holder")
+      await lock.release()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it("steals a stale lock guard stamped ahead of the clock", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-lock-"))
+    try {
+      const locksDir = join(directory, LOCKS_DIRECTORY)
+      await mkdir(locksDir, { recursive: true })
+      const guard = join(locksDir, ".guard")
+      await writeFile(guard, "stale-guard")
+      const future = new Date(Date.now() + 60_000)
+      await utimes(guard, future, future)
+      const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
+      expect(lock.mode).toBe("exclusive")
+      await lock.release()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+})
 
 describe("ShardLog", () => {
   it("stamps operations with a monotonic per-node sequence", async () => {
@@ -75,6 +143,45 @@ describe("ShardLog", () => {
     const valid = encodeOperation(op({ type: "entity.create", name: "A", entityType: "t" }))
     await backend.append("n1.jsonl", `not json\n{"v":1}\n\n${valid}\n`)
     expect(await new ShardLog(backend, "n1").read()).toHaveLength(1)
+  })
+
+  it("does not report a memory-backend shard as unmoved", async () => {
+    const log = new ShardLog(new MemoryBackend(), "n1")
+    await log.append([{ type: "entity.create", name: "A", entityType: "t" }])
+    expect((await log.inspect()).unmovedShards).toEqual([])
+  })
+
+  it("reports snapshot tokens consistent with the operations it decoded", async () => {
+    const first = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    const second = op({ type: "entity.create", name: "B", entityType: "t" }, { node: "n1", seq: 1 })
+    const backend = new GrowingOnSecondListBackend(`${encodeOperation(second)}\n`)
+    await backend.append("n1.jsonl", `${encodeOperation(first)}\n`)
+    const initial = await backend.stat("n1.jsonl")
+    const snapshots = await new ShardLog(backend, "n1").snapshots()
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.token).toBe(initial?.token)
+    expect(snapshots[0]?.ops.map((entry) => entry.id)).toEqual([first.id])
+  })
+
+  it("counts a complete final operation that only lost its newline", async () => {
+    const backend = new MemoryBackend()
+    const entry = op({ type: "entity.create", name: "A", entityType: "t" }, { node: "n1", seq: 0 })
+    await backend.append("n1.jsonl", encodeOperation(entry))
+    const report = await new ShardLog(backend, "n1").inspect()
+    expect(report.operations).toBe(1)
+    expect(report.parseErrors).toBe(0)
+    expect(report.corruptLines).toEqual([])
+    expect(report.tornLines).toBe(1)
+  })
+
+  it("does not report a malformed torn final line as corruption", async () => {
+    const backend = new MemoryBackend()
+    await backend.append("n1.jsonl", '{"partial":')
+    const report = await new ShardLog(backend, "n1").inspect()
+    expect(report.operations).toBe(0)
+    expect(report.parseErrors).toBe(0)
+    expect(report.corruptLines).toEqual([])
+    expect(report.tornLines).toBe(1)
   })
 
   it("reports a skipped malformed line on stderr", async () => {
@@ -154,6 +261,18 @@ describe("ShardLog", () => {
     const text = (await backend.read("n1.jsonl")) ?? ""
     expect(text).toContain('{"v":1}\n')
     expect(decodeOperations(text, "n1.jsonl").map((entry) => entry.seq)).toEqual([0, 1])
+  })
+
+  it("repairs a shard even when its quarantine key already exists", async () => {
+    const backend = new MemoryBackend()
+    await backend.append("n1.jsonl", "not an operation\n")
+    const key = "quarantine/n1.jsonl.2026-01-01T00-00-00-000Z.corrupt"
+    await backend.putObject(key, "earlier\n", undefined)
+    const repaired = await new ShardLog(backend, "n1").repair(key)
+    expect(repaired).toMatchObject({ rewritten: true, quarantined: 1 })
+    expect((await backend.read("n1.jsonl")) ?? "").not.toContain("not an operation")
+    const quarantine = await backend.getObject(key)
+    expect(Buffer.from(quarantine?.bytes ?? []).toString("utf8")).toContain("not an operation")
   })
 
   it("reports the shards it can see", async () => {
@@ -323,6 +442,24 @@ describe("ShardLog", () => {
     }
   })
 
+  it("guards an append with the token its sequence was derived from", async () => {
+    const backend = new ReadHookBackend()
+    const writer = new ShardLog(backend, "n1")
+    await writer.append([{ type: "entity.create", name: "A", entityType: "t" }])
+    await writer.read()
+    const server = new ShardLog(backend, "n1")
+    // Another writer appends after the server captured the bytes it will derive its
+    // sequence from but before the server takes its append guard.
+    backend.afterRead = async () => {
+      await writer.append([{ type: "entity.create", name: "B", entityType: "t" }])
+    }
+    await server.append([{ type: "entity.create", name: "C", entityType: "t" }])
+    const ops = decodeOperations((await backend.read("n1.jsonl")) ?? "", "n1.jsonl")
+    const seqs = ops.map((entry) => entry.seq)
+    expect(new Set(seqs).size).toBe(seqs.length)
+    expect(ops.filter((entry) => entry.type === "entity.create")).toHaveLength(3)
+  })
+
   it("re-derives the sequence when a concurrent writer consumed it", async () => {
     const backend = new MemoryBackend()
     // Two writers on the same node id: the MCP server, and the daemon that shares the
@@ -337,6 +474,36 @@ describe("ShardLog", () => {
     // Every operation keeps a sequence of its own: the daemon did not reuse the one
     // the compaction consumed.
     expect(new Set(seqs).size).toBe(seqs.length)
+  })
+
+  it("stamps compaction after an external writer advanced the shard sequence", async () => {
+    const backend = new MemoryBackend()
+    const server = new ShardLog(backend, "n1")
+    const writer = new ShardLog(backend, "n1")
+    await server.append([{ type: "entity.create", name: "A", entityType: "t" }])
+    await server.read()
+    await writer.append([{ type: "entity.create", name: "B", entityType: "t" }])
+    await server.compact()
+    const ops = decodeOperations((await backend.read("n1.jsonl")) ?? "")
+    const seqs = ops.map((operation) => operation.seq)
+    expect(new Set(seqs).size).toBe(seqs.length)
+    const meta = ops.find((operation) => operation.type === "shard.compact")
+    expect(meta?.seq).toBe(2)
+  })
+
+  it("scrubs with a fresh sequence when another writer appended on the same node id", async () => {
+    const backend = new MemoryBackend()
+    const server = new ShardLog(backend, "n1")
+    const writer = new ShardLog(backend, "n1")
+    await server.append([{ type: "entity.create", name: "A", entityType: "t" }])
+    await server.read()
+    await writer.append([{ type: "entity.create", name: "B", entityType: "t" }])
+    await writer.append([{ type: "observation.add", entityName: "B", content: "secret" }])
+    expect(await server.scrub((operation) => operation.type === "observation.add")).toBe(1)
+    const ops = decodeOperations((await backend.read("n1.jsonl")) ?? "")
+    const seqs = ops.map((operation) => operation.seq)
+    expect(new Set(seqs).size).toBe(seqs.length)
+    expect(ops.some((operation) => operation.type === "shard.compact")).toBe(true)
   })
 
   it("does nothing when the shard does not exist", async () => {

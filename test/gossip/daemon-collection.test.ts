@@ -2,17 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { readFile, rm } from "node:fs/promises"
+import { access, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { type GossipHandle, startGossip } from "../../src/gossip/daemon.js"
 import { hasPeerKnowledge } from "../../src/gossip/knowledge.js"
-import { decodeOperations } from "../../src/graph/codec.js"
+import { decodeOperations, encodeOperation } from "../../src/graph/codec.js"
 import { foldOperations } from "../../src/graph/fold.js"
 import { ShardLog } from "../../src/store/log.js"
 import { FileBackend } from "../../src/sync/file.js"
 import { shardTypes } from "../support/gossip.js"
+import { op } from "../support/operations.js"
 import { createTempDirectory } from "../support/tmp.js"
 
 const directories: string[] = []
@@ -59,11 +60,13 @@ async function startDaemon(
   seed: string,
   forgetAfterSeconds?: string,
   overrides: NodeJS.ProcessEnv = {},
+  quiet = true,
 ): Promise<GossipHandle> {
   const handle = await startGossip(
     {
       NOONIEN_DIR: directory,
       NOONIEN_NODE_ID: node,
+      NOONIEN_CONFIG_FILE: "",
       NOONIEND_LISTEN: `127.0.0.1:${port}`,
       NOONIEND_ADVERTISE: `127.0.0.1:${port}`,
       NOONIEND_PEERS: seed,
@@ -74,7 +77,7 @@ async function startDaemon(
       ...(forgetAfterSeconds === undefined ? {} : { NOONIEND_FORGET_AFTER: forgetAfterSeconds }),
       ...overrides,
     },
-    { quiet: true },
+    { quiet },
   )
   // Register here, so `afterEach` closes every daemon a test started — a test that closes
   // one itself also removes it from the list first. An unregistered handle leaked its
@@ -121,6 +124,70 @@ describe("daemon collection", () => {
     // had not completed a round yet used to be invisible.
     await startDaemon("solo", directory, port, "")
     expect(await hasPeerKnowledge(directory)).toBe(true)
+  })
+
+  it("does not report its own corrupt shard variants for re-pulling", async () => {
+    const directory = await tempDirectory()
+    await writeFile(join(directory, "me-import.jsonl"), "corrupt own variant\n")
+    await writeFile(join(directory, "peer.jsonl"), "corrupt peer replica\n")
+    const output: string[] = []
+    const originalWrite = process.stderr.write.bind(process.stderr)
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      output.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+      return true
+    }) as typeof process.stderr.write
+    try {
+      const handle = await startDaemon("me", directory, await freePort(), "", undefined, {}, false)
+      await handle.syncOnce()
+    } finally {
+      process.stderr.write = originalWrite
+    }
+    const rePull = output
+      .join("")
+      .split("\n")
+      .filter((line) => line.includes("re-pulling from owners"))
+    expect(rePull.length).toBeGreaterThanOrEqual(1)
+    for (const line of rePull) {
+      expect(line).toContain("re-pulling from owners: peer")
+      expect(line).not.toContain("me-import")
+    }
+  })
+
+  it("persists peer knowledge recorded by an inbound push on close", async () => {
+    const directory = await tempDirectory()
+    const handle = await startDaemon("collector", directory, await freePort(), "")
+    await handle.syncOnce()
+    const pushed = op(
+      { type: "entity.create", name: "Zed", entityType: "person" },
+      { node: "peer", seq: 0 },
+    )
+    const response = await fetch(`${handle.url}/shards/peer/ops`, {
+      method: "POST",
+      headers: { "content-type": "application/x-ndjson" },
+      body: `${encodeOperation(pushed)}\n`,
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ appended: 1, maxSeq: 0 })
+    await handle.close()
+    handles.splice(handles.indexOf(handle), 1)
+    const knowledge = await readKnowledge(directory)
+    expect(knowledge["peer"]).toMatchObject({ shards: { peer: 0 } })
+  })
+
+  it("discards every shard variant of a departed node", async () => {
+    const directory = await tempDirectory()
+    const backend = new FileBackend(directory)
+    const variants = ["gone", "gone-import", "gone-restore", "gone-daemon"]
+    for (const variant of variants) {
+      await backend.append(`${variant}.jsonl`, "")
+    }
+    const handle = await startDaemon("collector", directory, await freePort(), "", undefined, {
+      NOONIEND_DEPARTED: "gone",
+    })
+    await handle.syncOnce()
+    for (const variant of variants) {
+      await expect(access(join(directory, `${variant}.jsonl`))).rejects.toThrow()
+    }
   })
 
   it("collects an element a peer that left never saw, keeping one it knew", async () => {
@@ -212,12 +279,7 @@ describe("daemon collection", () => {
     await a.close()
     handles.splice(handles.indexOf(a), 1)
     await new Promise((resolve) => setTimeout(resolve, 1100))
-    await until(async () => {
-      await b.syncOnce()
-      const knowledge = await readKnowledge(directoryB)
-      return knowledge["ra"] === undefined && knowledge["@retired"] !== undefined
-    })
-
+    await b.syncOnce()
     const knowledge = await readKnowledge(directoryB)
     expect(knowledge["ra"]).toBeUndefined()
     expect((knowledge["@retired"] as Record<string, number>)["rb"]).toBeGreaterThanOrEqual(0)
@@ -258,6 +320,31 @@ describe("daemon collection", () => {
     // per-round work and the durable metadata it drove are gone, not merely smaller.
     expect(metrics).toContain("noonien_gossip_retained_peers 0")
     expect(metrics).not.toContain('noonien_gossip_absent_seconds{node="ra"}')
+    expect(metrics).not.toContain('noonien_gossip_sync_lag_ops{node="ra",scope="default"}')
+    expect(metrics).not.toContain('noonien_gossip_sync_lag_seconds{node="ra",scope="default"}')
+    expect(metrics).not.toContain('noonien_gossip_clock_skew_seconds{node="ra",scope="default"}')
+  })
+
+  it("collects past a blanket belonging to a revoked peer", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    await writeFile(
+      join(directory, ".nooniend-peers.json"),
+      JSON.stringify({ "@blankets": ["gone"] }),
+    )
+    await new ShardLog(new FileBackend(directory), "rb").append([
+      { type: "entity.create", name: "E", entityType: "t" },
+    ])
+    await new ShardLog(new FileBackend(directory), "rb").append([
+      { type: "entity.delete", name: "E" },
+    ])
+    const handle = await startDaemon("rb", directory, port, "", undefined, {
+      NOONIEND_REVOKED: "gone",
+    })
+    await handle.syncOnce()
+    expect(await shardTypes(directory, "rb")).toEqual(["shard.compact"])
+    const metrics = await fetch(`${handle.url}/metrics`).then((response) => response.text())
+    expect(metrics).toContain("noonien_gossip_blankets 0")
   })
 
   it("collects while a peer it never exchanged with stays dead", async () => {

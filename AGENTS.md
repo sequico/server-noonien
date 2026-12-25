@@ -27,9 +27,9 @@ All repository content — code, identifiers, comments, docs and commit messages
 - Expose the same nine tools as `@modelcontextprotocol/server-memory`, with the same names, inputs
   and outputs. Agents must be able to swap the server name without changing anything else.
 - Extensions beyond the nine are allowed as long as the nine stay exact — same names, inputs,
-  outputs and messages — and never depend on them. The `update_*`, `merge_entities`,
-  `read_conflicts`, `resolve_conflict`, `read_changes`, `find_nodes`, `expand_nodes`,
-  `find_duplicates`, `read_history` and `set_observations` tools are the current ones.
+  outputs and messages — and never depend on them. The grouped extension tools `noonien_find`,
+  `noonien_edit` (including `attach_blob`) and `noonien_decide` are the current surface; the
+  flat 1.x names stay callable as deprecated unlisted aliases.
 - Any behaviour change must be reflected in tests and in the README.
 
 ## CRDT semantics
@@ -48,16 +48,17 @@ All repository content — code, identifiers, comments, docs and commit messages
 - **SSOT** — one authoritative definition per concept, within code/config and within docs.
 - **No duplication, no workarounds** — fix the root cause.
 - **Clean tree** — no modified, untracked or temporary file left behind.
-- **Gate 0/0/0** — `npm run audit`, `npm run check`, `npm run typecheck`, `npm run test` and
-  `npm run build` must all pass with zero errors, zero warnings and zero residual issues.
+- **Gate 0/0/0** — `npm run audit`, `npm run check`, `npm run typecheck`, `npm run test`,
+  `npm run build` and `npm run docs:check` must all pass with zero errors, zero warnings and zero
+  residual issues.
 - **Tests** — unit tests for logic, property tests for the CRDT. No `.skip`/`.only` committed.
 - **Types** — strict; no `any` without a written justification.
 - **Changelog** — `CHANGELOG.md` is the one historical artifact and is **maintained by hand with every
   user-visible change**: one line per release, the pending change under `Unreleased`. release-please
   writes the version, the tag and the GitHub Release, never this file.
 - **Docs** — `README.md`/`docs/plan.md` describe the current state only: no history, no changelog.
-  `docs/wayforward/` holds what is forward-looking (the scaling plan, the v2.0 plan, the v3.0
-  plan), and the report in `docs/` is frozen at the release it pins.
+  `docs/wayforward/` holds what is forward-looking (`v3.md`), and the report in `docs/` is
+  frozen at the release it pins.
 - Use the latest online documentation for libraries instead of relying on memory.
 
 ## Commands
@@ -68,7 +69,8 @@ npm run check       # Biome: lint + format check + import order
 npm run typecheck   # tsc --noEmit
 npm run test        # Vitest
 npm run build       # tsc -> dist/
-npm run gate        # all of the above, the audit first
+npm run docs:check  # documentation accuracy and links
+npm run gate        # all six, audit first
 ```
 
 ## Git
@@ -89,6 +91,15 @@ runs CI only.
 - The publish job runs in the `npm` environment — the name the Trusted Publisher requires, with no
   required reviewers, so the publish is automatic. It installs with `--ignore-scripts` because it
   holds the OIDC token, and verifies the packed `bin` entry points before publishing.
+- **After a successful npm publish, deprecate only older minor and patch versions within the same
+  major line** as the release just published, never an older major line: releasing `2.3.0`
+  deprecates older `2.x`, while every `1.x` stays installable and undeprecated (its last patch
+  remains available); releasing `3.0.0` likewise leaves `2.x` undeprecated. Use an upgrade message
+  pointing at the release just published: `npm deprecate 'server-noonien@<version>' "Upgrade to
+  X.Y.Z: this version is superseded by the current release."`. `npm deprecate` needs a logged-in
+  npm user token with 2FA (the headless web-auth flow); Trusted Publishing's OIDC token publishes
+  only and cannot deprecate. Verify in the registry metadata that only the older versions of the
+  new major line (when any exist) are deprecated and the new version is not.
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
 - release-please bumps every versioned artifact — `package.json`, `.release-please-manifest.json`,
   `server.json` (both version fields) and `mcpb/manifest.json` — from Conventional Commits

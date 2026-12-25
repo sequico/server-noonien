@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
-import { COUNTER_DIGITS, isHlc, legacyHlc, PHYSICAL_DIGITS } from "./hlc.js"
+import { shardSequences } from "../shard-map.js"
+import { COUNTER_DIGITS, decodeHlc, isHlc, legacyHlc, PHYSICAL_DIGITS } from "./hlc.js"
 
 /**
  * A canonical UTC ISO-8601 timestamp with millisecond precision — exactly what
@@ -40,6 +41,64 @@ export const OPERATION_VERSION = 1
  * correctly. `ts` stays the canonical wall-clock time of writing, and `id` is
  * the operation identity used to deduplicate a shard that was read twice.
  */
+export const OperationActorSchema = z.object({
+  kind: z.enum(["http", "stdio", "cli"]),
+  subject: z.string().optional(),
+  client: z
+    .object({
+      name: z.string(),
+      version: z.string(),
+    })
+    .optional(),
+  transport: z.string().optional(),
+  advisory: z.boolean().optional(),
+})
+
+const ShardSequencesSchema = z.unknown().transform((value, ctx) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    ctx.addIssue({ code: "custom", message: "must be an object of integer shard sequences" })
+    return shardSequences()
+  }
+  const entries: [string, number][] = []
+  for (const [shard, sequence] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof sequence !== "number" || !Number.isInteger(sequence)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `shard sequence for ${JSON.stringify(shard)} must be an integer`,
+      })
+      return shardSequences()
+    }
+    entries.push([shard, sequence])
+  }
+  return shardSequences(entries)
+})
+
+/**
+ * Transaction membership of one operation inside one closed append batch. Additive:
+ * a v1 codec ignores and strips it and applies the operations as ordinary CRDT
+ * operations; v2 peers apply a tagged batch all-or-nothing once every index of
+ * `count` is present.
+ */
+export const TransactionSchema = z.object({
+  id: z.string().min(1),
+  index: z.number().int().min(0),
+  count: z.number().int().min(1),
+})
+
+/** Replicated idempotency record carried additively by the operations of one write. */
+export const IdempotencyRecordSchema = z.object({
+  key: z.string().min(1),
+  actor: z.string().min(1),
+  scope: z.string().min(1),
+  requestHash: z.string().min(1),
+  result: z.unknown().optional(),
+  txId: z.string().min(1),
+  createdAt: canonicalTimestamp().optional(),
+})
+
+export type TransactionTag = z.infer<typeof TransactionSchema>
+export type IdempotencyRecord = z.infer<typeof IdempotencyRecordSchema>
+
 const envelope = {
   v: z.literal(OPERATION_VERSION),
   id: z.string().min(1),
@@ -52,6 +111,14 @@ const envelope = {
     .optional(),
   node: z.string().min(1),
   seq: z.number().int().min(0),
+  /** F16 actor stamped at authoring time; v1 codecs strip it, v2 preserves it. */
+  actor: OperationActorSchema.optional(),
+  /** F34 operation session id; ignored by v1 codecs. */
+  session: z.string().min(1).optional(),
+  /** Additive transaction tag; ignored by v1 codecs. */
+  tx: TransactionSchema.optional(),
+  /** Additive replicated idempotency record; ignored by v1 codecs. */
+  idempotency: IdempotencyRecordSchema.optional(),
 }
 
 /**
@@ -109,7 +176,132 @@ const payloads = {
   "shard.compact": z.object({
     generation: z.number().int().min(1),
   }),
+  // F3/F33/F32 element-scoped metadata operations: not graph elements, folded
+  // into side maps keyed by the element they describe.
+  "observation.annotate": z.object({
+    entityName: z.string(),
+    content: z.string(),
+    source: z.string().optional(),
+    expiresAt: z.string().optional(),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  "observation.confirm": z.object({
+    entityName: z.string(),
+    content: z.string(),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  "observation.metadata.clear": z.object({
+    entityName: z.string(),
+    content: z.string(),
+    fields: z.array(z.enum(["annotation", "confirmation", "attachment"])).min(1),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  "observation.attachment": z.object({
+    entityName: z.string(),
+    content: z.string(),
+    hash: z.string().min(1),
+    mime: z.string().min(1),
+    name: z.string().optional(),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  // F12 conflict settle: an element-scoped metadata op that records the settled
+  // value and presence; read_conflicts excludes an element whose settle is newer.
+  "conflict.settle": z.object({
+    target: z.object({
+      entityName: z.string().optional(),
+      content: z.string().optional(),
+      from: z.string().optional(),
+      to: z.string().optional(),
+      relationType: z.string().optional(),
+    }),
+    present: z.boolean(),
+    value: z.string(),
+    at: z.string().optional(),
+    by: z.string().optional(),
+  }),
+  // F28 aliases: scope-scoped retired-name -> canonical-name map.
+  "entity.alias": z.object({
+    alias: z.string(),
+    target: z.string(),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  "entity.alias.remove": z.object({
+    alias: z.string(),
+    at: canonicalTimestamp().optional(),
+    by: z.string().optional(),
+  }),
+  // F18 verified deletion: contentless marker, redaction proof, per-peer ack.
+  "purge.marker": z.object({
+    markerId: z.string().min(1),
+    targets: z.object({
+      opIds: z.array(z.string()).max(1_000_000),
+      digests: z
+        .array(
+          z.object({
+            kind: z.enum(["entityName", "observation", "content", "key", "relationKey"]),
+            salt: z.string().min(1),
+            sha256: z.string().min(1),
+          }),
+        )
+        .max(1_000_000),
+    }),
+    createdAt: z.string(),
+    at: z.string().optional(),
+    by: z.string().optional(),
+  }),
+  "purge.redacted": z.object({
+    markerId: z.string().min(1),
+    targetOpId: z.string().min(1),
+    kind: z.string().min(1),
+    opaqueRef: z.string().min(1),
+    preserve: z.unknown().optional(),
+    on: z.string().optional(),
+    at: z.string().optional(),
+    by: z.string().optional(),
+  }),
+  "purge.ack": z.object({
+    markerId: z.string().min(1),
+    ackingNode: z.string().min(1),
+    shards: ShardSequencesSchema,
+    blobs: z.array(z.string()).optional(),
+    at: z.string().optional(),
+    by: z.string().optional(),
+  }),
 } as const
+
+/** The element-scoped metadata operation types introduced after the graph operations. */
+export const OBSERVATION_METADATA_TYPES = [
+  "observation.annotate",
+  "observation.confirm",
+  "observation.metadata.clear",
+  "observation.attachment",
+] as const
+
+/** All replicated metadata operation types (not graph elements). */
+export const METADATA_TYPES = [
+  ...OBSERVATION_METADATA_TYPES,
+  "conflict.settle",
+  "entity.alias",
+  "entity.alias.remove",
+  "purge.marker",
+  "purge.redacted",
+  "purge.ack",
+] as const
+
+/** A metadata operation that is not a graph element. */
+export function isObservationMetadataOperation(op: Operation): boolean {
+  return (METADATA_TYPES as readonly string[]).includes(op.type)
+}
+
+/** True for the six graph operations (plus shard.compact). */
+export function isGraphOperation(op: Operation): boolean {
+  return !isObservationMetadataOperation(op)
+}
 
 const operations = z.discriminatedUnion("type", [
   payloads["entity.create"].extend({ ...envelope, type: z.literal("entity.create") }),
@@ -119,6 +311,22 @@ const operations = z.discriminatedUnion("type", [
   payloads["relation.add"].extend({ ...envelope, type: z.literal("relation.add") }),
   payloads["relation.delete"].extend({ ...envelope, type: z.literal("relation.delete") }),
   payloads["shard.compact"].extend({ ...envelope, type: z.literal("shard.compact") }),
+  payloads["observation.annotate"].extend({ ...envelope, type: z.literal("observation.annotate") }),
+  payloads["observation.confirm"].extend({ ...envelope, type: z.literal("observation.confirm") }),
+  payloads["observation.metadata.clear"].extend({
+    ...envelope,
+    type: z.literal("observation.metadata.clear"),
+  }),
+  payloads["observation.attachment"].extend({
+    ...envelope,
+    type: z.literal("observation.attachment"),
+  }),
+  payloads["conflict.settle"].extend({ ...envelope, type: z.literal("conflict.settle") }),
+  payloads["entity.alias"].extend({ ...envelope, type: z.literal("entity.alias") }),
+  payloads["entity.alias.remove"].extend({ ...envelope, type: z.literal("entity.alias.remove") }),
+  payloads["purge.marker"].extend({ ...envelope, type: z.literal("purge.marker") }),
+  payloads["purge.redacted"].extend({ ...envelope, type: z.literal("purge.redacted") }),
+  payloads["purge.ack"].extend({ ...envelope, type: z.literal("purge.ack") }),
 ])
 
 /**
@@ -130,6 +338,19 @@ const operations = z.discriminatedUnion("type", [
 export const OperationSchema = operations.superRefine((op, ctx) => {
   if (op.id !== operationId(op.ts, op.node, op.seq)) {
     ctx.addIssue({ code: "custom", message: "id must equal the ts|node|seq operation identity" })
+  }
+  if (op.tx !== undefined && op.tx.index >= op.tx.count) {
+    ctx.addIssue({
+      code: "custom",
+      message: "tx.index must be lower than tx.count",
+    })
+  }
+  if (op.tx !== undefined && op.tx.count < 2) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "a transaction must contain at least two operations; a single operation has no tx tag",
+    })
   }
 })
 
@@ -189,6 +410,38 @@ export function relationKey(relation: {
   return elementKey(relationRef(relation.from, relation.to, relation.relationType))
 }
 
+/** Parse a stored relation key (canonical element key or legacy triple) back to its parts. */
+export function parseRelationKey(
+  key: string,
+): { readonly from: string; readonly to: string; readonly relationType: string } | undefined {
+  try {
+    const parsed = JSON.parse(key) as unknown
+    if (!Array.isArray(parsed)) {
+      return undefined
+    }
+    if (
+      parsed.length === 4 &&
+      parsed[0] === "relation" &&
+      typeof parsed[1] === "string" &&
+      typeof parsed[2] === "string" &&
+      typeof parsed[3] === "string"
+    ) {
+      return { from: parsed[1], to: parsed[2], relationType: parsed[3] }
+    }
+    if (
+      parsed.length === 3 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string" &&
+      typeof parsed[2] === "string"
+    ) {
+      return { from: parsed[0], to: parsed[1], relationType: parsed[2] }
+    }
+  } catch {
+    // not a relation key
+  }
+  return undefined
+}
+
 /** The key identifying an observation's content, whatever its occurrence slot. */
 export function observationContentKey(entityName: string, content: string): string {
   return JSON.stringify(["observation-content", entityName, content])
@@ -236,6 +489,52 @@ export function elementEffect(op: Operation): ElementEffect {
       return { key: elementKey(relationRef(op.from, op.to, op.relationType)), present: false }
     case "shard.compact":
       return { key: elementKey({ kind: "shard", node: op.node }), present: true }
+    case "observation.annotate":
+    case "observation.confirm":
+      return {
+        key: JSON.stringify(["meta", op.type, op.entityName, op.content]),
+        present: true,
+      }
+    case "observation.metadata.clear":
+      return {
+        key: JSON.stringify([
+          "meta-clear",
+          op.entityName,
+          op.content,
+          [...new Set(op.fields)].sort(),
+        ]),
+        present: true,
+      }
+    case "observation.attachment":
+      return {
+        key: JSON.stringify(["meta-attachment", op.entityName, op.content, op.hash]),
+        present: true,
+      }
+    case "conflict.settle":
+      return { key: JSON.stringify(["meta-settle", JSON.stringify(op.target)]), present: true }
+    case "entity.alias":
+    case "entity.alias.remove":
+      return { key: JSON.stringify(["meta-alias", op.alias]), present: true }
+    case "purge.marker":
+      return { key: JSON.stringify(["meta-purge-marker", op.markerId]), present: true }
+    case "purge.redacted":
+      return {
+        key: JSON.stringify(["meta-purge-redacted", op.markerId, op.targetOpId]),
+        present: true,
+      }
+    case "purge.ack":
+      return {
+        key: JSON.stringify([
+          "meta-purge-ack",
+          op.markerId,
+          op.ackingNode,
+          Object.entries(op.shards).sort(([left], [right]) =>
+            left < right ? -1 : left > right ? 1 : 0,
+          ),
+          [...new Set(op.blobs ?? [])].sort(),
+        ]),
+        present: true,
+      }
   }
 }
 
@@ -270,6 +569,23 @@ export function describeElement(op: Operation): string {
       return `relation "${op.from}" -> "${op.to}" : ${op.relationType}`
     case "shard.compact":
       return `shard "${op.node}"`
+    case "observation.annotate":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return `observation "${op.entityName}" "${op.content}" (${op.type})`
+    case "conflict.settle":
+      return `settle ${JSON.stringify(op.target)} (${op.type})`
+    case "entity.alias":
+      return `alias "${op.alias}" -> "${op.target}"`
+    case "entity.alias.remove":
+      return `alias "${op.alias}" removed`
+    case "purge.marker":
+      return `purge marker ${op.markerId}`
+    case "purge.redacted":
+      return `purge redacted ${op.opaqueRef}`
+    case "purge.ack":
+      return `purge ack ${op.markerId} by ${op.ackingNode}`
   }
 }
 
@@ -306,6 +622,19 @@ export function compareOperations(a: Operation, b: Operation): number {
 /** The stamp an operation is ordered by: its HLC, or its ts for a legacy op. */
 export function hlcOf(op: Pick<Operation, "hlc" | "ts">): string {
   return op.hlc ?? legacyHlc(op.ts)
+}
+
+/**
+ * The physical millisecond an operation is cut at (F1's as-of basis): the
+ * physical part of its HLC, or the wall-clock millisecond of a legacy op's ts.
+ */
+export function hlcPhysicalMs(op: Pick<Operation, "hlc" | "ts">): number {
+  const decoded = decodeHlc(hlcOf(op))
+  if (decoded !== undefined) {
+    return decoded.physicalMs
+  }
+  const parsed = Date.parse(op.ts)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
 }
 
 export function operationId(ts: string, node: string, seq: number): string {

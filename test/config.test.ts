@@ -2,16 +2,25 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { type Config, collectionDecision, createMemoryGraph, loadConfig } from "../src/config.js"
+import {
+  type Config,
+  collectionDecision,
+  createMemoryGraph,
+  loadConfig as loadConfigRaw,
+} from "../src/config.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { MemoryBackend } from "../src/sync/memory.js"
 import { shardTypes } from "./support/gossip.js"
 import { createTempDirectory } from "./support/tmp.js"
+
+function loadConfig(env: NodeJS.ProcessEnv = {}): Config {
+  return loadConfigRaw({ NOONIEN_CONFIG_FILE: "", ...env })
+}
 
 describe("loadConfig", () => {
   it("defaults to the file backend and ~/.noonien", () => {
@@ -27,6 +36,10 @@ describe("loadConfig", () => {
     expect(loadConfig({ NOONIEN_DIR: "~" }).directory).toBe(homedir())
     expect(loadConfig({ NOONIEN_DIR: "/var/lib/noonien" }).directory).toBe("/var/lib/noonien")
     expect(loadConfig({ NOONIEN_DIR: "  " }).directory).toBe(join(homedir(), ".noonien"))
+    expect(loadConfig({ HOME: "/home/tester", NOONIEN_DIR: "~/shards" }).directory).toBe(
+      "/home/tester/shards",
+    )
+    expect(loadConfig({ HOME: "/home/tester" }).directory).toBe("/home/tester/.noonien")
   })
 
   it("rejects an unknown backend", () => {
@@ -154,6 +167,15 @@ describe("createMemoryGraph collection", () => {
     await writeFile(join(directory, ".nooniend-peers.json"), "{}")
     await createAndDelete(graphIn(directory, { NOONIEN_GC: "true" }))
     expect(await shardTypes(directory, "n1")).toEqual(["entity.create", "entity.delete"])
+  })
+
+  it("finds the daemon knowledge file inside a non-default scope directory", async () => {
+    const directory = await tempDirectory()
+    const scopeDirectory = join(directory, "scopes", "alpha")
+    await mkdir(scopeDirectory, { recursive: true })
+    await writeFile(join(scopeDirectory, ".nooniend-peers.json"), "{}")
+    await createAndDelete(graphIn(directory, { NOONIEN_GC: "true", NOONIEN_SCOPE: "alpha" }))
+    expect(await shardTypes(scopeDirectory, "n1")).toEqual(["entity.create", "entity.delete"])
   })
 })
 

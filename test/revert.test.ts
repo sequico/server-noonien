@@ -1,0 +1,241 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { describe, expect, it } from "vitest"
+import { withAuthoringContext } from "../src/actor.js"
+import { MemoryGraph } from "../src/graph/graph.js"
+import { revertEntity, revertSession } from "../src/revert.js"
+import { ShardLog } from "../src/store/log.js"
+import { MemoryBackend } from "../src/sync/memory.js"
+
+function newGraph(): MemoryGraph {
+  return new MemoryGraph(new ShardLog(new MemoryBackend(), "n1"))
+}
+
+function inSession<T>(session: string, task: () => Promise<T>): Promise<T> {
+  return withAuthoringContext({ session }, task)
+}
+
+describe("F34 revert, undo and operation sessions", () => {
+  it("filters history by session and reverts an entity to a version or ISO cut", async () => {
+    const graph = newGraph()
+    await inSession("s1", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+        { name: "Bob", entityType: "person", observations: [] },
+      ])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "web" },
+      ])
+      await graph.appendDrafts([{ type: "entity.alias", alias: "OldAda", target: "Ada" }])
+      await graph.createRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+    })
+    const v1 = (await graph.graphVersions()).entities.get("Ada")
+    expect(v1).toBeDefined()
+    const cutOp = (await graph.readOperations()).find((op) => op.id === v1)
+    const cutIso = cutOp?.ts as string
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    await inSession("s2", async () => {
+      await graph.updateEntities([{ name: "Ada", entityType: "company" }])
+      await graph.addObservations([{ entityName: "Ada", contents: ["temp: remove"] }])
+      await graph.deleteRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+      await graph.createRelations([{ from: "Bob", to: "Ada", relationType: "manages" }])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "other" },
+      ])
+      await graph.appendDrafts([
+        { type: "entity.alias.remove", alias: "OldAda" },
+        { type: "entity.alias", alias: "NewAda", target: "Ada" },
+      ])
+    })
+    const history = await graph.history({ entityNames: ["Ada"], session: "s2" })
+    expect(history.entries.length).toBeGreaterThan(0)
+    expect(history.entries.every((entry) => entry.session === "s2")).toBe(true)
+
+    const dry = await revertEntity(graph, "Ada", { version: v1 }, { apply: false })
+    expect(dry).toMatchObject({ changed: true, applied: false })
+    expect(dry.elements.join("\n")).toContain("metadata Ada: role: analyst")
+    expect((await graph.readGraph()).entities[0]?.entityType).toBe("company")
+
+    const applied = await revertEntity(graph, "Ada", { version: v1 }, { apply: true })
+    expect(applied).toMatchObject({ changed: true, applied: true })
+    const graphAfter = await graph.readGraph()
+    const ada = graphAfter.entities.find((entity) => entity.name === "Ada")
+    expect(ada?.entityType).toBe("person")
+    expect(ada?.observations).toEqual(["role: analyst"])
+    const relations = graphAfter.relations.map((relation) => `${relation.from}-${relation.to}`)
+    expect(relations).toContain("Ada-Bob")
+    expect(relations).not.toContain("Bob-Ada")
+    const stateAfterRevert = (await graph.readState()).state
+    const metadata = stateAfterRevert.metadataView()
+    expect(metadata.observations.get("Ada")?.get("role: analyst")?.source).toBe("web")
+    expect(stateAfterRevert.aliases.get("OldAda")?.removed ?? false).toBe(false)
+    expect(stateAfterRevert.aliases.get("OldAda")?.target).toBe("Ada")
+    expect(stateAfterRevert.aliases.get("NewAda")?.removed ?? true).toBe(true)
+
+    await inSession("s3", async () => {
+      await graph.addObservations([{ entityName: "Ada", contents: ["later: yes"] }])
+    })
+    const iso = await revertEntity(graph, "Ada", { iso: cutIso }, { apply: true })
+    expect(iso.applied).toBe(true)
+    expect(
+      (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")?.observations,
+    ).toEqual(["role: analyst"])
+  })
+
+  it("restores duplicate observation counts when reverting", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      { name: "Bob", entityType: "person", observations: [] },
+    ])
+    await graph.setObservations([
+      { entityName: "Ada", key: "role", value: "analyst", source: "web" },
+    ])
+    await graph.createRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+    const one = (await graph.graphVersions()).entities.get("Ada")
+    expect(one).toBeDefined()
+    await graph.appendDrafts([
+      { type: "observation.add", entityName: "Ada", content: "role: analyst", slot: 1 },
+    ])
+    const two = (await graph.graphVersions()).entities.get("Ada")
+    expect(two).toBeDefined()
+    expect(
+      (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")?.observations,
+    ).toEqual(["role: analyst", "role: analyst"])
+
+    await revertEntity(graph, "Ada", { version: one }, { apply: true })
+    expect(
+      (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")?.observations,
+    ).toEqual(["role: analyst"])
+    expect((await graph.metadata()).observations.get("Ada")?.get("role: analyst")?.source).toBe(
+      "web",
+    )
+
+    await revertEntity(graph, "Ada", { version: two }, { apply: true })
+    expect(
+      (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")?.observations,
+    ).toEqual(["role: analyst", "role: analyst"])
+    expect((await graph.metadata()).observations.get("Ada")?.get("role: analyst")?.source).toBe(
+      "web",
+    )
+  })
+
+  it("refuses an unrelated version and leaves dry-run without writes", async () => {
+    const graph = newGraph()
+    await inSession("s1", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: [] },
+        { name: "Bob", entityType: "person", observations: [] },
+      ])
+    })
+    const ops = await graph.readOperations()
+    const bobOp = ops.find((op) => op.type === "entity.create" && op.name === "Bob")
+    await expect(
+      revertEntity(graph, "Ada", { version: bobOp?.id as string }, { apply: true }),
+    ).rejects.toThrow(/not a graph version of entity/)
+    await expect(revertEntity(graph, "Ada", { iso: "-1" }, { apply: true })).rejects.toThrow(
+      /invalid ISO timestamp/,
+    )
+    const count = (await graph.readOperations()).length
+    await revertSession(graph, "missing", { apply: true })
+    expect((await graph.readOperations()).length).toBe(count)
+  })
+
+  it("reverts a session including metadata, aliases and attachments", async () => {
+    const graph = newGraph()
+    await inSession("base", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst", "keep: yes"] },
+      ])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "seed" },
+      ])
+    })
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("bytes"), "text/plain", "a.txt")
+    await inSession("meta", async () => {
+      await graph.addObservations([{ entityName: "Ada", contents: ["temp: remove"] }])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "changed" },
+      ])
+      await graph.appendDrafts([{ type: "entity.alias", alias: "OldAda", target: "Ada" }])
+      await graph.attachBlob({
+        entityName: "Ada",
+        content: "keep: yes",
+        hash: blob.hash,
+        mime: blob.mime,
+        name: blob.name,
+      })
+    })
+    await inSession("other", async () => {
+      await graph.addObservations([{ entityName: "Ada", contents: ["concurrent: yes"] }])
+    })
+    const dry = await revertSession(graph, "meta", { node: "n1", apply: false })
+    expect(dry.changed).toBe(true)
+    expect(dry.target).toEqual({ session: "meta", node: "n1" })
+    expect(dry.elements.join("\n")).toContain("alias OldAda")
+
+    const applied = await inSession("reverter", () =>
+      revertSession(graph, "meta", { node: "n1", apply: true }),
+    )
+    expect(applied.applied).toBe(true)
+    const ada = (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")
+    expect(ada?.observations).toContain("keep: yes")
+    expect(ada?.observations).toContain("concurrent: yes")
+    expect(ada?.observations).not.toContain("temp: remove")
+    const state = (await graph.readState()).state
+    expect(state.metadataView().observations.get("Ada")?.get("role: analyst")?.source).toBe("seed")
+    expect(
+      state.metadataView().observations.get("Ada")?.get("keep: yes")?.attachments ?? [],
+    ).toEqual([])
+    expect(state.aliases.get("OldAda")?.removed ?? true).toBe(true)
+    const revertOps = (await graph.readOperations()).filter((op) => op.session === "reverter")
+    expect(revertOps.length).toBeGreaterThan(0)
+  })
+
+  it("emits each inverse relation, alias and settle draft once per session revert", async () => {
+    const graph = newGraph()
+    await inSession("base", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: [] },
+        { name: "Bob", entityType: "person", observations: [] },
+      ])
+    })
+    await inSession("dup", async () => {
+      await graph.createRelations([{ from: "Ada", to: "Bob", relationType: "knows" }])
+      await graph.appendDrafts([
+        { type: "entity.alias", alias: "OldAda", target: "Ada" },
+        { type: "entity.alias", alias: "OldAda", target: "Bob" },
+        {
+          type: "conflict.settle",
+          target: { entityName: "Ada" },
+          present: true,
+          value: "first",
+        },
+        {
+          type: "conflict.settle",
+          target: { entityName: "Ada" },
+          present: true,
+          value: "second",
+        },
+      ])
+    })
+    const dry = await revertSession(graph, "dup", { apply: false })
+    expect(dry.elements).toEqual([
+      'relation ["relation","Ada","Bob","knows"]',
+      "alias OldAda",
+      'conflict.settle {"entityName":"Ada"}',
+    ])
+    expect(dry.elements).toHaveLength(new Set(dry.elements).size)
+    const applied = await inSession("reverter", () => revertSession(graph, "dup", { apply: true }))
+    expect(applied.elements).toEqual(dry.elements)
+    const revertOps = (await graph.readOperations()).filter((op) => op.session === "reverter")
+    expect(revertOps).toHaveLength(3)
+  })
+})

@@ -3,7 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { decodeShard, encodeOperation } from "../../src/graph/codec.js"
+import {
+  createOperationStreamDecoder,
+  decodeShard,
+  encodeOperation,
+} from "../../src/graph/codec.js"
 import { op } from "../support/operations.js"
 
 const valid = encodeOperation(op({ type: "entity.create", name: "A", entityType: "t" }, { seq: 0 }))
@@ -64,5 +68,20 @@ describe("decodeShard", () => {
     // And so is the same corruption in another shard.
     const elsewhere = () => decodeShard(`not json\n${valid}\n`, "mail.jsonl")
     expect(stderrOf(elsewhere)).toHaveLength(1)
+  })
+
+  it("decodes streamed byte chunks split across lines and UTF-8 sequences", () => {
+    const first = encodeOperation(
+      op({ type: "entity.create", name: "Città", entityType: "place" }, { seq: 0 }),
+    )
+    const second = encodeOperation(
+      op({ type: "observation.add", entityName: "Città", content: "nota: è", slot: 0 }, { seq: 1 }),
+    )
+    const bytes = Buffer.from(`${first}\n${second}\n`, "utf8")
+    const decoder = createOperationStreamDecoder("stream.jsonl")
+    for (let offset = 0; offset < bytes.length; offset += 2) {
+      decoder.write(bytes.subarray(offset, offset + 2))
+    }
+    expect(decoder.end()).toEqual(decodeShard(bytes.toString("utf8"), "stream.jsonl").ops)
   })
 })

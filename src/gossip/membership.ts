@@ -4,7 +4,7 @@
 
 import { isSafeNodeId } from "../sync/backend.js"
 import { isPeerAddress } from "./address.js"
-import { MAX_LIST_ENTRIES } from "./protocol.js"
+import { MAX_LIST_ENTRIES, SCOPES_CAPABILITY } from "./protocol.js"
 import type { PeerEntry, PeerHealth } from "./types.js"
 
 /**
@@ -16,6 +16,19 @@ import type { PeerEntry, PeerHealth } from "./types.js"
 const MAX_PEERS = MAX_LIST_ENTRIES
 
 export { MAX_PEERS }
+
+/** True when a membership peer may hold or be granted a scope, from its `/info`. */
+export function peerServesScope(membership: Membership, node: string, scope: string): boolean {
+  const capabilities = membership.capabilitiesOf(node)
+  if (capabilities === undefined) {
+    // Not learned yet: include it and let the exchange learn its advertisement.
+    return true
+  }
+  if (!capabilities.includes(SCOPES_CAPABILITY)) {
+    return scope === "default"
+  }
+  return membership.scopesOf(node)?.includes(scope) === true
+}
 
 export interface MembershipOptions {
   readonly self: PeerEntry
@@ -152,6 +165,7 @@ export class Membership {
     this.entries.delete(node)
     this.health.delete(node)
     this.verified.delete(node)
+    this.skewSamples.delete(node)
   }
 
   /**
@@ -175,6 +189,16 @@ export class Membership {
     return this.selfEntry
   }
 
+  /** Advertised capabilities of a known peer, when known. */
+  capabilitiesOf(node: string): readonly string[] | undefined {
+    return this.entries.get(node)?.capabilities
+  }
+
+  /** Scope names a known peer advertises serving, when known. */
+  scopesOf(node: string): readonly string[] | undefined {
+    return this.entries.get(node)?.scopes
+  }
+
   /**
    * Add operator-configured entries (static seeds). A seed is explicit intent,
    * so it also clears any "forgotten" marker — otherwise a peer that once timed
@@ -188,9 +212,12 @@ export class Membership {
       if (!isPeerAddress(entry.address)) {
         continue
       }
+      const current = this.entries.get(entry.node)
+      if (current === undefined && this.entries.size >= MAX_PEERS) {
+        continue
+      }
       this.verified.add(entry.node)
       this.forgotten.delete(entry.node)
-      const current = this.entries.get(entry.node)
       if (current === undefined || entry.version > current.version) {
         this.entries.set(entry.node, entry)
         this.health.set(entry.node, freshHealth(Date.now()))
@@ -239,6 +266,35 @@ export class Membership {
 
   healthOf(node: string): PeerHealth {
     return this.health.get(node)?.health ?? "alive"
+  }
+
+  /** Epoch ms of the last successful exchange with a peer, when any. */
+  lastSuccessOf(node: string): number | undefined {
+    const state = this.health.get(node)
+    return state === undefined || state.lastSuccessAt === 0 ? undefined : state.lastSuccessAt
+  }
+
+  /** RTT-adjusted clock skew samples per peer, median reported (F21). */
+  private readonly skewSamples = new Map<string, number[]>()
+
+  sampleClock(node: string, serverNow: number, t0: number, t1: number): void {
+    const mid = (t0 + t1) / 2
+    const offset = serverNow - mid
+    const samples = this.skewSamples.get(node) ?? []
+    samples.push(offset)
+    if (samples.length > 9) {
+      samples.shift()
+    }
+    this.skewSamples.set(node, samples)
+  }
+
+  clockSkewOf(node: string): number {
+    const samples = this.skewSamples.get(node)
+    if (samples === undefined || samples.length === 0) {
+      return 0
+    }
+    const sorted = [...samples].sort((left, right) => left - right)
+    return sorted[Math.floor(sorted.length / 2)] ?? 0
   }
 
   recordSuccess(node: string, now = Date.now()): void {
@@ -313,6 +369,7 @@ export class Membership {
       }
       this.health.delete(node)
       this.verified.delete(node)
+      this.skewSamples.delete(node)
       // Full: drop the oldest forgotten version (Map keeps insertion order). Nothing
       // is lost by it — a peer this node ever exchanged with is protected by its
       // durable frontier, not by this map, and a peer it never exchanged with gates

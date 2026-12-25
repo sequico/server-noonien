@@ -2,18 +2,145 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import type { Implementation } from "@modelcontextprotocol/server"
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server"
+import type { Implementation, ServerContext } from "@modelcontextprotocol/server"
+import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import type { MemoryGraph } from "./graph/graph.js"
+import { type OperationActor, stdioActor, withAuthoringContext } from "./actor.js"
+import { blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
+import { logStructured, setNoticeSink } from "./diagnostics.js"
+import { describe } from "./errors.js"
+import {
+  IdempotencyConflictError,
+  type MemoryGraph,
+  PreconditionFailedError,
+} from "./graph/graph.js"
 import type { Entity, KnowledgeGraph } from "./graph/types.js"
-import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
+import {
+  CallRateLimiter,
+  checkToolCallLimits,
+  LimitError,
+  type ServerLimits,
+  serverLimitsFromEnv,
+  withTimeoutAndSignal,
+} from "./limits.js"
+import type { Metrics } from "./metrics.js"
+import {
+  CHANGES_RESOURCE_URI,
+  createResourceDispatcher,
+  GRAPH_RESOURCE_URI,
+  GUIDE_RESOURCE_URI,
+  installResourceDispatcher,
+  type ResourceDispatcher,
+} from "./resources.js"
+import { SubscriptionRegistry } from "./subscriptions.js"
+import { TOOL_SCHEMAS, toolSchemaFor } from "./tool-schemas.js"
+import { deprecatedAliasTarget, EXTENSION_GROUP_ACTIONS } from "./tool-surface.js"
 
-/** The resource URI the official memory server exposes the whole graph at. */
-export const GRAPH_RESOURCE_URI = "memory://knowledge-graph"
+export { CHANGES_RESOURCE_URI, GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI }
 
-/** The resource template that answers the same window as `read_changes`. */
-export const CHANGES_RESOURCE_URI = "memory://changes"
+/** What a mutation tells the notifier, enough to evaluate F2's subscription filters. */
+export interface MutationHint {
+  /** Entity names touched by the mutation (present or deleted). */
+  readonly entities?: readonly string[]
+  /** Entity names deleted by the mutation. */
+  readonly deleted?: readonly string[]
+  /** Relation types of relations added or deleted by the mutation. */
+  readonly relationTypes?: readonly string[]
+  /** True when only metadata changed: the changes resources fire, the graph resource does not. */
+  readonly metadataOnly?: boolean
+}
+
+/** The notifier a mutation calls after it committed. */
+export type Notifier = (hint?: MutationHint) => void
+
+/** Options of {@link createMemoryServer}. */
+export interface MemoryServerOptions {
+  readonly subscriptions?: SubscriptionRegistry | undefined
+  /** The authenticated actor of this server instance (HTTP auth); absent means stdio/CLI capture. */
+  readonly actor?: OperationActor | undefined
+  /** F34 session id stamped on every operation authored in this server instance. */
+  readonly session?: string | undefined
+  /** F17: the tools this server exposes; absent means every registered tool. */
+  readonly tools?: readonly string[] | undefined
+  /** F17: advertise tools/list_changed only when the transport supports profile reload. */
+  readonly toolsListChanged?: boolean | undefined
+  /** F7: shared metrics registry for tool call counters and durations. */
+  readonly metrics?: Metrics | undefined
+  /** F7: scope label for the tool metrics (always present). */
+  readonly scope?: string | undefined
+  /** F7: external resource-updated publisher (modern HTTP shared bus). */
+  readonly notifyResourceUpdated?: ((uri: string) => void) | undefined
+  /** Connection key that owns this server's legacy resource subscriptions. */
+  readonly subscriptionOwner?: string | undefined
+  /** F7: SDK local logger (never stdout on stdio). */
+  readonly logger?:
+    | { warn?(...args: unknown[]): void; debug?(...args: unknown[]): void }
+    | undefined
+  /** F19: SDK maxToolInputElements limit. */
+  readonly maxToolInputElements?: number | undefined
+  /** F10: this server instance serves the legacy protocol era and can receive logging notices. */
+  readonly legacy?: boolean | undefined
+  /** F19: per-call limits, rate limits, timeout and hygiene (defaults from env). */
+  readonly limits?: ServerLimits | undefined
+  /** F19: shared rate limiter (HTTP server shares one across per-request servers). */
+  readonly rateLimiter?: CallRateLimiter | undefined
+  /** F7: whether the token/profile can read (resources require `memory:read`). */
+  readonly readAllowed?: boolean | undefined
+}
+
+interface ServerLimitsState {
+  limits: ServerLimits
+  readonly rateLimiter: CallRateLimiter
+  readAllowed: boolean
+  tools: readonly string[] | undefined
+}
+
+const serverLimitsStates = new WeakMap<McpServer, ServerLimitsState>()
+
+/** Adopt reloaded limits on an existing server (call limits and rate limiter). */
+export function updateMemoryServerLimits(server: McpServer, limits: ServerLimits): void {
+  const state = serverLimitsStates.get(server)
+  if (state === undefined) {
+    return
+  }
+  state.limits = limits
+  state.rateLimiter.updateLimits(limits)
+}
+
+/** Adopt a reloaded or rotated token's resource-read permission on an existing server. */
+export function updateMemoryServerReadAllowed(server: McpServer, readAllowed: boolean): void {
+  const state = serverLimitsStates.get(server)
+  if (state !== undefined) {
+    state.readAllowed = readAllowed
+  }
+}
+
+/** Enable exactly the tools in `allowed` and disable every other registered tool (F17). */
+export function applyToolProfile(server: McpServer, allowed: readonly string[] | undefined): void {
+  const state = serverLimitsStates.get(server)
+  if (state !== undefined) {
+    state.tools = allowed
+  }
+  const set = allowed === undefined ? undefined : new Set(allowed)
+  const registered = (
+    server as unknown as {
+      _registeredTools?: Record<
+        string,
+        { enabled?: boolean; disable?: () => void; enable?: () => void }
+      >
+    }
+  )._registeredTools
+  for (const [name, handle] of Object.entries(registered ?? {})) {
+    if ((set === undefined || set.has(name)) === handle.enabled) {
+      continue
+    }
+    if (set === undefined || set.has(name)) {
+      handle.enable?.()
+    } else {
+      handle.disable?.()
+    }
+  }
+}
 
 const annotationsRead = {
   readOnlyHint: true,
@@ -38,39 +165,6 @@ const annotationsDelete = {
   openWorldHint: false,
 } as const
 
-/**
- * An entity as a drop-in read returns it: `observationCount` appears only when the call
- * gave `observationLimit`, and a count above `observations.length` says observations were
- * left out.
- */
-const ReadEntitySchema = EntitySchema.extend({
-  observationCount: z.number().int().min(0).optional(),
-})
-
-/** The graph shape a drop-in read returns. */
-const ReadGraphSchema = z.object({
-  entities: z.array(ReadEntitySchema),
-  relations: z.array(RelationSchema),
-})
-
-/** The same optional inputs the official server's reads take. */
-const ObservationLimitSchema = z
-  .number()
-  .int()
-  .min(0)
-  .optional()
-  .describe(
-    "Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount; 0 gives names, types and counts only. Omit to return every observation.",
-  )
-
-const EntityTypesSchema = z
-  .array(z.string())
-  .min(1)
-  .optional()
-  .describe(
-    "Return only entities whose entityType is one of these (exact match), and only the relations that touch one of them. Omit to return every entity.",
-  )
-
 // An edit tombstones what it replaces — the old name, the old relation key, the old
 // content — so `destructiveHint` stays true: the MCP definition of `false` is *only
 // additive updates*, which this is not, and the hint's job is to warn, not to be
@@ -89,10 +183,91 @@ function textResult(text: string): { type: "text"; text: string } {
   return { type: "text", text }
 }
 
+function jsonToolResult<T>(
+  payload: T,
+  structuredContent: Record<string, unknown> = payload as Record<string, unknown>,
+): {
+  content: { type: "text"; text: string }[]
+  structuredContent: Record<string, unknown>
+} {
+  return {
+    content: [textResult(JSON.stringify(payload, null, 2))],
+    structuredContent,
+  }
+}
+
+/** F10: emit a progress notification when the request carried a progress token. */
+async function emitProgress(
+  ctx: unknown,
+  progress: number,
+  total: number | undefined,
+  message?: string,
+): Promise<void> {
+  const context = ctx as
+    | {
+        mcpReq?: {
+          _meta?: { progressToken?: string | number }
+          notify?: (notification: {
+            method: "notifications/progress"
+            params: {
+              progressToken: string | number
+              progress: number
+              total?: number
+              message?: string
+            }
+          }) => Promise<void>
+        }
+      }
+    | undefined
+  const token = context?.mcpReq?._meta?.progressToken
+  if (token === undefined || context?.mcpReq?.notify === undefined) {
+    return
+  }
+  await context.mcpReq
+    .notify({
+      method: "notifications/progress",
+      params: {
+        progressToken: token,
+        progress,
+        ...(total === undefined ? {} : { total }),
+        ...(message === undefined ? {} : { message }),
+      },
+    })
+    .catch(() => undefined)
+}
+
+const legacyServers = new Set<McpServer>()
+
+/** Number of live legacy server instances registered for notice delivery (tests/diagnostics). */
+export function legacyServerCount(): number {
+  return legacyServers.size
+}
+
+const OFFICIAL_WRITE_TOOLS = new Set([
+  "create_entities",
+  "create_relations",
+  "add_observations",
+  "delete_entities",
+  "delete_observations",
+  "delete_relations",
+])
+
 /** The requested names `create_entities` did not create: already present, or repeated in the batch. */
 function skippedEntityNames(requested: readonly Entity[], created: readonly Entity[]): string[] {
-  const createdNames = new Set(created.map((entity) => entity.name))
-  return requested.filter((entity) => !createdNames.has(entity.name)).map((entity) => entity.name)
+  const remaining = new Map<string, number>()
+  for (const entity of created) {
+    remaining.set(entity.name, (remaining.get(entity.name) ?? 0) + 1)
+  }
+  const skipped: string[] = []
+  for (const entity of requested) {
+    const count = remaining.get(entity.name) ?? 0
+    if (count > 0) {
+      remaining.set(entity.name, count - 1)
+    } else {
+      skipped.push(entity.name)
+    }
+  }
+  return skipped
 }
 
 /** What the model is told about the entities `create_entities` skipped, as the official server does. */
@@ -102,6 +277,82 @@ function skippedEntitiesNotice(skipped: readonly string[]): string {
     `Skipped ${skipped.length} ${one ? "entity that already exists" : "entities that already exist"}: ` +
     `${skipped.join(", ")}. ${one ? "Its" : "Their"} observations were not added; ` +
     "use add_observations for existing entities."
+  )
+}
+
+/** Collision-free key of one relation, matching the graph's own relation key. */
+function relationKeyOf(relation: {
+  readonly from: string
+  readonly to: string
+  readonly relationType: string
+}): string {
+  return JSON.stringify([relation.from, relation.to, relation.relationType])
+}
+
+/** Distinct relations a delete_relations request names, like upstream 2.2.4. */
+function countDistinctRelations(
+  relations: readonly {
+    readonly from: string
+    readonly to: string
+    readonly relationType: string
+  }[],
+): number {
+  return new Set(relations.map(relationKeyOf)).size
+}
+
+/** Distinct (entityName, observation) pairs a delete_observations request names. */
+function countDistinctObservations(
+  deletions: readonly { readonly entityName: string; readonly observations: readonly string[] }[],
+): number {
+  const byEntity = new Map<string, Set<string>>()
+  for (const deletion of deletions) {
+    const observations = byEntity.get(deletion.entityName) ?? new Set<string>()
+    for (const content of deletion.observations) {
+      observations.add(content)
+    }
+    byEntity.set(deletion.entityName, observations)
+  }
+  let total = 0
+  for (const observations of byEntity.values()) {
+    total += observations.size
+  }
+  return total
+}
+
+/** Requested relations `create_relations` did not create: already present, or repeated in the batch. */
+function skippedRelations(
+  requested: readonly { from: string; to: string; relationType: string }[],
+  created: readonly { from: string; to: string; relationType: string }[],
+): { from: string; to: string; relationType: string }[] {
+  const remaining = new Map<string, number>()
+  for (const relation of created) {
+    const key = JSON.stringify([relation.from, relation.to, relation.relationType])
+    remaining.set(key, (remaining.get(key) ?? 0) + 1)
+  }
+  const skipped: { from: string; to: string; relationType: string }[] = []
+  for (const relation of requested) {
+    const key = JSON.stringify([relation.from, relation.to, relation.relationType])
+    const count = remaining.get(key) ?? 0
+    if (count > 0) {
+      remaining.set(key, count - 1)
+    } else {
+      skipped.push(relation)
+    }
+  }
+  return skipped
+}
+
+/** What the model is told about the relations `create_relations` skipped, as the official server does. */
+function skippedRelationsNotice(
+  skipped: readonly { from: string; to: string; relationType: string }[],
+): string {
+  const one = skipped.length === 1
+  const listed = skipped
+    .map((relation) => `${relation.from} -[${relation.relationType}]-> ${relation.to}`)
+    .join(", ")
+  return (
+    `Skipped ${skipped.length} ${one ? "relation that already exists" : "relations that already exist"}: ` +
+    `${listed}. ${one ? "It is" : "They are"} already in the graph, so nothing was added for ${one ? "it" : "them"}.`
   )
 }
 
@@ -130,28 +381,24 @@ function limitObservations(graph: KnowledgeGraph, limit: number | undefined): Kn
  * what an agent needs to choose the tool and predict its effect. `onMutate`
  * runs after every successful mutation so the server can notify subscribers.
  */
-function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: () => void): void {
+function registerMemoryToolDefinitions(
+  server: McpServer,
+  graph: MemoryGraph,
+  onMutate: Notifier,
+): void {
   server.registerTool(
     "create_entities",
     {
       title: "Create Entities",
       description:
-        "Create multiple new entities in the knowledge graph. A name that already exists is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned; the response names the ones it skipped. Observations are stored exactly as given, duplicate contents included.",
-      inputSchema: z.object({
-        entities: z
-          .array(EntitySchema)
-          .describe("The entities to create, each with its name, type and observations"),
-      }),
-      outputSchema: z.object({
-        entities: z.array(EntitySchema),
-        skipped: z.array(z.string()).optional(),
-      }),
+        "Create multiple new entities in the knowledge graph. A name that already exists, or repeats an earlier entity in the same call, is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned; the response names the ones it skipped. Repeated observations within one created entity are deduplicated, like upstream 2.2.4.",
+      ...TOOL_SCHEMAS.create_entities,
       annotations: annotationsAdd,
     },
     async ({ entities }) => {
       const created = await graph.createEntities(entities)
       if (created.length > 0) {
-        onMutate()
+        onMutate({ entities: created.map((entity) => entity.name) })
       }
       const skipped = skippedEntityNames(entities, created)
       const content = [textResult(JSON.stringify(created, null, 2))]
@@ -171,23 +418,27 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Create Relations",
       description:
-        'Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. Both endpoints must already exist: one missing name fails the whole call with "Entity with name … not found". A relation that is already present is skipped, so the response lists only the ones added.',
-      inputSchema: z.object({
-        relations: z
-          .array(RelationSchema)
-          .describe("The relations to create, each with its from, to and relationType"),
-      }),
-      outputSchema: z.object({ relations: z.array(RelationSchema) }),
+        'Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. Both endpoints must already exist: one missing name fails the whole call with "Entity with name … not found". A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`.',
+      ...TOOL_SCHEMAS.create_relations,
       annotations: annotationsAdd,
     },
     async ({ relations }) => {
       const created = await graph.createRelations(relations)
       if (created.length > 0) {
-        onMutate()
+        onMutate({
+          entities: [...new Set(created.flatMap((relation) => [relation.from, relation.to]))],
+          relationTypes: [...new Set(created.map((relation) => relation.relationType))],
+        })
+      }
+      const skipped = skippedRelations(relations, created)
+      const content = [textResult(JSON.stringify(created, null, 2))]
+      if (skipped.length > 0) {
+        content.push(textResult(skippedRelationsNotice(skipped)))
       }
       return {
-        content: [textResult(JSON.stringify(created, null, 2))],
-        structuredContent: { relations: created },
+        content,
+        structuredContent:
+          skipped.length > 0 ? { relations: created, skipped } : { relations: created },
       }
     },
   )
@@ -197,36 +448,20 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Add Observations",
       description:
-        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, and a content repeated within one request is stored once; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use update_observations, to remove one use delete_observations.",
-      inputSchema: z.object({
-        observations: z
-          .array(
-            z.object({
-              entityName: z.string().describe("The name of the entity to add the observations to"),
-              contents: z.array(z.string()).describe("An array of observation contents to add"),
-            }),
-          )
-          .describe("One entry per entity: the entity name and the contents to add"),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            entityName: z.string(),
-            addedObservations: z.array(z.string()),
-          }),
-        ),
-      }),
+        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, and a content repeated within one request is stored once; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use noonien_edit action update_observations; to remove one use delete_observations.",
+      ...TOOL_SCHEMAS.add_observations,
       annotations: annotationsAdd,
     },
     async ({ observations }) => {
       const results = await graph.addObservations(observations)
       if (results.some((result) => result.addedObservations.length > 0)) {
-        onMutate()
+        onMutate({
+          entities: results
+            .filter((result) => result.addedObservations.length > 0)
+            .map((result) => result.entityName),
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -235,46 +470,28 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Update Entities",
       description:
-        "Prefer this to deleting an entity and re-creating it under another name: rename existing entities and/or change their entity type, keeping their observations and relations. A rename onto a name that already exists is refused rather than merging the two; an unknown name is reported and the batch keeps its other entries.",
-      inputSchema: z.object({
-        entities: z
-          .array(
-            z.object({
-              name: z.string().describe("The current name of the entity to update"),
-              newName: z
-                .string()
-                .optional()
-                .describe("The new name to rename the entity to; omit to keep the current name"),
-              entityType: z
-                .string()
-                .optional()
-                .describe("The new entity type; omit to keep the current type"),
-            }),
-          )
-          .describe("One entry per entity: the current name, and the new name and/or type"),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            name: z.string(),
-            renamedTo: z.string().optional(),
-            entityType: z.string().optional(),
-            updated: z.boolean(),
-            reason: z.string().optional(),
-          }),
-        ),
-      }),
+        "Prefer this to deleting an entity and re-creating it under another name: rename existing entities and/or change their entity type, keeping their observations, relations and metadata. A rename onto a name that already exists is refused rather than merging the two; an unknown name is reported and the batch keeps its other entries. A rename records a canonical alias from the old name to the new one. Each entry accepts an optional version precondition.",
+      ...TOOL_SCHEMAS.update_entities,
       annotations: annotationsUpdate,
     },
     async ({ entities }) => {
-      const { results, changed } = await graph.updateEntities(entities)
+      let relationTypes: readonly string[] = []
+      const { results, changed } = await graph.updateEntities(entities, (types) => {
+        relationTypes = types
+      })
       if (changed) {
-        onMutate()
+        const updated = results.filter((result) => result.updated)
+        onMutate({
+          entities: updated.flatMap((result) =>
+            result.renamedTo === undefined ? [result.name] : [result.name, result.renamedTo],
+          ),
+          deleted: updated
+            .filter((result) => result.renamedTo !== undefined)
+            .map((result) => result.name),
+          relationTypes,
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -283,42 +500,22 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Update Observations",
       description:
-        "Prefer this to delete_observations followed by add_observations: replace observation contents on existing entities in place",
-      inputSchema: z.object({
-        updates: z
-          .array(
-            z.object({
-              entityName: z.string().describe("The name of the entity holding the observation"),
-              oldContent: z.string().describe("The observation content to replace"),
-              newContent: z.string().describe("The content to replace it with"),
-            }),
-          )
-          .describe(
-            "One entry per replacement: the entity, the content to replace and the new content",
-          ),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            entityName: z.string(),
-            oldContent: z.string(),
-            newContent: z.string(),
-            updated: z.boolean(),
-            reason: z.string().optional(),
-          }),
-        ),
-      }),
+        "Prefer this to delete_observations followed by add_observations: replace observation contents on existing entities in place. Content-level like the delete it is built on: every occurrence of oldContent goes and newContent is added once (replacing with content already present only removes the old). An unknown entity or content is reported with updated: false and a reason; entries in one batch apply in order. Each entry accepts an optional version precondition on the observation's graph version.",
+      ...TOOL_SCHEMAS.update_observations,
       annotations: annotationsUpdate,
     },
     async ({ updates }) => {
       const { results, changed } = await graph.updateObservations(updates)
       if (changed) {
-        onMutate()
+        onMutate({
+          entities: [
+            ...new Set(
+              results.filter((result) => result.updated).map((result) => result.entityName),
+            ),
+          ],
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -328,51 +525,38 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       title: "Update Relations",
       description:
         "Prefer this to deleting a relation and creating another: change the type of existing relations and/or repoint their endpoints. Each entry is matched by its current from, to and relationType; a missing match is reported, not thrown, so the batch keeps its other entries.",
-      inputSchema: z.object({
-        relations: z
-          .array(
-            z.object({
-              from: z.string().describe("The name of the entity where the relation starts"),
-              to: z.string().describe("The name of the entity where the relation ends"),
-              relationType: z.string().describe("The type of the relation"),
-              newFrom: z
-                .string()
-                .optional()
-                .describe("The new start entity; omit to keep the current one"),
-              newTo: z
-                .string()
-                .optional()
-                .describe("The new end entity; omit to keep the current one"),
-              newRelationType: z
-                .string()
-                .optional()
-                .describe("The new relation type; omit to keep the current one"),
-            }),
-          )
-          .describe("One entry per relation: its current from/to/relationType and the new values"),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            from: z.string(),
-            to: z.string(),
-            relationType: z.string(),
-            updated: z.boolean(),
-            reason: z.string().optional(),
-          }),
-        ),
-      }),
+      ...TOOL_SCHEMAS.update_relations,
       annotations: annotationsUpdate,
     },
     async ({ relations }) => {
       const { results, changed } = await graph.updateRelations(relations)
       if (changed) {
-        onMutate()
+        const updated = results.flatMap((result, index) =>
+          result.updated ? [{ result, input: relations[index] }] : [],
+        )
+        onMutate({
+          entities: [
+            ...new Set(
+              updated.flatMap(({ result, input }) => [
+                result.from,
+                result.to,
+                ...(input === undefined
+                  ? []
+                  : [input.newFrom ?? input.from, input.newTo ?? input.to]),
+              ]),
+            ),
+          ],
+          relationTypes: [
+            ...new Set(
+              updated.flatMap(({ result, input }) => [
+                result.relationType,
+                ...(input === undefined ? [] : [input.newRelationType ?? input.relationType]),
+              ]),
+            ),
+          ],
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -381,50 +565,24 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Merge Entities",
       description:
-        "Prefer this to deleting one entity and re-adding its observations and relations to another: merge an entity into another, unioning their observations and repointing its relations. The target keeps its name; the absorbed entity is deleted. It cannot be undone, so pass dryRun first to see the observations joined, the relations repointed and the name that disappears; find_duplicates proposes pairs that look like the same thing.",
-      inputSchema: z.object({
-        merges: z
-          .array(
-            z.object({
-              from: z.string().describe("The name of the entity to merge in and delete"),
-              into: z.string().describe("The name of the entity it is merged into"),
-            }),
-          )
-          .describe(
-            "One entry per merge: the entity to absorb and delete, and the entity it merges into",
-          ),
-        dryRun: z
-          .boolean()
-          .optional()
-          .describe(
-            "Report what the merges would change, and write nothing; omit for a real merge",
-          ),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            from: z.string(),
-            into: z.string(),
-            merged: z.boolean(),
-            reason: z.string().optional(),
-            observationsJoined: z.number().int().optional(),
-            relationsRepointed: z.number().int().optional(),
-            removedName: z.string().optional(),
-            applied: z.boolean().optional(),
-          }),
-        ),
-      }),
+        "Prefer this to deleting one entity and re-adding its observations and relations to another: merge an entity into another, unioning their observations, repointing its relations and copying metadata. The target keeps its name; the absorbed entity is deleted and a canonical alias records source → target. Pass dryRun first to see the observations joined, the relations repointed and the name that disappears. Each merge accepts fromVersion/intoVersion preconditions.",
+      ...TOOL_SCHEMAS.merge_entities,
       annotations: annotationsUpdate,
     },
     async ({ merges, dryRun }) => {
-      const { results } = await graph.mergeEntities(merges, { dryRun })
+      let relationTypes: readonly string[] = []
+      const { results } = await graph.mergeEntities(merges, { dryRun }, (types) => {
+        relationTypes = types
+      })
       if (dryRun !== true && results.some((result) => result.merged)) {
-        onMutate()
+        const merged = results.filter((result) => result.merged)
+        onMutate({
+          entities: merged.flatMap((result) => [result.from, result.into]),
+          deleted: merged.map((result) => result.from),
+          relationTypes,
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -434,21 +592,21 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       title: "Delete Entities",
       description:
         "Delete multiple entities and their associated relations from the knowledge graph. Unknown names are ignored rather than failing, and the message reports how many were deleted and which were not found. The deletion also removes the entity's observations and its incident relations, and it is durable: a tombstone beats a concurrent write from another machine.",
-      inputSchema: z.object({
-        entityNames: z.array(z.string()).describe("An array of entity names to delete"),
-      }),
-      outputSchema: z.object({ success: z.boolean(), message: z.string() }),
+      ...TOOL_SCHEMAS.delete_entities,
       annotations: annotationsDelete,
     },
     async ({ entityNames }) => {
-      const { deleted, notFound } = await graph.deleteEntities(entityNames)
+      let relationTypes: readonly string[] = []
+      const { deleted, notFound } = await graph.deleteEntities(entityNames, [], (types) => {
+        relationTypes = types
+      })
       if (deleted.length > 0) {
-        onMutate()
+        onMutate({ entities: deleted, deleted, relationTypes })
       }
       const message =
         notFound.length === 0
           ? "Entities deleted successfully"
-          : `Deleted ${deleted.length} of ${entityNames.length} entities. Not found: ${notFound.join(", ")}`
+          : `Deleted ${deleted.length} of ${deleted.length + notFound.length} entities. Not found: ${notFound.join(", ")}`
       return {
         content: [textResult(message)],
         structuredContent: { success: true, message },
@@ -461,26 +619,16 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Delete Observations",
       description:
-        "Delete specific observations from entities in the knowledge graph. Deletion is by content: every occurrence of that content on the entity goes. A batch is not all-or-nothing — the message reports how many were deleted and names the entities that were not found. To replace a content in place use update_observations; to remove the whole entity use delete_entities.",
-      inputSchema: z.object({
-        deletions: z
-          .array(
-            z.object({
-              entityName: z.string().describe("The name of the entity containing the observations"),
-              observations: z.array(z.string()).describe("An array of observations to delete"),
-            }),
-          )
-          .describe("One entry per entity: the entity name and the contents to delete"),
-      }),
-      outputSchema: z.object({ success: z.boolean(), message: z.string() }),
+        "Delete specific observations from entities in the knowledge graph. Deletion is by content: every occurrence of that content on the entity goes. A batch is not all-or-nothing — the message reports how many were deleted and names the entities that were not found. To replace a content in place use noonien_edit action update_observations; to remove the whole entity use delete_entities.",
+      ...TOOL_SCHEMAS.delete_observations,
       annotations: annotationsDelete,
     },
     async ({ deletions }) => {
       const { deletedCount, missingEntities } = await graph.deleteObservations(deletions)
       if (deletedCount > 0) {
-        onMutate()
+        onMutate({ entities: [...new Set(deletions.map((deletion) => deletion.entityName))] })
       }
-      const requested = deletions.reduce((total, entry) => total + entry.observations.length, 0)
+      const requested = countDistinctObservations(deletions)
       const message =
         deletedCount === requested
           ? "Observations deleted successfully"
@@ -499,21 +647,22 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       title: "Delete Relations",
       description:
         "Delete multiple relations from the knowledge graph. A relation is matched by its from, to and relationType; one that matches nothing is ignored, and the message reports how many of the requested relations were deleted. Deleting an entity removes its incident relations with it, so this is for dropping one edge while both endpoints stay.",
-      inputSchema: z.object({
-        relations: z.array(RelationSchema).describe("An array of relations to delete"),
-      }),
-      outputSchema: z.object({ success: z.boolean(), message: z.string() }),
+      ...TOOL_SCHEMAS.delete_relations,
       annotations: annotationsDelete,
     },
     async ({ relations }) => {
       const { deletedCount } = await graph.deleteRelations(relations)
       if (deletedCount > 0) {
-        onMutate()
+        onMutate({
+          entities: [...new Set(relations.flatMap((relation) => [relation.from, relation.to]))],
+          relationTypes: [...new Set(relations.map((relation) => relation.relationType))],
+        })
       }
+      const requested = countDistinctRelations(relations)
       const message =
-        deletedCount === relations.length
+        deletedCount === requested
           ? "Relations deleted successfully"
-          : `Deleted ${deletedCount} of ${relations.length} relations. The rest matched nothing.`
+          : `Deleted ${deletedCount} of ${requested} relations. The rest matched nothing.`
       return {
         content: [textResult(message)],
         structuredContent: { success: true, message },
@@ -526,35 +675,18 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one author wrote use read_conflicts. To read only what changed since your last visit, use read_changes.",
-      inputSchema: z.object({
-        entityTypes: EntityTypesSchema,
-        observationLimit: ObservationLimitSchema,
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most entities to return; omit for all of them"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("How many entities to skip before the page; omit for none"),
-      }),
-      outputSchema: ReadGraphSchema,
+        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one author wrote use noonien_find action read_conflicts. To read only what changed since your last visit, use noonien_find action read_changes.",
+      ...TOOL_SCHEMAS.read_graph,
       annotations: annotationsRead,
     },
-    async ({ entityTypes, observationLimit, limit, offset }) => {
+    async ({ entityTypes, observationLimit, limit, offset }, ctx: ServerContext) => {
+      await emitProgress(ctx, 0, 2, "reading graph")
       const graphValue = limitObservations(
         await graph.readGraph({ entityTypes, limit, offset }),
         observationLimit,
       )
-      return {
-        content: [textResult(JSON.stringify(graphValue, null, 2))],
-        structuredContent: graphValue,
-      }
+      await emitProgress(ctx, 1, 2, "graph folded")
+      return jsonToolResult(graphValue)
     },
   )
 
@@ -563,44 +695,18 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Search Nodes",
       description:
-        "Search for nodes in the knowledge graph based on a query. The query is matched against entity names, types and observation content; entityType narrows to one exact type, and limit/offset page the matches in name order. For the whole graph use read_graph, and for names you already know use open_nodes. For a search written the way a query is spoken, use find_nodes: it matches whole words and ranks the results.",
-      inputSchema: z.object({
-        query: z
-          .string()
-          .max(2048)
-          .describe(
-            "The search query to match against entity names, types, and observation content",
-          ),
-        entityType: z
-          .string()
-          .optional()
-          .describe("Only entities of this exact type; omit to match every type"),
-        observationLimit: ObservationLimitSchema,
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most entities to return; omit for all of them"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("How many matches to skip before the page; omit for none"),
-      }),
-      outputSchema: ReadGraphSchema,
+        "Search for nodes in the knowledge graph based on a query. The query is matched against entity names, types and observation content; entityType narrows to one exact type, and limit/offset page the matches in name order. For the whole graph use read_graph, and for names you already know use open_nodes. For a search written the way a query is spoken, use noonien_find action find_nodes: it matches whole words and ranks the results.",
+      ...TOOL_SCHEMAS.search_nodes,
       annotations: annotationsRead,
     },
-    async ({ query, entityType, observationLimit, limit, offset }) => {
+    async ({ query, entityType, observationLimit, limit, offset }, ctx: ServerContext) => {
+      await emitProgress(ctx, 0, 2, "searching nodes")
       const graphValue = limitObservations(
         await graph.searchNodes(query, { entityType, limit, offset }),
         observationLimit,
       )
-      return {
-        content: [textResult(JSON.stringify(graphValue, null, 2))],
-        structuredContent: graphValue,
-      }
+      await emitProgress(ctx, 1, 2, "search complete")
+      return jsonToolResult(graphValue)
     },
   )
 
@@ -610,19 +716,12 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
       title: "Open Nodes",
       description:
         "Open specific nodes in the knowledge graph by their names. Names that do not exist are omitted rather than failing, and the result carries every relation touching the entities returned, including relations to entities outside it. Use it when the names are known; for a query use search_nodes, for everything use read_graph.",
-      inputSchema: z.object({
-        names: z.array(z.string()).describe("An array of entity names to retrieve"),
-        observationLimit: ObservationLimitSchema,
-      }),
-      outputSchema: ReadGraphSchema,
+      ...TOOL_SCHEMAS.open_nodes,
       annotations: annotationsRead,
     },
     async ({ names, observationLimit }) => {
       const graphValue = limitObservations(await graph.openNodes(names), observationLimit)
-      return {
-        content: [textResult(JSON.stringify(graphValue, null, 2))],
-        structuredContent: graphValue,
-      }
+      return jsonToolResult(graphValue)
     },
   )
 
@@ -631,31 +730,13 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Conflicts",
       description:
-        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with resolve_conflict. An import is an author of its own (`<node>-import`), so a migration's addition and a later deletion on one machine show here as two authors.",
-      inputSchema: z.object({}),
-      outputSchema: z.object({
-        conflicts: z.array(
-          z.object({
-            element: z.string(),
-            authors: z.array(
-              z.object({
-                node: z.string(),
-                ts: z.string(),
-                value: z.string(),
-              }),
-            ),
-            operations: z.number().int(),
-          }),
-        ),
-      }),
+        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with noonien_decide action resolve_conflict. An import is an author of its own (`<node>-import`), so an import's addition and a later deletion on one machine show here as two authors.",
+      ...TOOL_SCHEMAS.read_conflicts,
       annotations: annotationsRead,
     },
     async () => {
       const report = await graph.conflicts()
-      return {
-        content: [textResult(JSON.stringify(report, null, 2))],
-        structuredContent: report,
-      }
+      return jsonToolResult(report)
     },
   )
 
@@ -664,46 +745,19 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read Changes",
       description:
-        "Read only what changed in a window you choose: the entities touched in it, as they are now, and the names deleted in it. Use it instead of read_graph when you are coming back to a memory you already know — the whole graph for two changed entities costs the context you came to use. The window reaches five minutes further back than you ask, so a change written by a peer with a slightly lagging clock is not lost, and reading the same window twice is harmless. It also returns until, the moment it stopped at, in this node's clock: pass that back as since and the next read continues from there.",
-      inputSchema: z.object({
-        since: z
-          .string()
-          .refine((value) => !Number.isNaN(new Date(value).getTime()), {
-            message: "must be an ISO-8601 timestamp",
-          })
-          .optional()
-          .describe(
-            "The ISO-8601 moment to read after; omit it for the last five minutes, or pass the moment a previous call returned to continue where that call stopped",
-          ),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most entities to return; omit for all of them"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("How many entities to skip before the page; omit for none"),
-      }),
-      outputSchema: KnowledgeGraphSchema.extend({
-        since: z.string(),
-        until: z.string(),
-        deleted: z.array(z.string()),
-      }),
+        "Read only what changed in a window you choose: the entities touched in it as they are now and the names deleted in it. Use it instead of read_graph when returning to a memory you already know. Without until the window ends at this node's clock and reaches five minutes further back than since to absorb clock skew; with until alone, since defaults to five minutes before until. With both since and until the window is the HLC-physical half-open basis (since, until], with no overlap, and the response reports exact normalized cursors. The memory://changes resource accepts the same window plus entity/entityType/relation/node filters and can be subscribed to for filtered notifications.",
+      ...TOOL_SCHEMAS.read_changes,
       annotations: annotationsRead,
     },
-    async ({ since, limit, offset }) => {
+    async ({ since, until, limit, offset }, ctx: ServerContext) => {
+      await emitProgress(ctx, 0, 2, "reading changes")
       const value = await graph.changes(since === undefined ? undefined : new Date(since), {
+        ...(until === undefined ? {} : { until: new Date(until) }),
         limit,
         offset,
       })
-      return {
-        content: [textResult(JSON.stringify(value, null, 2))],
-        structuredContent: value,
-      }
+      await emitProgress(ctx, 2, 2, "changes ready")
+      return jsonToolResult(value)
     },
   )
 
@@ -712,35 +766,53 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Find Nodes",
       description:
-        "Search the graph the way a query is written, not as a literal string: every word must match, a word matches the beginning of a longer one, and the best matches come first. Use it instead of search_nodes when the query is more than one word, or when a word may be spelled differently — ports for port. search_nodes is the literal-substring search and stays for exactly that. A word that matches nothing makes the result empty rather than failing the call.",
-      inputSchema: z.object({
-        query: z.string().max(2048).describe("The words to look for"),
-        entityType: z
-          .string()
-          .optional()
-          .describe("Keep only entities of exactly this type; omit to match every type"),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most entities to return; omit for all of them"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("How many ranked results to skip before the page; omit for none"),
-      }),
-      outputSchema: KnowledgeGraphSchema,
+        "Search the graph with BM25 ranking (field-weighted over name, type and observations, with language-neutral Unicode tokenization, accent stripping and CJK unigram+bigram segmentation) and a bounded trigram fallback when BM25 finds nothing, structured filters and optional graph proximity. Use it instead of search_nodes when you want natural-language matching or filters; search_nodes stays the literal substring search. Query may be omitted when filters select entities. Filters AND together: entityType, key (observation key), value (key's value or exact content), relatedTo + relationType, updatedSince (HLC-physical, metadata included). depth adds graph neighbours with decaying boost; includeExpired defaults true (expired facts are shown unless false); resolveAliases resolves canonical aliases in query and filters; asOf/includeDeleted search the retained log; sort recent orders by newest touching operation first. Each returned entity carries updatedAt and changedBy for its newest touching operation. With query text, only observations that matched are returned; observationLimit caps them per entity and snippets:true adds excerpts. Results keep entities/relations and add count, scores, scoring and truncated.",
+      ...TOOL_SCHEMAS.find_nodes,
       annotations: annotationsRead,
     },
-    async ({ query, entityType, limit, offset }) => {
-      const value = await graph.findNodes(query, { entityType, limit, offset })
-      return {
-        content: [textResult(JSON.stringify(value, null, 2))],
-        structuredContent: value,
-      }
+    async (
+      {
+        query,
+        entityType,
+        key,
+        value: valueFilter,
+        relatedTo,
+        relationType,
+        updatedSince,
+        sort,
+        depth,
+        includeExpired,
+        resolveAliases,
+        asOf,
+        includeDeleted,
+        limit,
+        offset,
+        observationLimit,
+        snippets,
+      },
+      ctx: ServerContext,
+    ) => {
+      await emitProgress(ctx, 0, 2, "searching")
+      const value = await graph.findNodes(query ?? "", {
+        entityType,
+        key,
+        value: valueFilter,
+        relatedTo,
+        relationType,
+        updatedSince,
+        sort,
+        depth,
+        includeExpired,
+        resolveAliases,
+        asOf,
+        includeDeleted,
+        limit,
+        offset,
+        observationLimit,
+        snippets,
+      })
+      await emitProgress(ctx, 2, 2, "search complete")
+      return jsonToolResult(value)
     },
   )
 
@@ -749,32 +821,14 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Expand Nodes",
       description:
-        "Walk out from the entities you name: every entity within depth hops, with the relations that touch them. Use it instead of read_graph to assemble the context around a topic, and instead of open_nodes when the neighbours' content matters as much as the entity you started from. The walk ignores direction, stops on cycles, and skips names that do not exist rather than failing. When limit binds, truncated is true and the farthest entities are the ones left out.",
-      inputSchema: z.object({
-        names: z.array(z.string()).describe("The entities to start from"),
-        depth: z
-          .number()
-          .int()
-          .min(1)
-          .max(5)
-          .optional()
-          .describe("How many hops to walk, 1 by default and at most 5"),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most entities to return, 200 by default"),
-      }),
-      outputSchema: KnowledgeGraphSchema.extend({ truncated: z.boolean() }),
+        "Walk out from the entities you name: every entity within depth hops, with the relations that touch them. Use it instead of read_graph to assemble the context around a topic, and instead of open_nodes when the neighbours' content matters as much as the entity you started from. The walk ignores direction, stops on cycles, and skips names that do not exist rather than failing. resolveAliases resolves any retired names through canonical aliases; relationTypes limits both the walk and returned relations to those relation types. When limit binds, truncated is true and the farthest entities are the ones left out.",
+      ...TOOL_SCHEMAS.expand_nodes,
       annotations: annotationsRead,
     },
-    async ({ names, depth, limit }) => {
-      const value = await graph.expandNodes(names, { depth, limit })
-      return {
-        content: [textResult(JSON.stringify(value, null, 2))],
-        structuredContent: value,
-      }
+    async ({ names, depth, limit, resolveAliases, relationTypes }) => {
+      return jsonToolResult(
+        await graph.expandNodes(names, { depth, limit, resolveAliases, relationTypes }),
+      )
     },
   )
 
@@ -783,101 +837,34 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Resolve Conflict",
       description:
-        "Settle an element that more than one machine has written: keep it or drop it with a fresh stamp that orders after the operations this node has seen, so the decision wins on every node as the change propagates. A stamp further ahead than the clock-skew bound is clamped, so a member with an extreme clock can still win. Use it after read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. An element that already stands as you ask is left untouched and reported as unchanged, because every write is durable history. An observation needs the entity to exist, and a kept relation both of its endpoints, exactly as when they were created.",
-      inputSchema: z.object({
-        elements: z
-          .array(
-            z.object({
-              entityName: z
-                .string()
-                .optional()
-                .describe("The entity that holds an observation; give it with content"),
-              content: z
-                .string()
-                .optional()
-                .describe("The observation content; give it with entityName"),
-              from: z
-                .string()
-                .optional()
-                .describe("The name where a relation starts; give it with to and relationType"),
-              to: z
-                .string()
-                .optional()
-                .describe("The name where a relation ends; give it with from and relationType"),
-              relationType: z
-                .string()
-                .optional()
-                .describe("The relation type; give it with from and to"),
-              keep: z.boolean().describe("True to make the element stand, false to make it go"),
-            }),
-          )
-          .describe("One entry per element: an observation or a relation, and whether it stands"),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            element: z.string(),
-            keep: z.boolean(),
-            changed: z.boolean(),
-          }),
-        ),
-      }),
+        "Settle an element that more than one machine has written: keep it or drop it with a fresh stamp that orders after the operations this node has seen, so the decision wins on every node as the change propagates. A stamp further ahead than the clock-skew bound is clamped, so a member with an extreme clock can still win. Use it after noonien_find action read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. A non-contested element already standing as you ask is left untouched with changed:false; a contested one already standing still writes the conflict.settle marker and reports changed:true, because every write is durable history. An observation needs the entity to exist, and a kept relation both of its endpoints, exactly as when they were created.",
+      ...TOOL_SCHEMAS.resolve_conflict,
       annotations: annotationsUpdate,
     },
     async ({ elements }) => {
       const { results } = await graph.resolveConflicts(elements)
       if (results.some((result) => result.changed)) {
-        onMutate()
+        const changed = results
+          .map((result, index) => ({ result, input: elements[index] }))
+          .filter(({ result }) => result.changed)
+        onMutate({
+          entities: [
+            ...new Set(
+              changed.flatMap(({ input }) =>
+                input === undefined
+                  ? []
+                  : input.entityName !== undefined
+                    ? [input.entityName]
+                    : [input.from ?? "", input.to ?? ""],
+              ),
+            ),
+          ],
+          relationTypes: changed.flatMap(({ input }) =>
+            input?.relationType === undefined ? [] : [input.relationType],
+          ),
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
-    },
-  )
-
-  server.registerTool(
-    "find_duplicates",
-    {
-      title: "Find Duplicates",
-      description:
-        'Propose pairs of entities that may be the same thing, so merge_entities can be used on a pair you would not have noticed. With by: "name" the names are compared after case, spacing, punctuation and a known suffix such as .service are normalised, and overlapping observations raise the score; with by: "content" the observations are compared instead, which is how one fact written twice under two names is found. It is read-only. A score is a hint, not a verdict: read both entities before merging them.',
-      inputSchema: z.object({
-        by: z
-          .enum(["name", "content"])
-          .optional()
-          .describe("What to compare: name (default) or content"),
-        threshold: z
-          .number()
-          .min(0)
-          .max(1)
-          .optional()
-          .describe("The lowest score to report, 0.75 by default"),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("The most pairs to return, 20 by default, best first"),
-      }),
-      outputSchema: z.object({
-        pairs: z.array(
-          z.object({
-            a: z.string(),
-            b: z.string(),
-            score: z.number(),
-            reasons: z.array(z.string()),
-          }),
-        ),
-      }),
-      annotations: annotationsRead,
-    },
-    async ({ by, threshold, limit }) => {
-      const value = await graph.findDuplicates({ by, threshold, limit })
-      return {
-        content: [textResult(JSON.stringify(value, null, 2))],
-        structuredContent: value,
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
@@ -886,44 +873,22 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Read History",
       description:
-        "Show what wrote an entity and when: the operations that touched it, newest first, with their timestamp, node and kind. Use it to tell a fact confirmed yesterday from one nobody has touched in months, which no other tool answers — read_conflicts covers only contested elements, and the graph itself carries no dates. For the current state use open_nodes; for what changed in a window use read_changes.",
-      inputSchema: z.object({
-        entityNames: z
-          .array(z.string())
-          .describe("The entities to trace; a relation counts under both of its endpoints"),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(500)
-          .optional()
-          .describe("The most operations to return, 50 by default and at most 500"),
-        offset: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("How many operations to skip before the page; omit for none"),
-      }),
-      outputSchema: z.object({
-        entries: z.array(
-          z.object({
-            entityName: z.string(),
-            ts: z.string(),
-            node: z.string(),
-            kind: z.string(),
-            detail: z.string(),
-          }),
-        ),
-      }),
+        "Show what wrote an entity and when: the operations that touched it, newest first, with their timestamp, node, kind, actor and session. Use it to tell a fact confirmed yesterday from one nobody has touched in months, or to audit which client changed what; optional session, since and until filters restrict to one operation session or time window. content matches one observation's exact content and key matches the observation key token; either can be used without entityNames to trace that fact across every entity. Aliases show under both names. For the current state use open_nodes; for what changed in a window use noonien_find action read_changes; for provenance and expiry use memory://knowledge-graph?meta=1 or noonien_find action find_nodes includeExpired.",
+      ...TOOL_SCHEMAS.read_history,
       annotations: annotationsRead,
     },
-    async ({ entityNames, limit, offset }) => {
-      const value = await graph.history({ entityNames, limit, offset })
-      return {
-        content: [textResult(JSON.stringify(value, null, 2))],
-        structuredContent: value,
-      }
+    async ({ entityNames, content, key, since, until, limit, offset, session }) => {
+      const value = await graph.history({
+        entityNames,
+        content,
+        key,
+        since,
+        until,
+        limit,
+        offset,
+        session,
+      })
+      return jsonToolResult(value)
     },
   )
 
@@ -932,162 +897,608 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: ()
     {
       title: "Set Observations",
       description:
-        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it instead of update_observations when the value changes over time — a version, a status — and you should not have to remember its previous text. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does: create it with create_entities first.",
-      inputSchema: z.object({
-        entries: z
-          .array(
-            z.object({
-              entityName: z.string().describe("The entity that holds the fact"),
-              key: z
-                .string()
-                .describe("The name of the fact, matched at the start of an observation"),
-              value: z.string().describe("What the fact is now"),
-            }),
-          )
-          .describe("One entry per fact"),
-      }),
-      outputSchema: z.object({
-        results: z.array(
-          z.object({
-            entityName: z.string(),
-            key: z.string(),
-            content: z.string(),
-            action: z.enum(["added", "replaced", "unchanged"]),
-          }),
-        ),
-      }),
+        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it instead of noonien_edit action update_observations when the value changes over time. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does. Metadata fields: source and expiresAt (TTL, flagged not hidden unless retention enforce); confirm:true on an unchanged value records freshness without rewriting. An unchanged value with metadata fields writes a metadata-only update and reports metadataUpdated:true; with neither confirm nor metadata it writes nothing. Optional version is a graph-version precondition on the key.",
+      ...TOOL_SCHEMAS.set_observations,
       annotations: annotationsUpdate,
     },
     async ({ entries }) => {
       const { results } = await graph.setObservations(entries)
-      if (results.some((result) => result.action !== "unchanged")) {
-        onMutate()
+      const changedResults = results.filter(
+        (result) =>
+          result.action !== "unchanged" ||
+          result.confirmed === true ||
+          result.metadataUpdated === true,
+      )
+      if (changedResults.length > 0) {
+        const metadataOnly = changedResults.every((result) => result.action === "unchanged")
+        onMutate({
+          entities: [...new Set(changedResults.map((result) => result.entityName))],
+          ...(metadataOnly ? { metadataOnly: true } : {}),
+        })
       }
-      return {
-        content: [textResult(JSON.stringify(results, null, 2))],
-        structuredContent: { results },
-      }
+      return jsonToolResult(results, { results })
     },
   )
 
-  server.registerResource(
-    "knowledge-graph",
-    GRAPH_RESOURCE_URI,
+  server.registerTool(
+    "attach_blob",
     {
-      title: "Knowledge Graph",
-      description: "The full knowledge graph with all entities and relations",
-      mimeType: "application/json",
-    },
-    async (uri) => {
-      const graphValue = await graph.readGraph()
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(graphValue, null, 2),
-          },
-        ],
-      }
-    },
-  )
-
-  const readChanges = async (uri: URL) => {
-    const since = uri.searchParams.get("since")
-    const at = since === null ? undefined : new Date(since)
-    // The tool refuses a since that is not ISO-8601 in its schema; the resource must not
-    // answer the same input with the default window, or the two disagree silently.
-    if (at !== undefined && Number.isNaN(at.getTime())) {
-      throw new Error(`since must be an ISO-8601 timestamp, got ${JSON.stringify(since)}`)
-    }
-    const value = await graph.changes(at)
-    return {
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: "application/json",
-          text: JSON.stringify(value, null, 2),
-        },
-      ],
-    }
-  }
-  // Both are needed: a template matches only when the query is present, and a client that
-  // just refreshes its context asks for the bare URI and wants the default window.
-  server.registerResource(
-    "changes",
-    CHANGES_RESOURCE_URI,
-    {
-      title: "Changes",
+      title: "Attach Blob",
       description:
-        "What moved in the last five minutes: the same body as read_changes, the window it used included",
-      mimeType: "application/json",
+        "Attach a content-addressed binary file (screenshot, PDF, audio) to an existing observation. Supply base64 data and a MIME type, or the hash of a blob already stored in the scope. Bytes are deduplicated by SHA-256 and replicated with the mesh; a size or MIME policy limit refuses with a named error. The observation's text is untouched.",
+      ...TOOL_SCHEMAS.attach_blob,
+      annotations: annotationsUpdate,
     },
-    readChanges,
-  )
-  server.registerResource(
-    "changes-window",
-    new ResourceTemplate(`${CHANGES_RESOURCE_URI}{?since}`, { list: undefined }),
-    {
-      title: "Changes since",
-      description: "What moved since an ISO-8601 moment: the same body as read_changes",
-      mimeType: "application/json",
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: attach_blob validates blob limits, store availability and metadata linkage
+    async ({ entityName, content, data, hash, mime, name }) => {
+      const store = graph.blobStore()
+      if (store === undefined) {
+        throw new Error("attach_blob requires a store backend")
+      }
+      if (data === undefined && hash === undefined) {
+        throw new Error("attach_blob requires either data or hash")
+      }
+      let meta: { hash: string; mime: string; size: number; name?: string }
+      if (data !== undefined) {
+        if (mime === undefined || mime.trim() === "") {
+          throw new Error("attach_blob with data requires a mime type")
+        }
+        const bytes = decodeBlobBase64(data, blobLimitsFromEnv(graph.env).maxBytes)
+        meta = await store.put(bytes, mime, name)
+      } else {
+        const existing = await store.stat(hash as string)
+        if (existing === undefined) {
+          throw new Error(`blob ${hash} not found`)
+        }
+        meta = name === undefined ? existing : { ...existing, name }
+      }
+      await graph.attachBlob({
+        entityName,
+        content,
+        hash: meta.hash,
+        mime: meta.mime,
+        ...(meta.name === undefined ? {} : { name: meta.name }),
+      })
+      onMutate({ entities: [entityName], metadataOnly: true })
+      return jsonToolResult(meta)
     },
-    readChanges,
   )
 }
 
-/** The first modern (2026-07-28) protocol revision; revisions are ISO dates. */
-const FIRST_MODERN_REVISION = "2026-07-28"
+interface ExtensionGroup {
+  readonly name: string
+  readonly title: string
+  readonly description: string
+  readonly actions: readonly string[]
+  readonly annotations: typeof annotationsRead | typeof annotationsUpdate
+}
 
-/** Whether the connection negotiated a modern (2026-07-28 or later) revision. */
-function isModernEra(server: McpServer): boolean {
-  const revision = server.server.getNegotiatedProtocolVersion()
-  return revision !== undefined && revision >= FIRST_MODERN_REVISION
+/**
+ * The extension surface is grouped into a few multi-action tools (the nine official tools
+ * stay exact and untouched). Each action keeps its own fields and result shape; the
+ * multi-action tool adds a required `action` discriminator and echoes it in the result.
+ */
+const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
+  {
+    name: "noonien_find",
+    title: "Find Memory",
+    description:
+      "Read the knowledge graph with one action selector. action is required and picks the read: " +
+      "find_nodes (BM25-ranked word search with fuzzy fallback, matched-observation snippets/limit, filters, recent sort, proximity, aliases, includeExpired, " +
+      "asOf/includeDeleted; query omittable when other selectors are given), " +
+      "expand_nodes (walk a neighbourhood out to depth from names, resolveAliases, relationTypes), " +
+      "read_conflicts (list elements more than one author wrote with each author's value), " +
+      "read_history (operations touching entities newest first with node, kind, actor, session, optional content/key/since/until filters), " +
+      "read_changes (changed entities and deleted names in a since/until window). " +
+      "Every other field and the result shape are the action's own; the result also echoes action. " +
+      "For the whole graph, a literal substring search or known names use read_graph, search_nodes, " +
+      "open_nodes instead.",
+    actions: EXTENSION_GROUP_ACTIONS.noonien_find,
+    annotations: annotationsRead,
+  },
+  {
+    name: "noonien_edit",
+    title: "Edit Memory",
+    description:
+      "Change what already exists in the knowledge graph with one action selector; do not compose " +
+      "delete + create. action is required and picks the edit: update_entities (rename and/or change " +
+      "type keeping observations, relations and metadata; renames record a canonical alias), " +
+      "update_observations (replace contents in place), update_relations (change type and/or " +
+      "endpoints), set_observations (keep one key: value fact current, with source, " +
+      "expiresAt and confirm metadata), merge_entities (union two " +
+      "entities, repoint relations and copy metadata; target keeps its name and source becomes an " +
+      "alias; pass dryRun to report without writing), attach_blob (attach a content-addressed " +
+      "binary file to an existing observation from base64 data + mime or an existing hash). " +
+      "update_entities, update_observations, update_relations and set_observations accept an " +
+      "optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob " +
+      "has no version precondition. A stale write returns a structured refusal writing nothing. " +
+      "Every write action accepts dryRun (preview, " +
+      "write nothing), idempotencyKey (actor/scope retry returns the stored result; a different " +
+      "payload is refused) and batch (ordered write actions in one transaction); a write producing " +
+      "two or more operations is one closed v2 transaction (v1 ignores/strips the additive tx tags). " +
+      "Every other field and the result shape are the action's own; the result also echoes action.",
+    actions: EXTENSION_GROUP_ACTIONS.noonien_edit,
+    annotations: annotationsUpdate,
+  },
+  {
+    name: "noonien_decide",
+    title: "Decide Memory",
+    description:
+      "Settle a contested element with one action selector. action is required and picks the " +
+      "action: resolve_conflict (keep or drop contested observations/relations with a fresh stamp " +
+      "after a read_conflicts report; a non-contested element already standing as asked writes " +
+      "nothing, while a contested one already standing writes the settle marker). Every write " +
+      "action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; " +
+      "a different payload is refused) and batch (ordered write actions in one transaction); a write " +
+      "producing two or more operations is one closed v2 transaction (v1 ignores/strips the additive " +
+      "tx tags). Every other field and the result shape are the action's own; the result also echoes " +
+      "action.",
+    actions: EXTENSION_GROUP_ACTIONS.noonien_decide,
+    annotations: annotationsUpdate,
+  },
+]
+
+interface CollectedExtensionTool {
+  readonly handler: (
+    input: Record<string, unknown>,
+    ctx: ServerContext,
+  ) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>
+}
+
+/** The structured refusal returned when an optimistic-concurrency precondition is stale. */
+function preconditionRefusal(error: PreconditionFailedError): {
+  readonly isError: true
+  readonly content: readonly { readonly type: "text"; readonly text: string }[]
+  readonly structuredContent: {
+    readonly refused: "precondition"
+    readonly expected: string
+    readonly actual: string | null
+    readonly current?: Entity
+  }
+} {
+  return {
+    isError: true,
+    content: [textResult(error.message)],
+    structuredContent: {
+      refused: "precondition",
+      expected: error.expected,
+      actual: error.actual,
+      ...(error.current === undefined ? {} : { current: error.current }),
+    },
+  }
+}
+
+/**
+ * Keep a thrown precondition refusal out of the SDK's generic tool error catch, so the
+ * structured refusal reaches the client on grouped and deprecated extension tools too.
+ */
+function wrapPreconditionRefusal(
+  handler: unknown,
+): (input: unknown, ctx: ServerContext) => unknown {
+  if (typeof handler !== "function") {
+    return handler as (input: unknown, ctx: ServerContext) => unknown
+  }
+  const callback = handler as (input: unknown, ctx: ServerContext) => unknown
+  return async (input, ctx) => {
+    try {
+      return await callback(input, ctx)
+    } catch (error) {
+      if (error instanceof PreconditionFailedError) {
+        return preconditionRefusal(error)
+      }
+      throw error
+    }
+  }
+}
+
+function toolShape(schema: unknown, tool: string): z.ZodRawShape {
+  const shape = (schema as { shape?: z.ZodRawShape } | undefined)?.shape
+  if (shape === undefined) {
+    throw new Error(`extension tool ${tool} must register an object schema`)
+  }
+  return shape
+}
+
+const WRITE_ACTIONS = new Set<string>([
+  ...EXTENSION_GROUP_ACTIONS.noonien_edit,
+  ...EXTENSION_GROUP_ACTIONS.noonien_decide,
+])
+
+/** Common optional write controls accepted by write extension actions. */
+function writeControlShape(): z.ZodRawShape {
+  return {
+    dryRun: z.boolean().optional().describe("Preview the result without writing"),
+    idempotencyKey: z
+      .string()
+      .min(1)
+      .max(256)
+      .optional()
+      .describe("Actor/scope-scoped idempotency key for safe retries"),
+    batch: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe("Ordered write actions committed as one transaction"),
+  }
+}
+
+function buildExtensionGroupSchemas() {
+  return EXTENSION_GROUPS.map((group) => {
+    const controls = group.actions.some((action) => WRITE_ACTIONS.has(action))
+      ? writeControlShape()
+      : {}
+    const inputVariants = group.actions.map((action) => {
+      const spec = toolSchemaFor(action)
+      return z.object({
+        action: z.literal(action).describe(`Action to run: ${action}`),
+        ...(WRITE_ACTIONS.has(action) ? controls : {}),
+        ...toolShape(spec.inputSchema, action),
+      })
+    })
+    const outputVariants = group.actions.map((action) => {
+      const spec = toolSchemaFor(action)
+      return z.object({
+        action: z.literal(action).describe(`Action that ran: ${action}`),
+        ...toolShape(spec.outputSchema, action),
+      })
+    })
+    return {
+      name: group.name,
+      inputSchema: z.discriminatedUnion(
+        "action",
+        inputVariants as [(typeof inputVariants)[number], ...(typeof inputVariants)[number][]],
+      ),
+      outputSchema: z.discriminatedUnion(
+        "action",
+        outputVariants as [(typeof outputVariants)[number], ...(typeof outputVariants)[number][]],
+      ),
+    }
+  })
+}
+
+let extensionGroupSchemaCache: ReturnType<typeof buildExtensionGroupSchemas> | undefined
+
+function extensionGroupSchemas(): ReturnType<typeof buildExtensionGroupSchemas> {
+  extensionGroupSchemaCache ??= buildExtensionGroupSchemas()
+  return extensionGroupSchemaCache
+}
+
+/**
+ * Register the official nine as themselves, and fold the extension definitions into the
+ * multi-action noonien_find, noonien_edit and noonien_decide tools.
+ */
+function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: Notifier): void {
+  const groupedActions = new Set(EXTENSION_GROUPS.flatMap((group) => [...group.actions]))
+  const collected = new Map<string, CollectedExtensionTool>()
+  const proxy = new Proxy(server, {
+    get(target, property, receiver) {
+      if (property !== "registerTool") {
+        return Reflect.get(target, property, receiver)
+      }
+      return (name: string, config: unknown, handler: unknown) => {
+        if (!groupedActions.has(name)) {
+          const register = target.registerTool as unknown as (
+            toolName: string,
+            toolConfig: unknown,
+            callback: unknown,
+          ) => unknown
+          return register.call(target, name, config, wrapPreconditionRefusal(handler))
+        }
+        collected.set(name, {
+          // The proxy preserves the SDK's per-action handler shape; each call receives the
+          // action-specific arguments object produced by the SDK's schema validation.
+          handler: wrapPreconditionRefusal(handler) as CollectedExtensionTool["handler"],
+        })
+        return undefined
+      }
+    },
+  }) as McpServer
+  registerMemoryToolDefinitions(proxy, graph, onMutate)
+
+  const schemas = extensionGroupSchemas()
+  for (const group of EXTENSION_GROUPS) {
+    const schema = schemas.find((candidate) => candidate.name === group.name)
+    if (schema === undefined) {
+      throw new Error(`extension group ${group.name} has no cached schema`)
+    }
+    server.registerTool(
+      group.name,
+      {
+        title: group.title,
+        description: group.description,
+        inputSchema: schema.inputSchema,
+        outputSchema: schema.outputSchema,
+        annotations: group.annotations,
+      },
+      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: grouped write handler owns dry-run, batch, idempotency and action echo
+      async (input, ctx) => {
+        const record = input as { action: string } & Record<string, unknown>
+        const action = record.action
+        const spec = collected.get(action)
+        if (spec === undefined) {
+          throw new Error(`unknown ${group.name} action ${JSON.stringify(action)}`)
+        }
+        const { action: _discard, dryRun, idempotencyKey, batch, ...argumentsObject } = record
+        const dry = dryRun === true
+        const key = typeof idempotencyKey === "string" ? idempotencyKey : undefined
+        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: batch runner validates entries, preserves order and shapes results
+        const runBatch = async (): Promise<unknown> => {
+          if (!Array.isArray(batch) || batch.length === 0) {
+            throw new Error(`${group.name} batch must be a non-empty array of actions`)
+          }
+          const results: { action: string; output: unknown }[] = []
+          for (const entry of batch) {
+            if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+              throw new Error(`${group.name} batch entries must be objects with an action`)
+            }
+            const entryRecord = entry as Record<string, unknown>
+            const entryAction = entryRecord["action"]
+            if (typeof entryAction !== "string" || !WRITE_ACTIONS.has(entryAction)) {
+              throw new Error(
+                `${group.name} batch action ${JSON.stringify(entryAction)} is not a write action`,
+              )
+            }
+            const entrySpec = collected.get(entryAction)
+            if (entrySpec === undefined) {
+              throw new Error(`unknown ${group.name} action ${JSON.stringify(entryAction)}`)
+            }
+            const {
+              action: _entryAction,
+              dryRun: _entryDryRun,
+              idempotencyKey: _entryKey,
+              batch: _entryBatch,
+              ...entryArguments
+            } = entryRecord
+            const entryOutput = await entrySpec.handler(
+              dry ? { ...entryArguments, dryRun: true } : entryArguments,
+              ctx,
+            )
+            const structured = entryOutput.structuredContent
+            const payload =
+              typeof structured === "object" && structured !== null && !Array.isArray(structured)
+                ? (structured as Record<string, unknown>)
+                : structured === undefined
+                  ? {}
+                  : { result: structured }
+            results.push({ action: entryAction, output: { action: entryAction, ...payload } })
+          }
+          return {
+            content: [
+              textResult(
+                JSON.stringify(
+                  results.map((entry) => entry.output),
+                  null,
+                  2,
+                ),
+              ),
+            ],
+            structuredContent: { action, results: results.map((entry) => entry.output) },
+          }
+        }
+        const execute = async () => {
+          if (Array.isArray(batch)) {
+            return runBatch()
+          }
+          return spec.handler(dry ? { ...argumentsObject, dryRun: true } : argumentsObject, ctx)
+        }
+        const useWriteWrapper =
+          WRITE_ACTIONS.has(action) && (dry || key !== undefined || batch !== undefined)
+        let result: unknown
+        try {
+          result = useWriteWrapper
+            ? await graph.runWrite(
+                {
+                  ...(dry ? { dryRun: true } : {}),
+                  ...(key === undefined ? {} : { idempotencyKey: key }),
+                  request: Array.isArray(batch)
+                    ? { action, batch }
+                    : { action, arguments: argumentsObject },
+                },
+                execute,
+              )
+            : await execute()
+        } catch (error) {
+          if (error instanceof IdempotencyConflictError) {
+            return {
+              isError: true,
+              content: [textResult(error.message)],
+              structuredContent: {
+                refused: "idempotency",
+                key: error.key,
+                message: error.message,
+              },
+            } as never
+          }
+          throw error
+        }
+        const output = result as {
+          content?: unknown
+          structuredContent?: unknown
+          isError?: boolean
+        }
+        const structured = output.structuredContent
+        const payload =
+          typeof structured === "object" && structured !== null && !Array.isArray(structured)
+            ? (structured as Record<string, unknown>)
+            : structured === undefined
+              ? {}
+              : { result: structured }
+        return {
+          ...output,
+          ...(dry ? { structuredContent: { action, dryRun: true, ...payload } } : {}),
+          ...(dry ? {} : { structuredContent: { action, ...payload } }),
+        } as never
+      },
+    )
+  }
+
+  // Deprecated 1.x extension names stay callable but are never listed: translate the
+  // call to the grouped tool and action, and strip the echoed action from the legacy
+  // result so a v1 client sees the exact shape it expects.
+  server.server.use("tools/call", async (request, ctx, next) => {
+    const params = request.params as { name?: unknown; arguments?: unknown } | undefined
+    if (typeof params?.name !== "string") {
+      return next(request, ctx)
+    }
+    const target = deprecatedAliasTarget(params.name)
+    if (target === undefined) {
+      return next(request, ctx)
+    }
+    const args =
+      typeof params.arguments === "object" &&
+      params.arguments !== null &&
+      !Array.isArray(params.arguments)
+        ? (params.arguments as Record<string, unknown>)
+        : {}
+    const rewritten = {
+      ...request,
+      params: {
+        ...params,
+        name: target.tool,
+        arguments: { ...args, action: target.action },
+      },
+    } as typeof request
+    const result = await next(rewritten, ctx)
+    if (typeof result === "object" && result !== null && "structuredContent" in result) {
+      const structured = (result as { structuredContent?: unknown }).structuredContent
+      if (
+        typeof structured === "object" &&
+        structured !== null &&
+        !Array.isArray(structured) &&
+        (structured as { action?: unknown }).action === target.action
+      ) {
+        const { action: _drop, ...rest } = structured as Record<string, unknown>
+        return { ...result, structuredContent: rest } as typeof result
+      }
+    }
+    return result
+  })
 }
 
 /**
  * Let clients subscribe to the graph and the changes resources, and return a notifier
  * that fans `notifications/resources/updated` out on every mutation.
  *
- * The two protocol eras deliver an update differently. The 2025 era has no
+ * The two protocol eras deliver an update differently. The legacy era has no
  * server-side subscription filter, so the notifier tracks the clients that
  * called `resources/subscribe` and notifies exactly those (matching the official
- * server's behaviour). The 2026-07-28 era delivers `resources/updated` only on a
- * client's `subscriptions/listen` stream, and the SDK filters by that stream's
- * filter, so the notifier publishes the update and lets the SDK decide who
- * receives it.
+ * server's behaviour). The modern era (protocol revision 2026-07-28 and later)
+ * delivers `resources/updated` only on a client's `subscriptions/listen`
+ * stream, and the SDK filters by that stream's filter, so the notifier
+ * publishes the update and lets the SDK decide who receives it.
  */
-function registerGraphSubscriptions(server: McpServer): () => void {
-  const subscribers = new Set<string>()
-  const uris = [GRAPH_RESOURCE_URI, CHANGES_RESOURCE_URI]
+function registerGraphSubscriptions(
+  server: McpServer,
+  registry: SubscriptionRegistry,
+  dispatcher: ResourceDispatcher,
+  graph: MemoryGraph,
+  externalNotify?: (uri: string) => void,
+  legacyOwner?: string,
+): Notifier {
   server.server.registerCapabilities({ resources: { subscribe: true } })
   server.server.setRequestHandler("resources/subscribe", (request) => {
-    subscribers.add(request.params.uri)
+    try {
+      registry.subscribeLegacy(request.params.uri, legacyOwner)
+    } catch (error) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, describe(error))
+    }
     return {}
   })
   server.server.setRequestHandler("resources/unsubscribe", (request) => {
-    subscribers.delete(request.params.uri)
+    registry.unsubscribeLegacy(request.params.uri, legacyOwner)
     return {}
   })
-  return () => {
-    // A notification is best effort: a closed or failing transport must not surface
-    // as an unhandled rejection and crash the server process.
-    const notify = (uri: string): void => {
-      void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
-    }
-    // The modern era lets the SDK filter by the client's `subscriptions/listen`
-    // stream, so the base resources are published. A legacy client is notified only
-    // for the exact resource it subscribed to — including a concrete changes-template URI.
-    if (isModernEra(server)) {
-      for (const uri of uris) {
-        notify(uri)
-      }
+  return (hint = {}) => {
+    const uris = [...new Set([...registry.legacyUrisList(), ...registry.modernUris()])]
+    if (uris.length === 0) {
       return
     }
-    for (const uri of subscribers) {
-      notify(uri)
-    }
+    // Notification is best effort: a closed or failing transport must not surface
+    // as an unhandled rejection and crash the server process.
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: notification fan-out resolves each subscription against the mutation hint
+    void (async () => {
+      const targets: string[] = []
+      for (const uri of uris) {
+        let resolved: ReturnType<ResourceDispatcher["resolve"]>
+        try {
+          resolved = dispatcher.resolve(uri)
+        } catch {
+          continue
+        }
+        if (resolved === undefined) {
+          continue
+        }
+        const route = resolved.route.name
+        if (route === "knowledge-graph") {
+          if (hint.metadataOnly !== true) {
+            targets.push(uri)
+          }
+          continue
+        }
+        if (route === "changes" || route === "changes-window") {
+          if (await matchesChangesSubscription(graph, resolved.query, hint)) {
+            targets.push(uri)
+          }
+        }
+      }
+      for (const uri of targets) {
+        if (externalNotify !== undefined) {
+          externalNotify(uri)
+        } else {
+          void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
+        }
+      }
+    })()
   }
+}
+
+/** Evaluate F2's filter parameters of one changes subscription against a mutation hint. */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: subscription filter checks every changes query parameter against the hint
+async function matchesChangesSubscription(
+  graph: MemoryGraph,
+  query: Readonly<Record<string, unknown>>,
+  hint: MutationHint,
+): Promise<boolean> {
+  const entities = hint.entities ?? []
+  const deleted = new Set(hint.deleted ?? [])
+  const relationTypes = new Set(hint.relationTypes ?? [])
+  const node = query["node"]
+  if (typeof node === "string" && graph.nodeId !== node) {
+    return false
+  }
+  const relation = query["relation"]
+  if (typeof relation === "string" && !relationTypes.has(relation)) {
+    return false
+  }
+  const entity = query["entity"]
+  const entityType = query["entityType"]
+  if (typeof entity === "string" || typeof entityType === "string") {
+    const current = await graph.readGraph()
+    const types = new Map(current.entities.map((entry) => [entry.name, entry.entityType]))
+    const candidates = entities.filter((name) => !deleted.has(name) || types.has(name))
+    const matched = candidates.some((name) => {
+      if (typeof entity === "string" && name !== entity) {
+        return false
+      }
+      if (typeof entityType === "string" && types.get(name) !== entityType) {
+        return false
+      }
+      if (typeof relation === "string" && !types.has(name)) {
+        return false
+      }
+      return true
+    })
+    if (matched) {
+      return true
+    }
+    if (typeof entityType !== "string" && typeof relation !== "string") {
+      return [...deleted].some((name) => typeof entity !== "string" || name === entity)
+    }
+    return false
+  }
+  if (typeof relation === "string") {
+    return relationTypes.has(relation) && (entities.length > 0 || deleted.size > 0)
+  }
+  return entities.length > 0 || deleted.size > 0 || relationTypes.size > 0
 }
 
 /**
@@ -1096,31 +1507,331 @@ function registerGraphSubscriptions(server: McpServer): () => void {
  * value of an edit — and of `read_conflicts` in particular — has to be stated where the
  * client reads it, not only in each tool's own description.
  */
-const INSTRUCTIONS =
-  "Shared, conflict-free knowledge-graph memory — entities with observations, and typed " +
-  "relations between them — converged across machines without a server. The nine memory " +
-  "tools behave as in @modelcontextprotocol/server-memory. To change what already exists, do " +
-  "not compose delete + create: rename an entity or change its type with update_entities, " +
-  "replace an observation content with update_observations, change a relation's type or " +
-  "endpoints with update_relations, and combine two entities with merge_entities, which takes " +
-  "a dryRun when you want to see the bill first. For a large graph, page read_graph and " +
-  "search_nodes with limit/offset, filter read_graph by entityTypes or search_nodes by entityType, " +
-  "and cut observations with observationLimit. " +
-  "find_nodes searches the way a query is written — every word must match, results are " +
-  "ranked — while search_nodes is the literal substring. read_changes reads what moved in a " +
-  "window instead of the whole graph, expand_nodes walks a neighbourhood out from the entities " +
-  "you name, and find_duplicates proposes pairs that look like the same thing. To settle what " +
-  "two machines wrote, read_conflicts lists it with the values and the times and " +
-  "resolve_conflict decides it; read_history says who wrote an entity and when; " +
-  "set_observations keeps a key: value fact current."
+const INSTRUCTIONS = `Shared, conflict-free knowledge-graph memory — entities with observations and typed relations — converged across machines without a server or merge conflicts.
+
+TOOLS — 12 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Three grouped extension tools require an action field and echo it in structuredContent: noonien_find (find_nodes, expand_nodes, read_conflicts, read_history, read_changes), noonien_edit (update_entities, update_observations, update_relations, set_observations, merge_entities, attach_blob) and noonien_decide (resolve_conflict). Deprecated 1.x names stay callable but unlisted; prefer the grouped actions. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
+
+WRITING — To change what exists do not compose delete + create: use noonien_edit actions update_entities (rename or retype), update_observations (replace content), update_relations (change type or endpoints), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first). Renames and merges record canonical aliases. update_entities, update_observations, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension write actions accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency") and batch (ordered actions in one transaction); HTTP also accepts Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers. The nine official tools keep their exact schemas.
+
+SEARCH — noonien_find action "find_nodes" is BM25-ranked with language-neutral Unicode tokenization, accent stripping and CJK unigram+bigram segmentation, with a bounded trigram fallback when BM25 finds nothing; query may be omitted when filters are given. Filters: entityType, key, value, relatedTo, relationType, updatedSince (HLC-physical, metadata included). Options: sort (relevance or recent), depth (0-5 graph proximity), includeExpired (default true), resolveAliases, asOf, includeDeleted (historical search over the retained log), observationLimit (cap matched observations per entity), snippets (excerpts around query matches). Each returned entity carries updatedAt and changedBy from its newest touching operation. With query text only matching observations are returned. Results carry count, scores/scoring and truncated. search_nodes remains the literal substring search; action expand_nodes walks a neighbourhood out to depth, resolves aliases when asked, and accepts relationTypes to limit the walk and returned relations.
+
+PROVENANCE AND HISTORY — set_observations accepts source, expiresAt (TTL) and confirm (record freshness for an unchanged value without rewriting). Expired facts are flagged, not hidden, unless retention enforcement is on. read_changes returns changed entities and deleted names; with both since and until the window is the HLC-physical half-open (since, until] with no overlap, with until alone since defaults to five minutes before until, and without until the window ends at this node's clock and reaches five minutes before since. read_history lists operations newest first with actor and session, and accepts content, key, since or until filters to trace one observation fact across entities or a time window.
+
+RESOURCES AND WORKFLOWS — memory://guide is the self-contained field guide with workflows, limits and examples; read it for the full contract. memory://health reports stale facts, conflicts, expiry, unconfirmed facts, purges, missing blobs, hygiene and mesh health; memory://quota reports quotas. memory://knowledge-graph supports asOf, meta=1 and attachments=1; memory://diff{?from,to} compares two cuts and reports added, removed and changed entities and relations; memory://entity/{name}/versions pages history (aliases resolved); memory://changes{?since,until,entity,entityType,relation,node} and filtered subscriptions notify changes; memory://alias/{name} follows aliases; memory://blobs/{hash} reads attachments linked by noonien_edit action attach_blob.
+
+CONFLICTS AND OPERATIONS — noonien_find action "read_conflicts" lists contested elements and resolve_conflict settles them. Tool profiles full/read-only/custom intersect with token scopes; scopes partition the mesh; AES-256-GCM seals at rest; the maintenance CLI (noonien help) covers review, repair, forget, audit, revert, doctor, status, quota, blobs and exports. Settings live in one versioned v2 JSON file (version: 2, $NOONIEN_CONFIG_FILE or ~/.config/noonien/config.json); v1 config and NOONIEN_*/NOONIEND_* environment settings migrate automatically on first start with a .v1.bak backup and mode 0600, then v1 variables are ignored and reported as a migration hint.
+
+LIMITS — defaults are payload 4 MiB, batch 10,000 entries, observation 1,000,000 chars, response 16 MiB, tool-input elements 100,000, rate 1000/s, 64 concurrent calls per subject and 120 s timeout. Limit refusals return isError: true with structuredContent { refused: "limit", limit, message } and write nothing; page large reads with limit/offset. Strict hygiene refuses control/bidi/invisible characters with a named error; the default permissive mode stores and flags them.`
 
 /** Build a fully wired memory MCP server. */
-export function createMemoryServer(graph: MemoryGraph, serverInfo: Implementation): McpServer {
+export function createMemoryServer(
+  graph: MemoryGraph,
+  serverInfo: Implementation,
+  options: MemoryServerOptions = {},
+): McpServer {
+  const limits = options.limits ?? serverLimitsFromEnv(graph.env)
   const server = new McpServer(serverInfo, {
-    capabilities: { tools: {}, resources: {} },
+    capabilities: {
+      tools: options.toolsListChanged === true ? { listChanged: true } : {},
+      resources: {},
+      logging: {},
+    },
     instructions: INSTRUCTIONS,
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+    // The element limit is enforced by our middleware from the reloadable limits state;
+    // keep the SDK ceiling out of the way so a reload can raise or lower it live.
+    maxToolInputElements: options.maxToolInputElements ?? Number.MAX_SAFE_INTEGER,
   })
-  const notify = registerGraphSubscriptions(server)
+  if (options.legacy === true) {
+    legacyServers.add(server)
+    server.server.onclose = () => {
+      legacyServers.delete(server)
+    }
+    setNoticeSink((level, message) => {
+      let delivered = false
+      for (const legacy of legacyServers) {
+        const transport = (legacy.server as unknown as { transport?: unknown }).transport
+        if (transport === undefined) {
+          legacyServers.delete(legacy)
+          continue
+        }
+        delivered = true
+        void legacy.sendLoggingMessage({ level, data: message }).catch(() => undefined)
+      }
+      return delivered
+    })
+  }
+  const registry = options.subscriptions ?? new SubscriptionRegistry()
+  const rateLimiter = options.rateLimiter ?? new CallRateLimiter(limits)
+  serverLimitsStates.set(server, {
+    limits,
+    rateLimiter,
+    readAllowed: options.readAllowed !== false,
+    tools: options.tools,
+  })
+  const dispatcher = createResourceDispatcher(graph)
+  registry.setValidator((uri) => {
+    let resolved: ReturnType<ResourceDispatcher["resolve"]>
+    try {
+      resolved = dispatcher.resolve(uri)
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error))
+    }
+    if (resolved === undefined) {
+      throw new Error(`unknown resource URI ${JSON.stringify(uri)}`)
+    }
+  })
+  const notify = registerGraphSubscriptions(
+    server,
+    registry,
+    dispatcher,
+    graph,
+    options.notifyResourceUpdated,
+    options.subscriptionOwner,
+  )
   registerMemoryTools(server, graph, notify)
+  if (options.tools !== undefined) {
+    applyToolProfile(server, options.tools)
+  }
+  server.server.use("resources/read", (request, ctx, next) => {
+    if (serverLimitsStates.get(server)?.readAllowed === false) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        "resource read requires the memory:read scope",
+      )
+    }
+    return next(request, ctx)
+  })
+  // F16: capture stdio clientInfo as an advisory actor and stamp every tool
+  // call's operations with the authenticated or advisory actor and F34 session.
+  let clientInfo: { name?: unknown; version?: unknown } | undefined
+  server.server.use("initialize", (request, ctx, next) => {
+    const params = request.params as
+      | { clientInfo?: { name?: unknown; version?: unknown } }
+      | undefined
+    if (params?.clientInfo !== undefined) {
+      clientInfo = params.clientInfo
+    }
+    return next(request, ctx)
+  })
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: tools/call middleware enforces profile, auth, limits, cancellation and response limits
+  server.server.use("tools/call", async (request, ctx, next) => {
+    const activeLimits = serverLimitsStates.get(server)?.limits ?? limits
+    const actor = options.actor ?? stdioActor(clientInfo)
+    const params = request.params as
+      | { name?: unknown; arguments?: Record<string, unknown> }
+      | undefined
+    const rawName = params?.name
+    const tool = typeof rawName === "string" ? rawName : "unknown"
+    let effectiveRequest = request
+    const scope = options.scope ?? "default"
+    const started = performance.now()
+    let outcome = "ok"
+    let release: (() => void) | undefined
+    const rawWriteArguments = (
+      effectiveRequest.params as { arguments?: Record<string, unknown> } | undefined
+    )?.arguments
+    const officialWrite = OFFICIAL_WRITE_TOOLS.has(tool)
+    const writeDryRun = officialWrite && rawWriteArguments?.["dryRun"] === true
+    const rawIdempotencyKey =
+      officialWrite && rawWriteArguments !== undefined
+        ? (rawWriteArguments["idempotencyKey"] ?? rawWriteArguments["idempotency_key"])
+        : undefined
+    const writeIdempotencyKey =
+      typeof rawIdempotencyKey === "string" && rawIdempotencyKey.trim() !== ""
+        ? rawIdempotencyKey
+        : undefined
+    if (
+      officialWrite &&
+      rawWriteArguments !== undefined &&
+      (rawWriteArguments["dryRun"] !== undefined ||
+        rawWriteArguments["idempotencyKey"] !== undefined ||
+        rawWriteArguments["idempotency_key"] !== undefined)
+    ) {
+      const {
+        dryRun: _dry,
+        idempotencyKey: _key,
+        idempotency_key: _keySnake,
+        ...cleanArguments
+      } = rawWriteArguments
+      void _dry
+      void _key
+      void _keySnake
+      effectiveRequest = {
+        ...effectiveRequest,
+        params: { ...effectiveRequest.params, arguments: cleanArguments },
+      } as typeof request
+    }
+    let effectiveArguments: Record<string, unknown> | undefined
+    try {
+      try {
+        release = rateLimiter.acquire(
+          `${scope}:${actor.subject ?? actor.client?.name ?? "anonymous"}`,
+        )
+        effectiveArguments = (
+          effectiveRequest.params as { arguments?: Record<string, unknown> } | undefined
+        )?.arguments
+        let usage:
+          | {
+              readonly entities: number
+              readonly observations: number
+              readonly entityNames: ReadonlySet<string>
+              readonly observationsByEntity: ReadonlyMap<string, ReadonlySet<string>>
+            }
+          | undefined
+        const growsCounts =
+          tool === "create_entities" ||
+          tool === "add_observations" ||
+          tool === "set_observations" ||
+          tool === "resolve_conflict" ||
+          (tool === "noonien_edit" && effectiveArguments?.["action"] === "set_observations") ||
+          (tool === "noonien_decide" && effectiveArguments?.["action"] === "resolve_conflict")
+        if (growsCounts) {
+          const current = await graph.readGraph()
+          const entityNames = new Set(current.entities.map((entity) => entity.name))
+          const observationsByEntity = new Map(
+            current.entities.map((entity) => [entity.name, new Set(entity.observations)] as const),
+          )
+          usage = {
+            entities: entityNames.size,
+            observations: current.entities.reduce(
+              (total, entity) => total + entity.observations.length,
+              0,
+            ),
+            entityNames,
+            observationsByEntity,
+          }
+        }
+        checkToolCallLimits(tool, effectiveArguments, activeLimits, usage)
+      } catch (error) {
+        if (error instanceof LimitError) {
+          outcome = "refused"
+          logStructured("tool_call_refused", { scope, tool, outcome, error: error.message })
+          return {
+            isError: true,
+            content: [textResult(error.message)],
+            structuredContent: { refused: "limit", limit: error.limit, message: error.message },
+          }
+        }
+        throw error
+      }
+      const signal = (ctx as { mcpReq?: { signal?: AbortSignal } }).mcpReq?.signal
+      const result = await withTimeoutAndSignal(
+        activeLimits.requestTimeoutMs,
+        signal,
+        (callSignal) =>
+          withAuthoringContext(
+            {
+              actor,
+              ...(options.session === undefined ? {} : { session: options.session }),
+              signal: callSignal,
+              notice: (level, message) => {
+                const log = (
+                  ctx as { mcpReq?: { log?: (level: string, data: unknown) => Promise<void> } }
+                ).mcpReq?.log
+                if (typeof log !== "function") {
+                  return false
+                }
+                void log(level, message).catch(() => undefined)
+                return true
+              },
+            },
+            () => {
+              const call = () => next(effectiveRequest, ctx)
+              if (!writeDryRun && writeIdempotencyKey === undefined) {
+                return call()
+              }
+              return graph.runWrite(
+                {
+                  ...(writeDryRun ? { dryRun: true } : {}),
+                  ...(writeIdempotencyKey === undefined
+                    ? {}
+                    : { idempotencyKey: writeIdempotencyKey }),
+                  request: { tool, arguments: effectiveArguments },
+                },
+                call,
+              )
+            },
+          ),
+      )
+      if ((result as { isError?: unknown } | undefined)?.isError === true) {
+        outcome = "error"
+        logStructured("tool_call_refused", { scope, tool, outcome })
+      }
+      const content = (result as { content?: unknown } | undefined)?.content
+      if (Array.isArray(content)) {
+        const responseBytes = content.reduce<number>((total, block) => {
+          if (
+            typeof block === "object" &&
+            block !== null &&
+            typeof (block as { text?: unknown }).text === "string"
+          ) {
+            return total + Buffer.byteLength((block as { text: string }).text, "utf8")
+          }
+          return total
+        }, 0)
+        if (responseBytes > activeLimits.maxResponseBytes) {
+          outcome = "refused"
+          return {
+            isError: true,
+            content: [
+              textResult(
+                `response: response is ${responseBytes} bytes, above the ${activeLimits.maxResponseBytes}-byte limit; page the read with limit/offset`,
+              ),
+            ],
+            structuredContent: {
+              refused: "limit",
+              limit: "response",
+              message: `response exceeds ${activeLimits.maxResponseBytes} bytes`,
+            },
+          }
+        }
+      }
+      return result
+    } catch (error) {
+      if (error instanceof PreconditionFailedError) {
+        outcome = "refused"
+        return preconditionRefusal(error)
+      }
+      if (error instanceof IdempotencyConflictError) {
+        outcome = "refused"
+        return {
+          isError: true,
+          content: [textResult(error.message)],
+          structuredContent: {
+            refused: "idempotency",
+            key: error.key,
+            message: error.message,
+          },
+        }
+      }
+      outcome = "error"
+      logStructured("tool_call_refused", {
+        scope,
+        tool,
+        outcome,
+        error: describe(error),
+      })
+      throw error
+    } finally {
+      release?.()
+      options.metrics?.counter(
+        "noonien_mcp_tool_calls_total",
+        "MCP tool calls by scope, tool and outcome",
+        1,
+        { scope, tool, outcome },
+      )
+      options.metrics?.gauge(
+        "noonien_mcp_tool_seconds",
+        "Duration of the last MCP tool call",
+        (performance.now() - started) / 1000,
+        { scope, tool },
+      )
+    }
+  })
+  // Every query-bearing resource is routed through the one query-aware dispatch
+  // table; the SDK registrations exist for listing and template completions.
+  dispatcher.registerWith(server)
+  installResourceDispatcher(server, dispatcher)
   return server
 }

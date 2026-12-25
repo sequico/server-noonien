@@ -23,8 +23,8 @@ export const RelationSchema = z.object({
 })
 
 export const KnowledgeGraphSchema = z.object({
-  entities: z.array(EntitySchema),
-  relations: z.array(RelationSchema),
+  entities: z.array(EntitySchema).describe("Entities in name order"),
+  relations: z.array(RelationSchema).describe("Relations touching the returned entities"),
 })
 
 export type Entity = z.infer<typeof EntitySchema>

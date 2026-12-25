@@ -45,6 +45,16 @@ describe("Metrics", () => {
     expect(metrics.render()).toContain('m{node="x",zone="a\\"b"} 1')
   })
 
+  it("drops labelled series matching a selector", () => {
+    const metrics = new Metrics()
+    metrics.gauge("g", "Gauge", 2, { kind: "missing-entity", scope: "default" })
+    metrics.gauge("g", "Gauge", 2, { kind: "missing-entity", scope: "other" })
+    expect(metrics.render()).toContain('g{kind="missing-entity",scope="default"} 2')
+    metrics.removeMatching("g", { scope: "default" })
+    expect(metrics.render()).not.toContain('scope="default"')
+    expect(metrics.render()).toContain('g{kind="missing-entity",scope="other"} 2')
+  })
+
   it("snapshots by name, labels included", () => {
     const metrics = new Metrics()
     metrics.counter("c", "Counter")

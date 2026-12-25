@@ -25,16 +25,24 @@ class FakeS3 implements S3Operations {
     return Promise.resolve(this.objects.get(key))
   }
 
-  head(key: string): Promise<{ version: string; size: number } | undefined> {
+  head(key: string): Promise<{ version: string; size: number; modifiedAt: number } | undefined> {
     const object = this.objects.get(key)
     return Promise.resolve(
       object === undefined
         ? undefined
-        : { version: object.version, size: Buffer.byteLength(object.content) },
+        : {
+            version: object.version,
+            size: Buffer.byteLength(object.content),
+            modifiedAt: object.modifiedAt ?? 0,
+          },
     )
   }
 
-  putConditional(key: string, content: string, version: string | undefined): Promise<boolean> {
+  putConditional(
+    key: string,
+    content: string | Uint8Array,
+    version: string | undefined,
+  ): Promise<boolean> {
     this.attempts += 1
     if (this.failConditionalTimes > 0) {
       this.failConditionalTimes -= 1
@@ -45,7 +53,20 @@ class FakeS3 implements S3Operations {
       return Promise.resolve(false)
     }
     this.versionCounter += 1
-    this.objects.set(key, { content, version: `v${this.versionCounter}` })
+    this.objects.set(key, {
+      content,
+      version: `v${this.versionCounter}`,
+      modifiedAt: Date.now(),
+    })
+    return Promise.resolve(true)
+  }
+
+  delete(key: string, version?: string): Promise<boolean> {
+    const current = this.objects.get(key)
+    if (current === undefined || (version !== undefined && current.version !== version)) {
+      return Promise.resolve(false)
+    }
+    this.objects.delete(key)
     return Promise.resolve(true)
   }
 
@@ -64,6 +85,33 @@ function backend(store: FakeS3): S3Backend {
 }
 
 describe("S3Backend", () => {
+  it("uses ListObjects metadata for shard stats and object listings without one HEAD per object", async () => {
+    const entries = [
+      { key: "noonien/n1.jsonl", version: "etag-1", size: 12, modifiedAt: 100 },
+      { key: "noonien/n2.jsonl", version: "etag-2", size: 34, modifiedAt: 200 },
+      { key: "noonien/state/a.json", version: "etag-3", size: 2, modifiedAt: 300 },
+    ]
+    const operations: S3Operations = {
+      list: () => Promise.reject(new Error("list() should not be called when listEntries exists")),
+      listEntries: (prefix) =>
+        Promise.resolve(entries.filter((entry) => entry.key.startsWith(prefix))),
+      getVersioned: () => Promise.resolve(undefined),
+      head: () => Promise.reject(new Error("head() should not be called for listings")),
+      putConditional: () => Promise.resolve(true),
+      delete: () => Promise.resolve(true),
+    }
+    const backend = new S3Backend("noonien/", () => Promise.resolve(operations))
+    expect(await backend.listShardStats()).toEqual([
+      { name: "n1.jsonl", stat: { token: "etag-1", size: 12 } },
+      { name: "n2.jsonl", stat: { token: "etag-2", size: 34 } },
+    ])
+    expect(await backend.listObjects("")).toEqual([
+      { key: "n1.jsonl", token: "etag-1", size: 12, modifiedAt: 100 },
+      { key: "n2.jsonl", token: "etag-2", size: 34, modifiedAt: 200 },
+      { key: "state/a.json", token: "etag-3", size: 2, modifiedAt: 300 },
+    ])
+  })
+
   it("lists shards relative to the prefix", async () => {
     const store = new FakeS3()
     store.seed("noonien/n1.jsonl", "")
@@ -120,6 +168,21 @@ describe("S3Backend", () => {
     await s3.replace("n1.jsonl", "b\n", "a\n")
     expect(await s3.read("n1.jsonl")).toBe("b\n")
     await expect(s3.replace("n1.jsonl", "c\n", "a\n")).rejects.toThrow(/changed during compaction/)
+  })
+
+  it("stores binary objects with modified time and conditional delete", async () => {
+    const store = new FakeS3()
+    const s3 = backend(store)
+    const bytes = new Uint8Array([0, 255, 1, 254])
+    await s3.putObject("blobs/abc", bytes, undefined)
+    const read = await s3.getObject("blobs/abc")
+    expect(read?.bytes).toEqual(bytes)
+    expect(read?.modifiedAt).toBeGreaterThan(0)
+    const list = await s3.listObjects("blobs/")
+    expect(list[0]?.modifiedAt).toBeGreaterThan(0)
+    await expect(s3.deleteObject("blobs/abc", "wrong")).rejects.toThrow(/changed/)
+    await s3.deleteObject("blobs/abc", read?.token)
+    expect(await s3.getObject("blobs/abc")).toBeUndefined()
   })
 
   it("converges across two nodes on a shared bucket", async () => {

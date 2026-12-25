@@ -103,7 +103,7 @@ describe("Candidates", () => {
     const candidates = new Candidates(30_000, 300_000)
     candidates.add(["a:1", "b:2"])
     expect(candidates.size).toBe(2)
-    candidates.adopted("a:1")
+    candidates.adopted("a:1", "a")
     expect(candidates.size).toBe(1)
     expect(candidates.due(0)).toEqual(["b:2"])
   })
@@ -138,11 +138,31 @@ describe("Candidates", () => {
     expect(candidates.due(330_000)).toEqual(["a:1"])
   })
 
-  it("never re-adds an adopted address", () => {
+  it("never re-adds an adopted address while its member is known", () => {
     const candidates = new Candidates(30_000, 300_000)
     candidates.add(["a:1"])
-    candidates.adopted("a:1")
+    candidates.adopted("a:1", "a")
+    candidates.retainKnown([{ node: "a", address: "a:1" }], "self")
     candidates.add(["a:1"])
+    expect(candidates.size).toBe(0)
+  })
+
+  it("probes an adopted address again after its member is forgotten", () => {
+    const candidates = new Candidates(30_000, 300_000)
+    candidates.add(["a:1"])
+    candidates.adopted("a:1", "a")
+    candidates.retainKnown([], "self")
+    candidates.add(["a:1"])
+    expect(candidates.size).toBe(1)
+    expect(candidates.due(0)).toEqual(["a:1"])
+  })
+
+  it("keeps the local node's adopted address resolved", () => {
+    const candidates = new Candidates(30_000, 300_000)
+    candidates.add(["self:1"])
+    candidates.adopted("self:1", "self")
+    candidates.retainKnown([], "self")
+    candidates.add(["self:1"])
     expect(candidates.size).toBe(0)
   })
 

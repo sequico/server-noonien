@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe } from "../diagnostics.js"
+import { isOwnShardNode, ownShardNodes } from "../layout.js"
 import {
   computeDigest,
   differingBuckets,
@@ -11,7 +12,13 @@ import {
   supportsDigest,
 } from "./digest.js"
 import type { Membership } from "./membership.js"
-import type { PeerInfoDto, ShardSummaryDto } from "./protocol.js"
+import {
+  hasCapability,
+  type PeerInfoDto,
+  SCOPES_CAPABILITY,
+  type ShardSummaryDto,
+  SNAPSHOTS_CAPABILITY,
+} from "./protocol.js"
 import type { ReplicaStore } from "./replica.js"
 import { type PeerTransport, UnreachableError } from "./transport.js"
 import type { PeerEntry, ShardState } from "./types.js"
@@ -41,6 +48,10 @@ export interface SyncOptions {
   readonly onDigest?: () => void
   /** Node ids whose shards are never pulled — a revoked or departed peer's replica. */
   readonly ignored?: ReadonlySet<string>
+  /** F5 scope to exchange; absent means the default scope (the v1 wire shape). */
+  readonly scope?: string | undefined
+  /** F12: replica shards detected as corrupt, to replace fully ignoring max seq. */
+  readonly forceReplace?: ReadonlySet<string> | undefined
 }
 
 interface ReconcileInput {
@@ -49,6 +60,9 @@ interface ReconcileInput {
   readonly local: ReadonlyMap<string, ShardState>
   readonly remote: ReadonlyMap<string, ShardState>
   readonly ignored: ReadonlySet<string> | undefined
+  readonly scope?: string | undefined
+  readonly forceReplace?: ReadonlySet<string> | undefined
+  readonly snapshots?: boolean | undefined
 }
 
 interface Exchange {
@@ -82,11 +96,14 @@ function peerKnowledge(
   remote: ReadonlyMap<string, ShardState>,
 ): Map<string, number> {
   const shards = new Map([...remote].map(([node, state]) => [node, state.maxSeq]))
-  const own = local.get(replica.ownNode)
-  if (own !== undefined) {
-    const reported = remote.get(replica.ownNode) ?? { maxSeq: -1, generation: 0 }
+  for (const node of ownShardNodes(replica.ownNode)) {
+    const own = local.get(node)
+    if (own === undefined) {
+      continue
+    }
+    const reported = remote.get(node) ?? { maxSeq: -1, generation: 0 }
     if (!isSuperseded(own, reported)) {
-      shards.set(replica.ownNode, Math.max(shards.get(replica.ownNode) ?? -1, own.maxSeq))
+      shards.set(node, Math.max(shards.get(node) ?? -1, own.maxSeq))
     }
   }
   return shards
@@ -115,7 +132,12 @@ export async function syncWith(
   options: SyncOptions = {},
 ): Promise<SyncResult> {
   try {
+    const t0 = Date.now()
     const info = await transport.info()
+    const t1 = Date.now()
+    if (info.now !== undefined) {
+      membership.sampleClock(info.node, info.now, t0, t1)
+    }
     if (info.node !== peer.node) {
       // The address serves a different node than the entry claimed: the entry is
       // spoofed or stale, so drop it rather than trust it.
@@ -128,19 +150,52 @@ export async function syncWith(
         error: `peer at ${transport.address} is ${info.node}, not ${peer.node}`,
       }
     }
-    membership.merge([{ node: info.node, address: transport.address, version: info.version }], true)
+    membership.merge(
+      [
+        {
+          node: info.node,
+          address: transport.address,
+          version: info.version,
+          capabilities: info.capabilities,
+          ...(info.scopes === undefined ? {} : { scopes: info.scopes }),
+        },
+      ],
+      true,
+    )
+    const scope = options.scope ?? "default"
+    if (scope !== "default") {
+      const advertised = info.scopes ?? []
+      if (!hasCapability(info, SCOPES_CAPABILITY) || !advertised.includes(scope)) {
+        // The peer does not serve this scope: it is absent from the scope's gate,
+        // not a failed exchange.
+        membership.recordSuccess(peer.node)
+        return {
+          ok: true,
+          pulled: 0,
+          pushed: 0,
+          shards: new Map(),
+          error: undefined,
+        }
+      }
+    }
     if (options.membership !== false) {
       membership.merge(await transport.membership())
     }
     const localSummaries = await replica.list()
     const local = stateByNode(localSummaries)
-    const remote = await remoteStates(transport, info, local, localSummaries, options)
+    const remote = await remoteStates(transport, info, local, localSummaries, {
+      ...options,
+      scope,
+    })
     const exchange = await reconcile({
       transport,
       replica,
       local,
       remote,
       ignored: options.ignored,
+      scope,
+      ...(options.forceReplace === undefined ? {} : { forceReplace: options.forceReplace }),
+      snapshots: hasCapability(info, SNAPSHOTS_CAPABILITY),
     })
     membership.recordSuccess(peer.node)
     return {
@@ -197,10 +252,10 @@ async function remoteStates(
 ): Promise<Map<string, ShardState>> {
   const threshold = options.digestMinShards ?? Number.POSITIVE_INFINITY
   if (!supportsDigest(info) || localSummaries.length < threshold) {
-    return stateByNode(await transport.shards())
+    return stateByNode(await transport.shards(options.scope))
   }
   const localDigest = computeDigest(localSummaries)
-  const remoteDigest = await transport.digest()
+  const remoteDigest = await transport.digest(options.scope)
   options.onDigest?.()
   if (remoteDigest.root === localDigest.root) {
     // The two shard sets agree: the peer's state is the local one, so no list is
@@ -208,7 +263,11 @@ async function remoteStates(
     return new Map(local)
   }
   const differing = differingBuckets(localDigest, remoteDigest)
-  return rebuildRemoteState(local, differing, await transport.digestBuckets(differing))
+  return rebuildRemoteState(
+    local,
+    differing,
+    await transport.digestBuckets(differing, options.scope),
+  )
 }
 
 /**
@@ -241,11 +300,12 @@ async function reconcile(input: ReconcileInput): Promise<Exchange> {
 }
 
 /** Reconcile one node's shard: push the own shard, replace/pull a stale replica. */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: reconciliation handles snapshot, digest and incremental paths
 async function reconcileNode(input: ReconcileInput, node: string): Promise<Exchange> {
   const { replica, transport } = input
   const local = input.local.get(node) ?? { maxSeq: -1, generation: 0 }
   const remote = input.remote.get(node) ?? { maxSeq: -1, generation: 0 }
-  if (node === replica.ownNode) {
+  if (isOwnShardNode(replica.ownNode, node)) {
     // A peer whose replica is a superseded generation must replace the whole shard,
     // which it does on its own round: pushing the delta instead would deliver the
     // `shard.compact` metadata, advance the peer's generation, and leave the
@@ -256,21 +316,78 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
       return { pulled: 0, pushed: await push(input, node, remote.maxSeq) }
     }
     if (remote.maxSeq > local.maxSeq || remote.generation > local.generation) {
-      // A peer holds a more complete copy of this node's own shard: recover the
-      // operations it authored and lost, back into its own shard. If the peer
+      // A peer holds a more complete copy of one of this node's own shards: recover
+      // the operations it authored and lost, back into its own shard. If the peer
       // also has a newer generation, recover the whole compacted shard.
       const after = remote.generation > local.generation ? -1 : local.maxSeq
-      return { pulled: await replica.recover(await transport.opsAfter(node, after)), pushed: 0 }
+      return {
+        pulled: await replica.recover(await transport.opsAfter(node, after, input.scope), node),
+        pushed: 0,
+      }
     }
     return { pulled: 0, pushed: 0 }
   }
+  const snapshotFor = async (
+    expectedGeneration: number,
+  ): Promise<Awaited<ReturnType<NonNullable<PeerTransport["snapshot"]>>> | undefined> => {
+    if (input.snapshots !== true || transport.snapshot === undefined) {
+      return undefined
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const snapshot = await transport.snapshot(node, input.scope)
+        if (snapshot.generation === expectedGeneration) {
+          return snapshot
+        }
+      } catch {
+        // A generation that moved mid-transfer restarts once, then the paged path applies.
+      }
+    }
+    return undefined
+  }
+  if (input.forceReplace?.has(node) !== true && local.maxSeq < 0 && remote.maxSeq >= 0) {
+    const snapshot = await snapshotFor(remote.generation)
+    if (snapshot !== undefined) {
+      const replaced = await replica.replace(node, snapshot.ops)
+      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
+      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
+      return { pulled: replaced + tailPulled, pushed: 0 }
+    }
+  }
+  if (input.forceReplace?.has(node) === true) {
+    // F12: a corrupt replica is replaced from its owner regardless of max seq.
+    const snapshot = await snapshotFor(remote.generation)
+    if (snapshot !== undefined) {
+      const replaced = await replica.replace(node, snapshot.ops)
+      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
+      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
+      return { pulled: replaced + tailPulled, pushed: 0 }
+    }
+    const ops = await transport.opsAfter(node, -1, input.scope)
+    return { pulled: await replica.replace(node, ops), pushed: 0 }
+  }
   if (remote.generation > local.generation) {
-    // The author compacted: replace the stale replica with the compacted shard.
-    return { pulled: await replica.replace(node, await transport.opsAfter(node, -1)), pushed: 0 }
+    // The author compacted: replace the stale replica with the compacted shard,
+    // preferring a verified snapshot when the peer serves one.
+    const snapshot = await snapshotFor(remote.generation)
+    if (snapshot !== undefined) {
+      const replaced = await replica.replace(node, snapshot.ops)
+      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
+      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
+      return { pulled: replaced + tailPulled, pushed: 0 }
+    }
+    const ops = await transport.opsAfter(node, -1, input.scope)
+    return {
+      pulled: await replica.replace(node, ops),
+      pushed: 0,
+    }
   }
   if (remote.maxSeq > local.maxSeq) {
     return {
-      pulled: await replica.receive(node, await transport.opsAfter(node, local.maxSeq)),
+      pulled: await replica.receive(
+        node,
+        await transport.opsAfter(node, local.maxSeq, input.scope),
+      ),
       pushed: 0,
     }
   }
@@ -280,7 +397,7 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
 async function push(input: ReconcileInput, node: string, afterSeq: number): Promise<number> {
   const ops = await input.replica.opsAfter(node, afterSeq)
   if (ops.length > 0) {
-    await input.transport.pushOps(node, ops)
+    await input.transport.pushOps(node, ops, input.scope)
   }
   return ops.length
 }

@@ -78,7 +78,7 @@ const MAX_CANDIDATES = MAX_PEERS
  */
 export class Candidates {
   private readonly pending = new Set<string>()
-  private readonly resolved = new Set<string>()
+  private readonly resolved = new Map<string, string>()
   private readonly backoff = new Map<string, ProbeBackoff>()
   private readonly baseMs: number
   private readonly capMs: number
@@ -123,10 +123,30 @@ export class Candidates {
   }
 
   /** The candidate answered and is a member from now on. */
-  adopted(address: string): void {
+  adopted(address: string, node: string): void {
     this.pending.delete(address)
     this.backoff.delete(address)
-    this.resolved.add(address)
+    this.resolved.set(address, node)
+  }
+
+  /**
+   * Drop resolved entries whose node is no longer a known member at that address —
+   * or whose address now belongs to a different node — so a forgotten or replaced
+   * peer can be probed again. The local node's own address stays resolved.
+   */
+  retainKnown(
+    members: readonly { readonly node: string; readonly address: string }[],
+    selfNode: string,
+  ): void {
+    const addressByNode = new Map<string, string>()
+    for (const member of members) {
+      addressByNode.set(member.node, member.address)
+    }
+    for (const [address, node] of this.resolved) {
+      if (node !== selfNode && addressByNode.get(node) !== address) {
+        this.resolved.delete(address)
+      }
+    }
   }
 
   /** The candidate did not answer: back its next probe off from `now`. */

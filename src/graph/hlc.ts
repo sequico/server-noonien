@@ -66,6 +66,11 @@ export function legacyHlc(ts: string): string {
   return encodeHlc(Number.isFinite(ms) && ms >= 0 ? ms : 0, 0)
 }
 
+export interface HlcSnapshot {
+  readonly physicalMs: number
+  readonly counter: number
+}
+
 /** A monotonic hybrid logical clock owned by one node. */
 export class Hlc {
   private physicalMs = 0
@@ -74,6 +79,17 @@ export class Hlc {
   /** The physical millisecond of the last issued or observed stamp. */
   get physical(): number {
     return this.physicalMs
+  }
+
+  /** Capture the clock so an aborted staged transaction can restore it. */
+  snapshot(): HlcSnapshot {
+    return { physicalMs: this.physicalMs, counter: this.counter }
+  }
+
+  /** Restore a captured clock snapshot. */
+  restore(snapshot: HlcSnapshot): void {
+    this.physicalMs = snapshot.physicalMs
+    this.counter = snapshot.counter
   }
 
   /** The current stamp, `>=` every issued and observed stamp. */

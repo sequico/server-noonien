@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { PeerKnowledge } from "../../src/gossip/knowledge.js"
+import { PeerKnowledge, peersPath, resealPeerKnowledgeFiles } from "../../src/gossip/knowledge.js"
+import { loadSealingKey } from "../../src/sealing.js"
 
 const directories: string[] = []
 
@@ -21,6 +22,30 @@ afterEach(async () => {
 })
 
 describe("PeerKnowledge", () => {
+  it("reseals daemon knowledge files across the root and every scope", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-knowledge-"))
+    directories.push(directory)
+    const scopeDirectory = join(directory, "scopes", "alpha")
+    await mkdir(scopeDirectory, { recursive: true })
+    const oldPath = join(directory, "old.key")
+    const newPath = join(directory, "new.key")
+    await writeFile(oldPath, `${"a".repeat(64)}\n`)
+    await writeFile(newPath, `${"b".repeat(64)}\n`)
+    const oldKey = loadSealingKey(oldPath)
+    const nextKey = loadSealingKey(newPath)
+    for (const target of [directory, scopeDirectory]) {
+      const knowledge = await PeerKnowledge.load(peersPath(target), oldKey)
+      knowledge.record("peer-a", new Map([["peer-a", 2]]), 10)
+      await knowledge.save()
+    }
+    expect(await resealPeerKnowledgeFiles(directory, oldKey, nextKey)).toBe(2)
+    expect((await PeerKnowledge.load(peersPath(directory), nextKey)).nodes()).toEqual(["peer-a"])
+    expect((await PeerKnowledge.load(peersPath(scopeDirectory), nextKey)).nodes()).toEqual([
+      "peer-a",
+    ])
+    expect(await resealPeerKnowledgeFiles(directory, oldKey, nextKey)).toBe(0)
+  })
+
   it("starts empty when the record does not exist", async () => {
     const knowledge = await PeerKnowledge.load(await tempPath())
     expect(knowledge.frontier("a")).toBeUndefined()
@@ -146,6 +171,18 @@ describe("PeerKnowledge", () => {
     expect(knowledge.blanketCount()).toBe(1)
     knowledge.depart("a")
     expect(knowledge.blanketCount()).toBe(0)
+  })
+
+  it("lifts the blanket when a retired node records a fresh exchange", async () => {
+    const knowledge = await PeerKnowledge.load(await tempPath())
+    knowledge.record("a", new Map([["a", 1]]), 10)
+    knowledge.blanket("a")
+    knowledge.forget("a")
+    expect(knowledge.blanketCount()).toBe(1)
+    knowledge.record("a", new Map([["a", 1]]), 20)
+    expect(knowledge.blanketCount()).toBe(0)
+    expect(knowledge.nodes()).toEqual(["a"])
+    expect(knowledge.frontier("a")).toEqual(new Map([["a", 1]]))
   })
 
   it("round-trips the retained protection through disk", async () => {

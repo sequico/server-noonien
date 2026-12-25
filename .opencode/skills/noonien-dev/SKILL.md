@@ -1,40 +1,61 @@
 ---
 
 name: server-noonien development
-description: How to work on the server-noonien repository — layout, commands, CRDT rules and gates. Use when editing, adding tools, or reviewing code in this project.
+description: How to work on the server-noonien repository — layout, commands, CRDT rules, verification rules and the current v2/v3 state. Use when editing, adding tools, or reviewing code in this project.
 ---
 
 # server-noonien development
+
+## Sources of truth
+
+- `AGENTS.md` is the project law (compatibility contract, CRDT semantics, engineering rules,
+  commands, git and release rules).
+- `README.md` and `docs/README.md` index the current-state documentation (snapshot mode: present
+  state only, no history/diff); `CHANGELOG.md` is the one historical artifact.
+- `docs/wayforward/v3.md` is the forward-looking plan for the release after the shipped v2.
+- `README.md`/`docs/*.md` describe current behavior; when a config, command, tool or behavior
+  changes, update them in the same change.
 
 ## Layout
 
 ```
 src/index.ts        bin `server-noonien`: the MCP server (no args, or `serve`)
-src/noonien.ts     bin `noonien`: the maintenance CLI
-src/gossip.ts       bin `nooniend`: the peer-to-peer replication daemon (no args)
-src/server.ts       the tools, the graph and changes resources, and their subscriptions
-src/serve.ts        stdio server bootstrap
-src/cli.ts          CLI commands: serve / import / export / merge / compact / stats / doctor / query / help
-src/config.ts       environment configuration and backend wiring
-src/env.ts          shared environment parsing (parseFlag, parseInteger)
-src/host.ts         node-id resolution and injection-safe sanitising
-src/errors.ts       shared ENOENT helper
+src/noonien.ts      bin `noonien`: the maintenance CLI
+src/gossip.ts       bin `nooniend`: the peer-to-peer replication daemon
+src/server.ts       tools, graph resources, subscriptions and agent-facing instructions
+src/tool-schemas.ts tool input/output schemas built once and reused
+src/serve.ts        stdio server bootstrap, reload and scheduler integration
+src/http.ts         Streamable HTTP server, admin endpoints and reload
+src/cli.ts          CLI commands (see `noonien help`); `upgrade` also writes the default config
+src/config.ts       backend and runtime wiring
+src/settings.ts     versioned JSON settings, v1 migration and resolution caches
+src/runtime.ts      shared bootstrap, maintenance tick and reload coordinator
+src/secrets.ts      shared owner-only secret resolver (settings/file/keyring)
+src/paths.ts        shared path expansion/resolution helper
+src/canonical.ts    canonical JSON and digest helper
+src/auth.ts         bearer/OAuth/JWKS/hybrid validation and token files
+src/events.ts       event rules and signed Standard Webhooks delivery
+src/sealing.ts      AES-256-GCM at-rest sealing and reseal support
+src/snapshot.ts     versioned export/restore and backup verification
 src/diagnostics.ts  the single stderr channel
-src/metrics.ts      dependency-free Prometheus registry
-src/package.ts      package identity (name/version) for `initialize`
+src/diagnostics-view.ts shared health/doctor/quota diagnostics view
+src/health.ts       memory://health, memory://about and cost signals
+src/limits.ts       per-call limits, rate limiter and content hygiene
 src/migrate.ts      official server-memory JSONL import
-src/graph/          CRDT model: types, operations (the six operations + shard.compact), hlc, codec, fold, graph, search, duplicates
-src/store/          shard log: read every shard, append to and compact the local one (online)
-src/sync/           sync backends behind one interface: backend, file, s3, s3-aws, memory
-src/gossip/         daemon: address, bootstrap, collection, config, daemon, digest, exchange, hook, knowledge, membership, protocol, replica, sampler, server, transport, types
-scripts/            release preflight, documentation link check and the MCPB bundle (not shipped in the package)
-test/               Vitest: unit, integration and CRDT property tests
-docs/wayforward/    forward-looking plan: scaling.md (not current state)
+src/graph/          CRDT model: types, operations, hlc, codec, fold, graph, search, duplicates, transactions
+src/store/          shard log, checkpoints, locks and upgrade
+src/sync/           backends behind one interface: backend, file, s3, s3-aws, memory
+src/gossip/         daemon: config, protocol, transport, server, exchange, replica, membership, knowledge, snapshot
+scripts/            release preflight, docs/link checks, benchmarks, fuzz, mesh smoke, MCPB and update artifacts
+test/               Vitest: unit, integration, mixed-version and CRDT property tests
+docs/               current-state reference set; docs/wayforward/ holds the v3 plan
 ```
 
-The package ships **three commands**: `server-noonien` (the MCP server), `noonien` (the CLI) and
-`nooniend` (the replication daemon). Convergence needs a path between nodes: a shared area for
-`file`/`s3`, or peer-to-peer replication for `nooniend`.
+`packages/client` and `packages/connectors` are the standalone client and connector packages.
+
+The package ships **three commands**: `server-noonien` (MCP server), `noonien` (CLI) and `nooniend`
+(replication daemon). Convergence needs a path between nodes: a shared area for `file`/`s3`, or
+peer-to-peer replication for `nooniend` inside the trusted network path.
 
 ## Commands
 
@@ -44,32 +65,80 @@ npm run check       # Biome: lint + format + import order
 npm run typecheck   # tsc --noEmit
 npm run test        # Vitest (fast-check property tests live here)
 npm run build       # tsc -> dist/
-npm run gate        # all of the above, the audit first
+npm run docs:check  # documentation accuracy and links
+npm run gate        # all six, audit first
 
 npm run release:check   # release preflight: versions, packaged bins, changelog heading
 npm run mcpb            # build server-noonien-<version>.mcpb
 ```
 
-Build and test commands: run the gate **once, on the tree that is pushed** (and once before a
-release) — never after every change; a review judges each change, the gate judges the push. Zero
-errors, zero warnings, zero residual issues.
+Gates run **only** when the owner asks, when the commit procedure requires them, or once before a
+push/release on the exact tree being shipped. Never run a gate after every change and never wrap or
+route around the permission prompt. A passing gate is 0/0/0.
 
-## Adding or changing a tool
+## Current contract (shipped v2)
 
-1. Keep the nine official tool names, inputs and outputs identical (drop-in contract). Extensions
-   beside them are allowed while the nine stay exact; the `update_*`, `merge_entities`,
-   `read_conflicts`, `resolve_conflict`, `read_changes`, `find_nodes`, `expand_nodes`,
-   `find_duplicates`, `read_history` and `set_observations` tools are the current ones.
-2. Model the change as operations in `src/graph/` — additive or tombstone (the `shard.compact`
-   metadata op aside), never in-place mutation.
-3. If it touches merge/serialization/order, add or extend property tests for idempotence,
-   commutativity, associativity and convergence.
-4. Update `README.md` if user-visible behaviour changed.
+- **Wire compatibility**: protocol revision `1`; the nine official tools keep exact names, inputs,
+  outputs and messages; extension actions are grouped under `noonien_find`, `noonien_edit` and
+  `noonien_decide` with deprecated 1.x aliases callable but unlisted.
+- **CRDT**: append-only operation log; LWW-Element-Set fold ordered by `(HLC, node, seq)`;
+  tombstones for deletes; `shard.compact` metadata is ignored by the fold. A v2 write producing two
+  or more operations is one closed transaction with additive `tx`/idempotency metadata (v1 codecs
+  ignore/strip it; incomplete transactions are unapplied and reported in doctor/status); a
+  single-operation write stays ordinary.
+- **Settings**: one versioned JSON file (`version: 2`) is the single runtime source; v1 config and
+  environment settings migrate automatically at every entry point with a `.v1.bak` backup and mode
+  `0600`; afterward v1 setting env variables are ignored with a status/doctor hint. CLI operation
+  flags override JSON settings.
+- **Security and operations**: keep off/bearer/OAuth/JWT/JWKS/introspection/hybrid auth, bearer
+  token files, TLS/mTLS and trust/certificate policy, `revoked`/`behindProxy`/`allowInsecure`,
+  AES-256-GCM sealing and `reseal`, signed Standard Webhooks, connectors and `packages/connectors`,
+  peer discovery, the local status listener and `NOONIEND_LOCAL_*` settings.
+- **Shared internals**: the runtime bootstrap/maintenance/reload coordinator, secret resolver,
+  path helper, canonical JSON/hash helper, shard codec, file-lock primitive, layout validator,
+  snapshot verifier, diagnostics builder, HTTP response/origin helpers and extension-write path
+  are the single implementations; do not add parallel parsers, locks, timers, secret loaders or
+  snapshot verifiers.
+
+## Documentation and tests
+
+- **Snapshot-mode docs:** current-state Markdown listed in `docs/README.md` plus root `README.md`
+  describes only what exists in current behavior; never list absent/removed features, absence,
+  history or diff outside `CHANGELOG.md`.
+- **In-binary docs:** keep `GUIDE_MARKDOWN`, `SERVER_HELP`/`DAEMON_HELP`, `cliCommandHelp`,
+  `HELP`, tool/resource/prompt descriptions and `memory://about`/`health` aligned with current
+  behavior and docs together in the same change.
+- **Tests:** unit tests for logic, property tests for CRDT merge/serialization/ordering, mixed
+  version convergence tests, transaction/idempotency and migration regression tests; no
+  `.skip`/`.only`. Add an `Unreleased` changelog line for user-visible changes.
+
+## Adding or changing a tool or command
+
+1. Keep the nine official tool names, inputs and outputs exact. Extensions beside them are grouped
+   `noonien_find`, `noonien_edit` (including `attach_blob`) and `noonien_decide`; deprecated 1.x
+   flat names stay unlisted aliases, not new surface.
+2. Model graph changes as additive/tombstone operations in `src/graph/`; never mutate shareable state
+   in place.
+3. Register names/settings/commands/resources in their single catalogs, then update in-binary
+   help/guide and current-state docs.
+4. If merge/serialization/ordering changes, extend property tests for idempotence, commutativity,
+   associativity and convergence.
+5. Read the code and review the diff; do not run gates on your own.
+
+## Editing files safely
+
+1. **Read the target immediately before editing** with `read`; copy exact text including indentation,
+   quotes, commas and blank lines (omit the line-number prefix).
+2. Keep anchors small and unique. Edit one file at a time; after a rewrite/reformat, re-read before
+   editing again. If an edit fails twice, re-read exact content and use `write`.
+3. Never edit files with shell `sed -i`, heredocs, `tee`, Python or redirection. Shell is for
+   commands, inspection and data computation (`jq`, `rg`, `sort`, `comm`, `diff`).
 
 ## Rules
 
-- SSOT and no duplication within code/config and within docs; no workarounds.
-- English content. Clean tree. Commit finished work locally as the standard operation; push only
-  when the owner asks.
-- Releases are automated with release-please: see the `server-noonien releases` skill before touching
-  versioning or the release/CI workflows.
+- SSOT and no duplication within code/config and within docs; no workarounds; fix the root cause.
+- English repository content. Clean tree. Commit finished work locally as the standard operation; push
+  only when the owner asks.
+- Releases are automated with release-please and bounded by `.github/workflows/` approval rules: see
+  the `server-noonien releases` skill before touching versioning, release configuration or CI
+  workflows.

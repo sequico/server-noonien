@@ -85,8 +85,12 @@ export class DirectTransport implements PeerTransport {
   }
 
   info(): Promise<PeerInfoDto> {
+    const self = this.peer.membership.self()
     return Promise.resolve({
-      ...this.peer.membership.self(),
+      node: self.node,
+      address: self.address,
+      version: self.version,
+      ...(self.scopes === undefined ? {} : { scopes: [...self.scopes] }),
       protocol: PROTOCOL_VERSION,
       capabilities: [DIGEST_CAPABILITY],
     })

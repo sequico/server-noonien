@@ -5,8 +5,10 @@
 import { readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { withAuthoringContext } from "../src/actor.js"
 import { compactShard, importFile, runCli } from "../src/cli.js"
 import { foldOperations } from "../src/graph/fold.js"
+import { MemoryGraph } from "../src/graph/graph.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { shardTypes } from "./support/gossip.js"
@@ -21,7 +23,37 @@ async function tempDirectory(): Promise<string> {
 }
 
 function env(directory: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1", ...extra }
+  return { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1", NOONIEN_CONFIG_FILE: "", ...extra }
+}
+
+async function runCliCaptured(args: string[], patch: NodeJS.ProcessEnv): Promise<string> {
+  const previous = new Map(Object.keys(patch).map((key) => [key, process.env[key]]))
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = value
+    }
+  }
+  const chunks: string[] = []
+  const original = process.stdout.write.bind(process.stdout)
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+    return true
+  }) as typeof process.stdout.write
+  try {
+    await runCli(args)
+  } finally {
+    process.stdout.write = original
+    for (const [key, value] of previous) {
+      if (value === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = value
+      }
+    }
+  }
+  return chunks.join("")
 }
 
 /** Author a create then a delete of E into this node's shard. */
@@ -61,6 +93,27 @@ describe("noonien doctor", () => {
     await backend.append("n1.jsonl", '{"v":1}')
     expect((await log.inspect()).tornLines).toBe(1)
   })
+
+  it("does not materialize a checkpoint while diagnosing a store", async () => {
+    const directory = await tempDirectory()
+    const log = new ShardLog(new FileBackend(directory), "n1")
+    await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    await runCliCaptured(["doctor"], env(directory, { NOONIEN_CONFIG_FILE: "" }))
+    expect(await new FileBackend(directory).getObject("state/n1/checkpoint.json")).toBeUndefined()
+  })
+
+  it("does not materialize a checkpoint on read-only stats and status health", async () => {
+    for (const args of [
+      ["stats", "--health", "--json"],
+      ["status", "--json"],
+    ]) {
+      const directory = await tempDirectory()
+      const log = new ShardLog(new FileBackend(directory), "n1")
+      await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+      await runCliCaptured(args, env(directory, { NOONIEN_CONFIG_FILE: "" }))
+      expect(await new FileBackend(directory).getObject("state/n1/checkpoint.json")).toBeUndefined()
+    }
+  })
 })
 
 describe("noonien export", () => {
@@ -71,7 +124,137 @@ describe("noonien export", () => {
   })
 })
 
+describe("noonien status", () => {
+  it("ignores purged operations when reporting entity reachability", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["secret: value"] },
+    ])
+    const ops = await graph.readOperations()
+    const created = ops.find((op) => op.type === "entity.create")
+    const added = ops.find((op) => op.type === "observation.add")
+    expect(created).toBeDefined()
+    expect(added).toBeDefined()
+    await graph.appendDrafts([
+      {
+        type: "purge.marker",
+        markerId: "purge-secret",
+        targets: { opIds: [added?.id ?? ""], digests: [] },
+        createdAt: new Date().toISOString(),
+      },
+    ])
+    const keys = ["NOONIEN_DIR", "NOONIEN_CONFIG_FILE", "NOONIEN_NODE_ID", "NOONIEN_BACKEND"]
+    const previous = new Map(keys.map((key) => [key, process.env[key]]))
+    process.env["NOONIEN_DIR"] = directory
+    process.env["NOONIEN_CONFIG_FILE"] = ""
+    process.env["NOONIEN_NODE_ID"] = "n1"
+    process.env["NOONIEN_BACKEND"] = "file"
+    const chunks: string[] = []
+    const original = process.stdout.write.bind(process.stdout)
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"))
+      return true
+    }) as typeof process.stdout.write
+    try {
+      await runCli(["status", "--entity", "Ada", "--json"])
+    } finally {
+      process.stdout.write = original
+      for (const [key, value] of previous) {
+        if (value === undefined) {
+          delete process.env[key]
+        } else {
+          process.env[key] = value
+        }
+      }
+    }
+    const payload = JSON.parse(chunks.join("")) as {
+      reachability: { operation: { id: string } }
+    }
+    expect(payload.reachability.operation.id).toBe(created?.id)
+  })
+})
+
+describe("noonien revert", () => {
+  it("stamps session revert operations outside the selected target session", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    await withAuthoringContext({ session: "source-s" }, () =>
+      graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }]),
+    )
+    const output = await runCliCaptured(["revert", "--session", "source-s", "--apply", "--json"], {
+      NOONIEN_DIR: directory,
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_BACKEND: "file",
+    })
+    expect(JSON.parse(output)).toMatchObject({ applied: true })
+    const ops = await new ShardLog(new FileBackend(directory), "n1").read()
+    const inverse = ops.filter((operation) => operation.session !== "source-s")
+    expect(inverse.length).toBeGreaterThan(0)
+    expect(inverse.every((operation) => typeof operation.session === "string")).toBe(true)
+  })
+
+  it("recognizes an operation version id as a version rather than an ISO cut", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    const version = (await graph.graphVersions()).entities.get("Ada")
+    expect(version).toBeDefined()
+    await graph.addObservations([{ entityName: "Ada", contents: ["later: remove"] }])
+    const output = await runCliCaptured(
+      ["revert", "--entity", "Ada", "--to", version ?? "", "--apply", "--json"],
+      {
+        NOONIEN_DIR: directory,
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_NODE_ID: "n1",
+        NOONIEN_BACKEND: "file",
+      },
+    )
+    expect(JSON.parse(output)).toMatchObject({ applied: true })
+    expect((await graph.readGraph()).entities[0]?.observations).toEqual(["role: analyst"])
+  })
+})
+
+describe("noonien forget", () => {
+  it("stamps purge operations with the CLI session", async () => {
+    const directory = await tempDirectory()
+    await new ShardLog(new FileBackend(directory), "n1").append([
+      { type: "entity.create", name: "Ada", entityType: "person" },
+    ])
+    await runCliCaptured(["forget", "entity:Ada", "--apply", "--session", "forget-s", "--json"], {
+      NOONIEN_DIR: directory,
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_BACKEND: "file",
+    })
+    const daemonOps = await new ShardLog(new FileBackend(directory), "n1-daemon").read()
+    expect(
+      daemonOps.some(
+        (operation) => operation.type === "purge.marker" && operation.session === "forget-s",
+      ),
+    ).toBe(true)
+    expect(
+      daemonOps.some(
+        (operation) => operation.type === "purge.ack" && operation.session === "forget-s",
+      ),
+    ).toBe(true)
+  })
+})
+
 describe("noonien compact", () => {
+  it("stamps the compaction marker with the CLI actor and session", async () => {
+    const directory = await tempDirectory()
+    await author(directory)
+    await runCliCaptured(["compact"], env(directory, { NOONIEN_CONFIG_FILE: "" }))
+    const ops = await new ShardLog(new FileBackend(directory), "n1").read()
+    const compact = ops.find((operation) => operation.type === "shard.compact")
+    expect(compact?.actor?.kind).toBe("cli")
+    expect(typeof compact?.session).toBe("string")
+  })
+
   it("prunes only by default: deleting tombstones without a daemon is the operator's call", async () => {
     const directory = await tempDirectory()
     await author(directory)
@@ -124,6 +307,31 @@ describe("noonien import", () => {
     entityType: "person",
     observations: ["math"],
   })}\n`
+
+  it("reports existing and missing-endpoint relations separately", async () => {
+    const directory = await tempDirectory()
+    const file = join(directory, "relations.jsonl")
+    const lines = [
+      RECORD.trim(),
+      JSON.stringify({ type: "relation", from: "Ada", to: "Ada", relationType: "self" }),
+      JSON.stringify({ type: "relation", from: "Ada", to: "Ghost", relationType: "misses" }),
+    ].join("\n")
+    await writeFile(file, lines)
+    const first = await runCliCaptured(["import", file], env(directory))
+    expect(first).toContain("Skipped 1 relation(s) with a missing endpoint.")
+    expect(first).not.toContain("already present or repeated")
+    const existingFile = join(directory, "existing.jsonl")
+    await writeFile(
+      existingFile,
+      [
+        RECORD.trim(),
+        JSON.stringify({ type: "relation", from: "Ada", to: "Ada", relationType: "self" }),
+      ].join("\n"),
+    )
+    const second = await runCliCaptured(["import", existingFile], env(directory))
+    expect(second).not.toContain("missing endpoint")
+    expect(second).toContain("Skipped 1 relation(s) already present or repeated.")
+  })
 
   /** Import one entity with one observation, and return the file imported. */
   async function importAda(directory: string): Promise<string> {

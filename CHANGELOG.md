@@ -7,12 +7,56 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
-## 1.4.2 (2026-12-24)
+## Unreleased
 
-- **Node.js 26 or later is required** (the active LTS; the type toolchain and CI run on Node 26).
-- **npm does not enforce the Node 26 baseline on install** (`engine-strict=false`): a builder on an
-  older Node, such as Glama's Node 24 container, can still install and build; Node 26 remains the
-  baseline in `engines`, `.nvmrc`, CI and the Dockerfile.
+- **focused memory surface**: removed the non-core OAuth/hybrid auth, backend and connector plugins, connector package, `confidence` metadata, `POST /blobs`, schema/migrations, decision queue, saved patterns/queries, MCP tasks/elicitation/completions, trust ranking/validity, local viewer, events/webhooks and OTel traces; added matched-observation `find_nodes` results with `observationLimit`/`snippets`, a bounded trigram fallback, `memory://brief` and bearer token simplification. Also removed `memory://about`, `memory://history/search`, `noonien query`, `noonien merge`, `noonien consolidate` (with its prompt and module), `POST /admin/profile` and `noonien blob put`; added `read_history` content/key filters, `find_nodes` `sort: "recent"`, `expand_nodes` `relationTypes` and `memory://diff{?from,to}`. Further trimmed `memory://brief`, the MCP prompts, the optional embedding provider extension and `find_duplicates` (with duplicate health counts); added `read_history` `since`/`until` and `find_nodes` `updatedAt`/`changedBy`.
+- **v2 transactions and idempotency**: every v2 write is transactional when it produces more than one operation (single operations stay plain operations; only v1/legacy operations are untagged), with additive `tx`/`idempotency` metadata, all-or-nothing folding of incomplete transactions, `dryRun` preview and actor/scope idempotency keys on extension writes, HTTP headers and CLI flags, cross-node conflict reporting and revert integration; the nine official tools are unchanged.
+- **v2 JSON settings and seamless migration**: one `version: 2` JSON settings file is the single runtime source, v1 config/environment settings migrate automatically at every entry point with `.v1.bak` backup and mode `0600`, v1 variables are ignored afterwards with a `status`/`doctor` hint, and tool aliases remain the only compatibility aliases.
+- **v2 capability-preserving simplifications**: shared canonical JSON/hash, path-expansion and owner-only secret helpers, runtime bootstrap/maintenance/reload coordinator, runtime-owned events/tasks, unified shard decoder, file-lock primitive, layout key validator, snapshot verifier, diagnostics builder and shared HTTP response/origin helpers; sealing, TLS/mTLS/trust, OAuth/JWKS/hybrid, bearer files, connectors, signed webhooks, peer discovery and the local status listener remain first-class.
+
+## 2.0.0 (2026-12-25)
+
+- **Node.js 24 or later is supported**: `engines.node >= 24`, while development, CI and the type toolchain baseline Node 26 (the active LTS) and also check Node 24.
+- **as-of reads (v2 F1)**: `memory://knowledge-graph?asOf=<ISO>` and `memory://entity/{name}/versions`, explicit `(since, until]` windows on `read_changes` and the changes resources, and a single query-aware resource dispatcher.
+- **conformance guard (v2 F8)**: the nine tools are checksummed against pinned `@modelcontextprotocol/server-memory@2.2.4`; `create_entities` deduplicates repeated observations and `create_relations` reports `skipped` relations plus a notice.
+- **zero-friction adoption (v2 F9)**: `MEMORY_FILE_PATH` auto-import on the first MCP server start, `noonien setup` for supported clients, and `docs/clients.md` as the one copy of client snippets.
+- **filtered watch (F2)**: per-URI subscription filters on the changes resources, concrete-URI tracking for both protocol eras and malformed-filter refusals.
+- **trust and provenance (F3/F33)**: observation metadata (`source`, `confidence`, `expiresAt`, confirmations, validity intervals and supersession), `set_observations` metadata fields/confirm, `review`, bitemporal `validAt`, and metadata copying on rewrites.
+- **checkpointed fold (F4)**: incremental per-shard fold state persisted at `state/<node>/checkpoint.json`, coverage route and checkpoint report in `doctor`.
+- **scopes and layout (F5)**: `NOONIEN_SCOPE`, per-scope directories/daemons/capabilities and the internal object layer on all backends.
+- **hybrid retrieval (F6)**: BM25 ranking with language-neutral Unicode tokenization, accent stripping, CJK segmentation, structured filters, graph proximity, trust ranking and embedding plug-in with RRF.
+- **Streamable HTTP and operability (F7)**: `/mcp` on both protocol eras, bearer/OAuth auth, origin checks, TLS, `/metrics` and traces.
+- **verified restore and export (F8/F15/F31)**: versioned JSON snapshots with fold digest, Markdown graph/history view, export markers, `restore`, `verify-backup` and blob bundling.
+- **MCP-native surface (F10)**: prompts, template/prompt completions, progress notifications, logging channel and opt-in elicitation confirmation on extension writes.
+- **self-describing health (F11/F21)**: `memory://about`, `memory://health`, knowledge metrics, mesh `/sync` view, loopback token listener and `noonien status`.
+- **guided maintenance (F12)**: `consolidate` (merges, conflict settle, review items, `--pick`, `--submit`) and `repair` with quarantine and generation bump.
+- **hardening and encryption (F13)**: gossip per-peer limits, backpressure, TLS minimum policy, store locks, AES-256-GCM sealing and `reseal`.
+- **actor, profiles and audit (F16/F17/F34)**: stamped operation actors, least-privilege tool profiles with admin reload, `audit`, `revert` and operation sessions.
+- **verified deletion and retention (F18)**: `forget`, purge markers/redactions/acks, purge view across reads, active retention enforcement, and blob purge linkage.
+- **limits and cancellation (F19)**: per-call payload/batch/observation/response limits, rate limits, timeouts/cancellation and permissive/strict hygiene.
+- **schema and migrations (F22/F35)**: advisory per-scope schema, `memory://schema`, declarative `migrate`, leases and per-target applied markers.
+- **extensibility and tasks (F23)**: backend plugin contract, one extension config and opt-in MCP tasks.
+- **conditional writes (F24)**: optional graph-version preconditions on extension writes with structured refusals preserved on grouped, deprecated and modern tool results.
+- **decision queue (F25)**: replicated `decision.record`, `propose_decision`, `memory://decisions`, `inbox`/`decide`.
+- **viewer, events and webhooks (F26/F27)**: local read-only-by-default `/ui` inspector, declarative event rules and signed Standard Webhooks delivery.
+- **aliases and queries (F28/F29)**: canonical aliases on rename/merge, `resolveAliases`, `memory://alias`, declarative patterns and saved named queries.
+- **quotas and usage (F30)**: per-scope quotas, write-path guard and usage resources/metrics.
+- **attachments (F32)**: content-addressed blobs, `attach_blob`, `memory://blobs`, `POST /blobs`, blob replication routes and export/restore bundling.
+- **bootstrap, historical search and ecosystem (F36/F37/F38)**: shard snapshots, `includeDeleted`/`asOf` historical search, connector runner and typed client package.
+- **agent guidance in the binary**: `initialize` instructions, tool descriptions, prompts and `memory://about` conventions cover the full v2 surface so agents can use features without reading external docs.
+- **self-documenting binaries and guide**: `server-noonien --help`/`--version`, `noonien help [command]` and `<command> --help`, and `nooniend --help`/`--version` document every command, tool, action, resource and setting from the binary itself; the MCP server serves the self-contained `memory://guide` field guide (workflows, limits and examples) and every tool output field carries a description.
+- **layered documentation set**: `docs/README.md` maps the guides by audience and reading path; new getting-started, MCP tools/resources, CLI, concepts, recipes and extensions/SDK references open with at-a-glance summaries and detailed examples, and existing guides carry summaries and examples without duplication.
+- **v2 evaluation report**: `docs/evaluation.md` records measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted memory services.
+- **documentation and in-band guidance audit**: refreshed the v2 documentation set, cover and demo assets with current capabilities; aligned tool schemas, prompts, CLI help, `memory://guide` and `memory://about` with actual behavior; fixed client-id validation and added saved-query completion coverage in `docs:check`/tests.
+- **release distribution**: the Release workflow builds the MCPB bundle from the tagged tree and attaches it to the GitHub Release alongside the npm and MCP Registry publications.
+- **standalone SDK packages**: `@sequico/noonien-htclient` and `@sequico/noonien-connectors` are documented with package READMEs and publish from the Release workflow with npm provenance alongside `server-noonien`.
+- **grouped extension tools**: the flat extension tools are grouped into `noonien_find`, `noonien_edit` (including the `attach_blob` action) and `noonien_decide` (each with a required `action`); deprecated 1.x extension names — `attach_blob` included — stay callable but unlisted and return their legacy result shape, and the nine official tools are unchanged.
+- **structured configuration**: one JSON configuration file (`$NOONIEN_CONFIG_FILE` or `~/.config/noonien/config.json`) groups settings into sections with validation, leaving a small canonical environment override set; every legacy `NOONIEN_*`/`NOONIEND_*` name remains accepted as a compatibility alias. `noonien upgrade` writes a starter config file when missing, and `SIGHUP` or `POST /admin/reload` reapplies the reloadable non-bind subset (profile, limits/hygiene, HTTP auth/origin policy, runtime policy).
+- **scaling foundations**: cost-model benchmarks on the `file` backend (fold, read after write, checkpoint write/load/size, heap at 20k/50k ops), operator cost guidance in README, a placement seam in the collection gate, a versioned content-addressed shard snapshot manifest, and cost signals (`shardsHeld`, shard ceiling, operation count, fold time, checkpoint age/size) in health/about/status/doctor and metrics; the 1,000–10,000-node plan moved into the v3 forward plan.
+- **performance choices**: compressed Streamable HTTP responses (Brotli/gzip for JSON and SSE), S3 metadata listing without shard GETs, cached gossip snapshots and per-scope folded graphs, cached BM25 index and memoized fold views, plus server-creation metrics.
+- **remaining v2 completions**: decision arrays in changes, alias-aware versions/expansion, purge filtering on gossip/restore, daemon corrupt-replica re-pull, blob pull between daemons, event rules and SDK EventsExtension, schema warnings/metrics, graceful HTTP drain, shared HTTP rate limiting, backup verification failures and richer Markdown export.
+- **runtime optimizations**: tool schemas are built once per process and reused by per-request HTTP servers; health, about, consolidation and search share one cached fold view, adjacency index and graph versions; checkpoints are gzip-compressed; configuration resolution caches file stats and resolved environments; snapshot transfers stream gunzip, hashing and JSONL decoding; duplicate detection precomputes keys with trigram blocking; metrics scrapes reuse a short health/quota cache.
+- **authentication hardening**: `hybrid` mode combines OAuth and static bearer tokens; authenticated non-loopback HTTP requires TLS or an explicit trusted proxy; OAuth JWKS refreshes on key rotation, rejects unknown `kid`, checks key `use`/`alg` and applies fetch timeouts; OAuth `profile` claims are validated, scopes can come from role/group mappings with configurable defaults, and introspection rejects revoked tokens; the single bearer token supports scopes/profile/expiry, bearer token files reload on change, secret-bearing config files require mode `0600`, legacy sessions stay bound to their authenticated subject and refresh their profile and read permission on token changes.
 
 ## 1.4.1 (2026-12-23)
 

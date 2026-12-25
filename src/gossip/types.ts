@@ -11,6 +11,10 @@ export interface PeerEntry {
   readonly node: string
   readonly address: string
   readonly version: number
+  /** Capabilities the peer advertised in `/info` (v2 nodes). */
+  readonly capabilities?: readonly string[] | undefined
+  /** Scopes the peer serves (v2 nodes). */
+  readonly scopes?: readonly string[] | undefined
 }
 
 /** What a node can serve for one shard (its own or a replica it holds). */

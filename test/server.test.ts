@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises"
 import type { JSONRPCResultResponse } from "@modelcontextprotocol/server"
 import { afterEach, describe, expect, it } from "vitest"
-import { GRAPH_RESOURCE_URI } from "../src/server.js"
+import { GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI, legacyServerCount } from "../src/server.js"
 import type { TestClient } from "./support/rpc.js"
 import { connect, newGraph } from "./support/rpc.js"
 
@@ -37,21 +37,8 @@ const OFFICIAL_TOOLS = [
   "open_nodes",
 ]
 
-/** Additions the official server does not have. */
-const EXTENSION_TOOLS = [
-  "update_entities",
-  "update_observations",
-  "update_relations",
-  "merge_entities",
-  "read_conflicts",
-  "read_changes",
-  "find_nodes",
-  "expand_nodes",
-  "resolve_conflict",
-  "find_duplicates",
-  "read_history",
-  "set_observations",
-]
+/** Additions the official server does not have: three grouped tools. */
+const EXTENSION_TOOLS = ["noonien_find", "noonien_edit", "noonien_decide"]
 
 /** The tool names the README's Tools table lists, so the two cannot drift apart. */
 async function readmeToolNames(): Promise<string[]> {
@@ -67,6 +54,15 @@ async function readmeToolNames(): Promise<string[]> {
 }
 
 describe("memory MCP server", () => {
+  it("removes a closed legacy server from the notice registry", async () => {
+    const before = legacyServerCount()
+    const client = connect(newGraph())
+    await client.initialize()
+    expect(legacyServerCount()).toBe(before + 1)
+    await client.close()
+    expect(legacyServerCount()).toBe(before)
+  })
+
   it("reports only the package name and version in serverInfo", async () => {
     const client = start()
     const response = result<{ serverInfo: Record<string, unknown> }>(await client.initialize())
@@ -138,7 +134,22 @@ describe("memory MCP server", () => {
     const resources = result<{ resources: { uri: string }[] }>(
       await client.request("resources/list"),
     )
-    expect(resources.resources.map((resource) => resource.uri)).toContain(GRAPH_RESOURCE_URI)
+    const uris = resources.resources.map((resource) => resource.uri)
+    expect(uris).toContain(GRAPH_RESOURCE_URI)
+    expect(uris).toContain(GUIDE_RESOURCE_URI)
+  })
+
+  it("serves a self-contained field guide resource", async () => {
+    const client = start()
+    await client.initialize()
+    const read = result<{ contents: { mimeType?: string; text: string }[] }>(
+      await client.request("resources/read", { uri: GUIDE_RESOURCE_URI }),
+    )
+    expect(read.contents[0]?.mimeType).toBe("text/markdown")
+    const text = read.contents[0]?.text ?? ""
+    expect(text).toContain("# server-noonien field guide")
+    expect(text).toContain("noonien_find")
+    expect(text).toContain("action")
   })
 
   it("notifies a subscriber when the graph changes", async () => {
@@ -213,6 +224,10 @@ describe("memory MCP server", () => {
     expect(
       (await client.callTool("create_entities", { entities: [bob, bob] })).structuredContent,
     ).toEqual({ entities: [], skipped: ["Bob", "Bob"] })
+    const cara = { name: "Cara", entityType: "person", observations: [] }
+    expect(
+      (await client.callTool("create_entities", { entities: [cara, cara] })).structuredContent,
+    ).toEqual({ entities: [cara], skipped: ["Cara"] })
 
     expect(
       (await client.callTool("create_relations", { relations: [relation] })).structuredContent,
@@ -253,7 +268,7 @@ describe("memory MCP server", () => {
     ).toBe("Deleted 1 of 2 entities. Not found: Ghost")
 
     expect((await client.callTool("read_graph")).structuredContent).toEqual({
-      entities: [bob],
+      entities: [bob, cara],
       relations: [],
     })
     expect((await client.callTool("search_nodes", { query: "bob" })).structuredContent).toEqual({
@@ -264,6 +279,44 @@ describe("memory MCP server", () => {
       entities: [bob],
       relations: [],
     })
+  })
+
+  it("counts distinct names, pairs and relations in delete tool messages", async () => {
+    const client = start()
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [
+        { name: "Ada", entityType: "person", observations: ["x"] },
+        { name: "Bob", entityType: "person", observations: [] },
+      ],
+    })
+    await client.callTool("create_relations", {
+      relations: [{ from: "Ada", to: "Bob", relationType: "knows" }],
+    })
+    expect(
+      (
+        await client.callTool("delete_observations", {
+          deletions: [{ entityName: "Ada", observations: ["x", "x"] }],
+        })
+      ).content?.[0]?.text,
+    ).toBe("Observations deleted successfully")
+    expect(
+      (
+        await client.callTool("delete_relations", {
+          relations: [
+            { from: "Ada", to: "Bob", relationType: "knows" },
+            { from: "Ada", to: "Bob", relationType: "knows" },
+          ],
+        })
+      ).content?.[0]?.text,
+    ).toBe("Relations deleted successfully")
+    expect(
+      (
+        await client.callTool("delete_entities", {
+          entityNames: ["Ada", "Ada", "Ghost", "Ghost"],
+        })
+      ).content?.[0]?.text,
+    ).toBe("Deleted 1 of 2 entities. Not found: Ghost")
   })
 
   it("gives every tool a description and the annotations it should carry", async () => {
@@ -282,17 +335,7 @@ describe("memory MCP server", () => {
       string,
       { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint?: boolean }
     > = {}
-    for (const name of [
-      "read_graph",
-      "search_nodes",
-      "open_nodes",
-      "read_conflicts",
-      "read_changes",
-      "find_nodes",
-      "expand_nodes",
-      "find_duplicates",
-      "read_history",
-    ]) {
+    for (const name of ["read_graph", "search_nodes", "open_nodes", "noonien_find"]) {
       expected[name] = { readOnlyHint: true, destructiveHint: false }
     }
     for (const name of ["create_entities", "create_relations", "add_observations"]) {
@@ -304,12 +347,8 @@ describe("memory MCP server", () => {
       "delete_entities",
       "delete_observations",
       "delete_relations",
-      "update_entities",
-      "update_observations",
-      "update_relations",
-      "merge_entities",
-      "resolve_conflict",
-      "set_observations",
+      "noonien_edit",
+      "noonien_decide",
     ]) {
       expected[name] = { readOnlyHint: false, destructiveHint: true }
     }
@@ -324,6 +363,8 @@ describe("memory MCP server", () => {
       description?: string
       properties?: Record<string, SchemaNode>
       items?: SchemaNode
+      anyOf?: SchemaNode[]
+      oneOf?: SchemaNode[]
     }
     const client = start()
     await client.initialize()
@@ -337,7 +378,10 @@ describe("memory MCP server", () => {
         const here = (child.description ?? "").trim() === "" ? [path] : []
         const nested = missingIn(path, child)
         const items = child.items === undefined ? [] : missingIn(`${path}[]`, child.items)
-        return [...here, ...nested, ...items]
+        const variants = [...(child.anyOf ?? []), ...(child.oneOf ?? [])].flatMap((variant) =>
+          missingIn(path, variant),
+        )
+        return [...here, ...nested, ...items, ...variants]
       })
 
     const missing = tools.flatMap((tool) => {
@@ -358,7 +402,7 @@ describe("memory MCP server", () => {
 
     const expected: Record<string, { input: string[]; output: string[] }> = {
       create_entities: { input: ["entities"], output: ["entities", "skipped"] },
-      create_relations: { input: ["relations"], output: ["relations"] },
+      create_relations: { input: ["relations"], output: ["relations", "skipped"] },
       add_observations: { input: ["observations"], output: ["results"] },
       delete_entities: { input: ["entityNames"], output: ["message", "success"] },
       delete_observations: { input: ["deletions"], output: ["message", "success"] },
@@ -437,22 +481,65 @@ describe("memory MCP server", () => {
     const client = start()
     const response = result<{ instructions?: string }>(await client.initialize())
     for (const name of [
+      "noonien_find",
+      "noonien_edit",
+      "noonien_decide",
+      "attach_blob",
+      "find_nodes",
+      "expand_nodes",
+      "read_conflicts",
+      "read_history",
+      "read_changes",
       "update_entities",
       "update_observations",
       "update_relations",
-      "merge_entities",
-      "read_conflicts",
-      "read_changes",
-      "find_nodes",
-      "expand_nodes",
-      "resolve_conflict",
-      "find_duplicates",
-      "read_history",
       "set_observations",
+      "merge_entities",
+      "resolve_conflict",
       "limit",
+      "memory://guide",
     ]) {
       expect(response.instructions, name).toContain(name)
     }
+  })
+
+  it("accepts deprecated 1.x extension names without listing them and replaces them with the grouped action", async () => {
+    const client = start()
+    await client.initialize()
+    const listed = result<{ tools: { name: string }[] }>(await client.request("tools/list")).tools
+    const listedNames = new Set(listed.map((tool) => tool.name))
+    for (const legacy of [
+      "update_entities",
+      "find_nodes",
+      "set_observations",
+      "resolve_conflict",
+      "attach_blob",
+    ]) {
+      expect(listedNames.has(legacy)).toBe(false)
+    }
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    const legacyCreated = await client.callTool("update_entities", {
+      entities: [{ name: "Ada", newName: "Ada Lovelace" }],
+    })
+    expect(legacyCreated.structuredContent).toEqual({
+      results: [{ name: "Ada", renamedTo: "Ada Lovelace", entityType: "person", updated: true }],
+    })
+    const emitted = result<{
+      structuredContent: { entities: { name: string }[]; action?: string }
+    }>(
+      await client.request("tools/call", {
+        name: "find_nodes",
+        arguments: { query: "Ada" },
+      }),
+    )
+    expect(emitted.structuredContent.entities.map((entity) => entity.name)).toEqual([
+      "Ada Lovelace",
+    ])
+    expect(emitted.structuredContent.action).toBeUndefined()
+    const grouped = await client.callTool("noonien_find", { action: "find_nodes", query: "Ada" })
+    expect(grouped.structuredContent).toMatchObject({ action: "find_nodes" })
   })
 
   it("lists exactly the registered tools in the README", async () => {
@@ -473,19 +560,26 @@ describe("memory MCP server", () => {
     })
     expect(
       (
-        await client.callTool("update_observations", {
+        await client.callTool("noonien_edit", {
+          action: "update_observations",
           updates: [{ entityName: "Ada", oldContent: "math", newContent: "mathematics" }],
         })
       ).structuredContent,
     ).toEqual({
+      action: "update_observations",
       results: [
         { entityName: "Ada", oldContent: "math", newContent: "mathematics", updated: true },
       ],
     })
     expect(
-      (await client.callTool("merge_entities", { merges: [{ from: "Ada", into: "Ada Lovelace" }] }))
-        .structuredContent,
+      (
+        await client.callTool("noonien_edit", {
+          action: "merge_entities",
+          merges: [{ from: "Ada", into: "Ada Lovelace" }],
+        })
+      ).structuredContent,
     ).toEqual({
+      action: "merge_entities",
       results: [
         {
           from: "Ada",
@@ -520,7 +614,9 @@ describe("memory MCP server", () => {
     expect(
       (await client.callTool("search_nodes", { query: "", offset: 1 })).structuredContent,
     ).toMatchObject({ entities: [{ name: "B" }] })
-    expect((await client.callTool("read_conflicts")).structuredContent).toEqual({ conflicts: [] })
+    expect(
+      (await client.callTool("noonien_find", { action: "read_conflicts" })).structuredContent,
+    ).toEqual({ action: "read_conflicts", conflicts: [] })
   })
 
   it("renames an entity, moving its observations and relations", async () => {
@@ -536,10 +632,12 @@ describe("memory MCP server", () => {
       relations: [{ from: "Ada", to: "Bob", relationType: "knows" }],
     })
 
-    const updated = await client.callTool("update_entities", {
+    const updated = await client.callTool("noonien_edit", {
+      action: "update_entities",
       entities: [{ name: "Ada", newName: "Ada Lovelace", entityType: "mathematician" }],
     })
     expect(updated.structuredContent).toEqual({
+      action: "update_entities",
       results: [
         { name: "Ada", renamedTo: "Ada Lovelace", entityType: "mathematician", updated: true },
       ],
@@ -568,20 +666,28 @@ describe("memory MCP server", () => {
 
     expect(
       (
-        await client.callTool("update_entities", {
+        await client.callTool("noonien_edit", {
+          action: "update_entities",
           entities: [{ name: "Ada", entityType: "engineer" }],
         })
       ).structuredContent,
-    ).toEqual({ results: [{ name: "Ada", entityType: "engineer", updated: true }] })
+    ).toEqual({
+      action: "update_entities",
+      results: [{ name: "Ada", entityType: "engineer", updated: true }],
+    })
     expect(
       (
-        await client.callTool("update_relations", {
+        await client.callTool("noonien_edit", {
+          action: "update_relations",
           relations: [
             { from: "Ada", to: "Bob", relationType: "knows", newRelationType: "mentors" },
           ],
         })
       ).structuredContent,
-    ).toEqual({ results: [{ from: "Ada", to: "Bob", relationType: "knows", updated: true }] })
+    ).toEqual({
+      action: "update_relations",
+      results: [{ from: "Ada", to: "Bob", relationType: "knows", updated: true }],
+    })
     expect((await client.callTool("read_graph")).structuredContent).toEqual({
       entities: [
         { name: "Ada", entityType: "engineer", observations: [] },
@@ -601,13 +707,15 @@ describe("memory MCP server", () => {
       ],
     })
 
-    const updated = await client.callTool("update_entities", {
+    const updated = await client.callTool("noonien_edit", {
+      action: "update_entities",
       entities: [
         { name: "Ada", newName: "Bob" },
         { name: "Ghost", newName: "Ghost II" },
       ],
     })
     expect(updated.structuredContent).toEqual({
+      action: "update_entities",
       results: [
         { name: "Ada", updated: false, reason: 'entity "Bob" already exists' },
         { name: "Ghost", updated: false, reason: "entity not found" },
@@ -618,6 +726,61 @@ describe("memory MCP server", () => {
         { name: "Ada", entityType: "person", observations: [] },
         { name: "Bob", entityType: "person", observations: [] },
       ],
+      relations: [],
+    })
+  })
+
+  it("keeps structured precondition refusals on grouped, deprecated and modern tool results", async () => {
+    const graph = newGraph()
+    const client = connect(graph)
+    clients.push(client)
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    const version = (await graph.graphVersions()).entities.get("Ada")
+    expect(version).toBeDefined()
+    const current = { name: "Ada", entityType: "person", observations: [] }
+    const grouped = await client.callTool("noonien_edit", {
+      action: "update_entities",
+      entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+    })
+    expect(grouped.isError).toBe(true)
+    expect(grouped.structuredContent).toEqual({
+      action: "update_entities",
+      refused: "precondition",
+      expected: "stale-version",
+      actual: version,
+      current,
+    })
+    expect(grouped.content?.[0]?.text).toContain('precondition failed for entity "Ada"')
+    const legacy = await client.callTool("update_entities", {
+      entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+    })
+    expect(legacy.isError).toBe(true)
+    expect(legacy.structuredContent).toEqual({
+      refused: "precondition",
+      expected: "stale-version",
+      actual: version,
+      current,
+    })
+    const modern = connect(graph)
+    clients.push(modern)
+    await modern.discoverModern()
+    const modernRefusal = await modern.callTool("noonien_edit", {
+      action: "update_entities",
+      entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+    })
+    expect(modernRefusal.isError).toBe(true)
+    expect(modernRefusal.structuredContent).toEqual({
+      action: "update_entities",
+      refused: "precondition",
+      expected: "stale-version",
+      actual: version,
+      current,
+    })
+    expect((await client.callTool("read_graph")).structuredContent).toEqual({
+      entities: [current],
       relations: [],
     })
   })
@@ -641,7 +804,9 @@ describe("memory MCP server", () => {
     const templates = result<{ resourceTemplates: { uriTemplate: string }[] }>(
       await client.request("resources/templates/list"),
     ).resourceTemplates
-    expect(templates.map((template) => template.uriTemplate)).toContain("memory://changes{?since}")
+    expect(templates.map((template) => template.uriTemplate)).toContain(
+      "memory://changes{?since,until,entity,entityType,relation,node}",
+    )
 
     await client.callTool("create_entities", {
       entities: [{ name: "Ada", entityType: "person", observations: [] }],
@@ -666,5 +831,28 @@ describe("memory MCP server", () => {
     // window instead, or the two disagree on the same input.
     const malformed = await client.request("resources/read", { uri: "memory://changes?since=junk" })
     expect("error" in malformed).toBe(true)
+  })
+
+  it("serves a graph diff between two cuts as a resource", async () => {
+    const client = start()
+    await client.initialize()
+    const from = new Date().toISOString()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    const read = result<{ contents: { text: string }[] }>(
+      await client.request("resources/read", {
+        uri: `memory://diff?from=${encodeURIComponent(from)}`,
+      }),
+    )
+    const body = JSON.parse(read.contents[0]?.text ?? "{}")
+    expect(body.entities.added.map((entity: { name: string }) => entity.name)).toEqual(["Ada"])
+    const missing = await client.request("resources/read", { uri: "memory://diff" })
+    expect("error" in missing).toBe(true)
+    const reversed = await client.request("resources/read", {
+      uri: `memory://diff?from=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`,
+    })
+    expect("error" in reversed).toBe(true)
   })
 })

@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { isIP } from "node:net"
+
 /**
  * The peer address grammar, in one place. A peer address is a plain `host:port` —
  * a hostname or IPv4 label, or a bracketed IPv6 literal — and a port is a usable
@@ -19,12 +21,16 @@ function isValidPort(value: number): boolean {
  * gossiped or announced address from carrying a URL path, userinfo or fragment
  * into the transport that dials it.
  */
-const PEER_ADDRESS_PATTERN = /^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):(\d{1,5})$/
+const PEER_ADDRESS_PATTERN = /^(?:[A-Za-z0-9._-]+|\[([0-9A-Fa-f:.]+)\]):(\d{1,5})$/
 
 /** True when a string is a plain `host:port` with a usable port. */
 export function isPeerAddress(address: string): boolean {
   const match = PEER_ADDRESS_PATTERN.exec(address)
-  return match !== null && isValidPort(Number(match[1]))
+  if (match === null || !isValidPort(Number(match[2]))) {
+    return false
+  }
+  const bracketedHost = match[1]
+  return bracketedHost === undefined || isIP(bracketedHost) === 6
 }
 
 /** Format `host:port`, bracketing an IPv6 literal so the result is a valid authority. */

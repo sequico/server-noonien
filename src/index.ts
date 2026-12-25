@@ -3,27 +3,30 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { parseServerArgs } from "./args.js"
 import { fatal, MCP_PREFIX, setPrefix } from "./diagnostics.js"
+import { SERVER_HELP } from "./help.js"
+import { runHttpServer } from "./http.js"
+import { PACKAGE } from "./package.js"
 import { runStdioServer } from "./serve.js"
+import { migrateLegacySettings } from "./settings.js"
 
 setPrefix(MCP_PREFIX)
 
-// The MCP memory server (`server-noonien`): every MCP client spawns it with no
-// arguments, so no arguments — or `serve` — serves over stdio. The maintenance
-// CLI is the separate `noonien` command, and the replication daemon is
-// `nooniend`.
-const command = process.argv[2]
-
-if (command === undefined || command === "serve") {
-  try {
-    runStdioServer()
-  } catch (error) {
-    fatal(error)
+try {
+  const invocation = parseServerArgs(process.argv.slice(2), process.env)
+  if (invocation.kind === "help") {
+    process.stdout.write(SERVER_HELP)
+  } else if (invocation.kind === "version") {
+    process.stdout.write(`${PACKAGE.name} ${PACKAGE.version}\n`)
+  } else {
+    migrateLegacySettings(invocation.env, { allowDefaultPath: true })
+    if (invocation.transport === "streamable-http") {
+      void runHttpServer(invocation.env).catch((error: unknown) => fatal(error))
+    } else {
+      void runStdioServer(invocation.env).catch((error: unknown) => fatal(error))
+    }
   }
-} else {
-  fatal(
-    new Error(
-      `unknown argument "${command}"; the maintenance CLI is \`noonien\` (try \`noonien help\`)`,
-    ),
-  )
+} catch (error) {
+  fatal(error)
 }

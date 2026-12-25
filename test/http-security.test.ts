@@ -1,0 +1,168 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { request as httpRequest } from "node:http"
+import { afterEach, describe, expect, it } from "vitest"
+import { type HttpServerHandle, startHttpServer } from "../src/http.js"
+
+const handles: HttpServerHandle[] = []
+
+afterEach(async () => {
+  await Promise.all(handles.splice(0).map((handle) => handle.close()))
+})
+
+describe("HTTP origin checks", () => {
+  it("falls back to loopback when NOONIEN_HTTP_HOST is empty", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "empty-host-node",
+        NOONIEN_HTTP_HOST: "  ",
+      },
+      port: 0,
+    })
+    handles.push(handle)
+    expect(handle.host).toBe("127.0.0.1")
+  })
+
+  it("accepts every shared boolean spelling for NOONIEN_HTTP_ALLOW_INSECURE", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "insecure-flag-node",
+        NOONIEN_HTTP_HOST: "0.0.0.0",
+        NOONIEN_HTTP_PORT: "0",
+        NOONIEN_HTTP_ALLOW_INSECURE: "on",
+      },
+    })
+    handles.push(handle)
+    expect(handle.host).toBe("0.0.0.0")
+  })
+
+  it("rejects invalid boolean values for HTTP flags", async () => {
+    for (const name of ["NOONIEN_HTTP_ALLOW_INSECURE", "NOONIEN_HTTP_BEHIND_PROXY"]) {
+      await expect(
+        startHttpServer({
+          env: {
+            NOONIEN_CONFIG_FILE: "",
+            NOONIEN_BACKEND: "memory",
+            NOONIEN_NODE_ID: "boolean-flag-node",
+            [name]: "maybe",
+          },
+          host: "127.0.0.1",
+          port: 0,
+        }),
+      ).rejects.toThrow(`Invalid boolean for ${name}`)
+    }
+  })
+
+  it("accepts the https same-origin browser origin behind a TLS-terminating proxy", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "proxy-origin-node",
+        NOONIEN_HTTP_BEHIND_PROXY: "true",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const url = new URL(handle.url)
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: url.hostname,
+          port: Number(url.port),
+          path: "/metrics",
+          method: "GET",
+          headers: { host: url.host, origin: `https://${url.host}` },
+        },
+        (response) => {
+          response.resume()
+          response.on("end", () => resolve(response.statusCode ?? 0))
+        },
+      )
+      request.on("error", reject)
+      request.end()
+    })
+    expect(status).toBe(200)
+  })
+
+  it("rejects allowed origins that are not exact HTTP(S) origins", async () => {
+    for (const origin of [
+      "https://app.example/path",
+      "https://*.example",
+      "file:///tmp/app",
+      "https://user:pass@app.example",
+      "https://app.example?x=1",
+    ]) {
+      await expect(
+        startHttpServer({
+          env: {
+            NOONIEN_CONFIG_FILE: "",
+            NOONIEN_BACKEND: "memory",
+            NOONIEN_NODE_ID: "allowed-origin-node",
+            NOONIEN_HTTP_ALLOWED_ORIGINS: origin,
+          },
+          host: "127.0.0.1",
+          port: 0,
+        }),
+      ).rejects.toThrow(/NOONIEN_HTTP_ALLOWED_ORIGINS has an invalid origin/)
+    }
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "allowed-origin-node",
+        NOONIEN_HTTP_ALLOWED_ORIGINS: "HTTPS://App.Example:443/",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const allowed = await fetch(`${handle.url}/metrics`, {
+      headers: { origin: "https://app.example" },
+    })
+    expect(allowed.status).toBe(200)
+    const forbidden = await fetch(`${handle.url}/metrics`, {
+      headers: { origin: "https://app.example/path" },
+    })
+    expect(forbidden.status).toBe(403)
+  })
+
+  it("answers 403 for a malformed Host header instead of failing with 500", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "origin-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const url = new URL(handle.url)
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: url.hostname,
+          port: Number(url.port),
+          path: "/mcp",
+          method: "GET",
+          headers: { host: "[::1", origin: "https://evil.example" },
+        },
+        (response) => {
+          response.resume()
+          response.on("end", () => resolve(response.statusCode ?? 0))
+        },
+      )
+      request.on("error", reject)
+      request.end()
+    })
+    expect(status).toBe(403)
+  })
+})

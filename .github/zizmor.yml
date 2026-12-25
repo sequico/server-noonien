@@ -1,0 +1,6 @@
+# The weekly upstream watch deliberately installs the latest upstream release outside the
+# lockfile so the conformance suite detects drift instead of testing the pinned version.
+rules:
+  adhoc-packages:
+    ignore:
+      - upstream-watch.yml:35

@@ -96,10 +96,13 @@ describe("computeDigest", () => {
     expect(shuffled.root).toBe(forward.root)
   })
 
-  it("changes the root when a high-water mark or a generation changes", () => {
+  it("changes the root when a high-water mark, count or generation changes", () => {
     const base = computeDigest([shard("a", 1, 0), shard("b", 2, 0)])
     expect(computeDigest([shard("a", 2, 0), shard("b", 2, 0)]).root).not.toBe(base.root)
     expect(computeDigest([shard("a", 1, 1), shard("b", 2, 0)]).root).not.toBe(base.root)
+    expect(
+      computeDigest([{ node: "a", count: 1, maxSeq: 1, generation: 0 }, shard("b", 2, 0)]).root,
+    ).not.toBe(base.root)
   })
 
   it("stays far smaller than the full list at scale", () => {

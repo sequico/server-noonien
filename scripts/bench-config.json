@@ -1,0 +1,21 @@
+{
+  "operations": 20000,
+  "thresholds": {
+    "fold": 2000,
+    "import": 3000,
+    "read-after-write": 2000
+  },
+  "scaling": {
+    "sizes": [20000, 50000],
+    "thresholds": {
+      "file-20000-fold": 3000,
+      "file-20000-read-after-write": 5000,
+      "file-20000-checkpoint-write": 8000,
+      "file-20000-checkpoint-load": 5000,
+      "file-50000-fold": 8000,
+      "file-50000-read-after-write": 12000,
+      "file-50000-checkpoint-write": 20000,
+      "file-50000-checkpoint-load": 12000
+    }
+  }
+}

@@ -2,9 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { access, open, readFile, rename } from "node:fs/promises"
+import { access, readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { writeFileAtomic } from "../atomic-file.js"
 import { isNotFound } from "../errors.js"
+import { scopeDirectory } from "../paths.js"
+import {
+  loadSealingKey,
+  openText,
+  resealObjectText,
+  type SealingKey,
+  sealText,
+} from "../sealing.js"
 import { isSafeNodeId } from "../sync/backend.js"
 
 /** The durable knowledge file the daemon writes inside the shard directory. */
@@ -31,6 +40,69 @@ export function peersPath(directory: string): string {
   return join(directory, PEERS_FILE)
 }
 
+/**
+ * Re-seal the daemon knowledge files of the root directory and every scope under
+ * `scopes/` with the next key. Used by `noonien reseal`: these files live outside
+ * the backend object layer and would otherwise stay unreadable under the old key.
+ */
+export async function resealPeerKnowledgeFiles(
+  directory: string,
+  oldKey: SealingKey,
+  nextKey: SealingKey,
+): Promise<number> {
+  const directories = [directory]
+  try {
+    for (const entry of await readdir(join(directory, "scopes"), { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        directories.push(scopeDirectory(directory, entry.name))
+      }
+    }
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error
+    }
+  }
+  let changed = 0
+  for (const scopeDirectory of directories) {
+    const path = peersPath(scopeDirectory)
+    let raw: string
+    try {
+      raw = await readFile(path, "utf8")
+    } catch (error) {
+      if (isNotFound(error)) {
+        continue
+      }
+      throw error
+    }
+    const result = resealObjectText(oldKey, nextKey, raw)
+    if (!result.changed) {
+      continue
+    }
+    await writeFileAtomic(path, result.text)
+    changed += 1
+  }
+  return changed
+}
+
+/** Load one scope's durable peer knowledge under a ready sealing key. */
+export function loadPeerKnowledge(
+  directory: string,
+  sealingKey: SealingKey | undefined,
+): Promise<PeerKnowledge> {
+  return PeerKnowledge.load(peersPath(directory), sealingKey)
+}
+
+/** Load one scope's durable peer knowledge from a configured key file reference. */
+export function loadPeerKnowledgeForScope(
+  directory: string,
+  keyFile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<PeerKnowledge> {
+  const sealingKey =
+    keyFile === undefined || keyFile === "" ? undefined : loadSealingKey(keyFile, env)
+  return loadPeerKnowledge(directory, sealingKey)
+}
+
 /** True when a daemon has written its knowledge file in this directory. */
 export async function hasPeerKnowledge(directory: string): Promise<boolean> {
   try {
@@ -48,12 +120,16 @@ export async function hasPeerKnowledge(directory: string): Promise<boolean> {
 interface PeerState {
   lastSeen: number
   shards: Map<string, number>
+  capabilities?: readonly string[] | undefined
+  scopes?: readonly string[] | undefined
 }
 
 /** The serialized shape of one peer in {@link PeerKnowledge}. */
 interface StoredPeer {
   readonly lastSeen: number
   readonly shards: Record<string, number>
+  readonly capabilities?: readonly string[] | undefined
+  readonly scopes?: readonly string[] | undefined
 }
 
 /** True when a parsed entry has the shape of a stored peer record. */
@@ -61,7 +137,12 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   if (typeof value !== "object" || value === null) {
     return false
   }
-  const { lastSeen, shards } = value as { lastSeen?: unknown; shards?: unknown }
+  const { lastSeen, shards, capabilities, scopes } = value as {
+    lastSeen?: unknown
+    shards?: unknown
+    capabilities?: unknown
+    scopes?: unknown
+  }
   if (typeof lastSeen !== "number" || !Number.isFinite(lastSeen)) {
     return false
   }
@@ -72,6 +153,19 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   // a frontier is later merged into the retired one and written under `@retired`, whose
   // parser requires safe node ids: accepting one here would make the next start refuse the
   // file the daemon itself wrote.
+  if (
+    capabilities !== undefined &&
+    (!Array.isArray(capabilities) || capabilities.some((entry) => typeof entry !== "string"))
+  ) {
+    return false
+  }
+  if (
+    scopes !== undefined &&
+    (!Array.isArray(scopes) ||
+      scopes.some((entry) => typeof entry !== "string" || !isSafeNodeId(entry)))
+  ) {
+    return false
+  }
   return Object.entries(shards).every(
     ([author, seq]) => isSafeNodeId(author) && typeof seq === "number" && Number.isFinite(seq),
   )
@@ -135,6 +229,7 @@ function parseBlankets(value: unknown, path: string): Set<string> {
  */
 export class PeerKnowledge {
   private readonly path: string
+  private readonly sealingKey: SealingKey | undefined
   private readonly peers = new Map<string, PeerState>()
   /**
    * The retired frontier: the elementwise maximum per author of the frontiers of the
@@ -149,16 +244,19 @@ export class PeerKnowledge {
   /** True once the file has been written, which is how the daemon announces itself. */
   private written = false
 
-  private constructor(path: string) {
+  private constructor(path: string, sealingKey?: SealingKey) {
     this.path = path
+    this.sealingKey = sealingKey
   }
 
   /** Read the record from disk; an absent file is an empty record. */
-  static async load(path: string): Promise<PeerKnowledge> {
-    const knowledge = new PeerKnowledge(path)
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: persisted knowledge validates nodes, capabilities and scopes
+  static async load(path: string, sealingKey?: SealingKey): Promise<PeerKnowledge> {
+    const knowledge = new PeerKnowledge(path, sealingKey)
     let text: string
     try {
-      text = await readFile(path, "utf8")
+      const raw = await readFile(path, "utf8")
+      text = sealingKey === undefined ? raw : openText(sealingKey, raw)
     } catch (error) {
       if (isNotFound(error)) {
         return knowledge
@@ -207,6 +305,8 @@ export class PeerKnowledge {
       knowledge.peers.set(node, {
         lastSeen: state.lastSeen,
         shards: new Map(Object.entries(state.shards)),
+        ...(state.capabilities === undefined ? {} : { capabilities: [...state.capabilities] }),
+        ...(state.scopes === undefined ? {} : { scopes: [...state.scopes] }),
       })
     }
     return knowledge
@@ -219,15 +319,44 @@ export class PeerKnowledge {
    * even after it compacts it away — so a later, smaller report cannot erase the
    * knowledge (a peer that once knew an element may still have written on it).
    */
-  record(node: string, shards: ReadonlyMap<string, number>, now: number): void {
-    const merged = new Map(this.peers.get(node)?.shards ?? [])
+  record(
+    node: string,
+    shards: ReadonlyMap<string, number>,
+    now: number,
+    meta: {
+      readonly capabilities?: readonly string[] | undefined
+      readonly scopes?: readonly string[] | undefined
+    } = {},
+  ): void {
+    const previous = this.peers.get(node)
+    const merged = new Map(previous?.shards ?? [])
     for (const [author, seq] of shards) {
       if (seq > (merged.get(author) ?? -1)) {
         merged.set(author, seq)
       }
     }
-    this.peers.set(node, { lastSeen: now, shards: merged })
+    const capabilities = meta.capabilities ?? previous?.capabilities
+    const scopes = meta.scopes ?? previous?.scopes
+    if (this.blankets.delete(node)) {
+      this.dirty = true
+    }
+    this.peers.set(node, {
+      lastSeen: now,
+      shards: merged,
+      ...(capabilities === undefined ? {} : { capabilities: [...capabilities] }),
+      ...(scopes === undefined ? {} : { scopes: [...scopes] }),
+    })
     this.dirty = true
+  }
+
+  /** Capabilities a peer advertised when last reached. */
+  capabilities(node: string): readonly string[] | undefined {
+    return this.peers.get(node)?.capabilities
+  }
+
+  /** Scopes a peer advertised serving when last reached. */
+  scopes(node: string): readonly string[] | undefined {
+    return this.peers.get(node)?.scopes
   }
 
   /**
@@ -267,9 +396,21 @@ export class PeerKnowledge {
     return this.retired
   }
 
-  /** How many durable blankets are in force; more than zero blocks every element. */
-  blanketCount(): number {
-    return this.blankets.size
+  /**
+   * How many durable blankets are in force; more than zero blocks every element.
+   * Blankets of nodes whose writes the operator forfeited do not gate collection.
+   */
+  blanketCount(forfeited?: ReadonlySet<string>): number {
+    if (forfeited === undefined || forfeited.size === 0) {
+      return this.blankets.size
+    }
+    let count = 0
+    for (const node of this.blankets) {
+      if (!forfeited.has(node)) {
+        count += 1
+      }
+    }
+    return count
   }
 
   /**
@@ -326,7 +467,12 @@ export class PeerKnowledge {
     const stored: Record<string, unknown> = Object.fromEntries(
       [...this.peers].map(([node, state]) => [
         node,
-        { lastSeen: state.lastSeen, shards: Object.fromEntries(state.shards) },
+        {
+          lastSeen: state.lastSeen,
+          shards: Object.fromEntries(state.shards),
+          ...(state.capabilities === undefined ? {} : { capabilities: state.capabilities }),
+          ...(state.scopes === undefined ? {} : { scopes: state.scopes }),
+        },
       ]),
     )
     // The reserved keys are written only when they carry something, so a single-node
@@ -337,19 +483,15 @@ export class PeerKnowledge {
     if (this.blankets.size > 0) {
       stored[BLANKETS_KEY] = [...this.blankets].sort()
     }
-    const temp = `${this.path}.tmp`
     // Synced before the rename: a rename is atomic, but without the sync the rename
     // can be durable while the bytes behind it are not, and a power cut can leave an
     // empty file — which the loader refuses rather than reads as "no record", so the
     // record is never silently forgotten.
-    const handle = await open(temp, "w")
-    try {
-      await handle.writeFile(`${JSON.stringify(stored)}\n`)
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await rename(temp, this.path)
+    const body = `${JSON.stringify(stored)}\n`
+    await writeFileAtomic(
+      this.path,
+      this.sealingKey === undefined ? body : sealText(this.sealingKey, body),
+    )
     this.dirty = false
     this.written = true
     return true

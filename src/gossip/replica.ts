@@ -2,16 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdir, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { decodeOperations, encodeOperation } from "../graph/codec.js"
+import {
+  closeTornTailText,
+  decodeOperations,
+  decodeShard,
+  encodeOperation,
+} from "../graph/codec.js"
 import type { Operation } from "../graph/operations.js"
 import { compareOperations, generationOf, maxGeneration } from "../graph/operations.js"
+import { isOwnShardNode } from "../layout.js"
 import {
   isSafeNodeId,
   nodeOfShard,
-  SHARD_EXTENSION,
   type ShardStat,
+  type SyncBackend,
   shardName,
 } from "../sync/backend.js"
 import { FileBackend } from "../sync/file.js"
@@ -31,6 +36,7 @@ interface ShardIndex {
   readonly ids: Set<string>
   maxSeq: number
   generation: number
+  torn: boolean
 }
 
 function shardFile(directory: string, node: string): string {
@@ -53,9 +59,9 @@ function assertBelongsTo(node: string, ops: readonly Operation[]): void {
  * filling the directory with one file each. It is also the decode cache's cap: a
  * cache below it would not save memory above it, it would re-decode every shard on
  * every read — the same cost the model already accepts for holding the mesh (see
- * `docs/wayforward/scaling.md`).
+ * `docs/wayforward/v3.md`).
  */
-const MAX_HELD_SHARDS = MAX_LIST_ENTRIES
+export const MAX_HELD_SHARDS = MAX_LIST_ENTRIES
 
 /** The operations of a request that are not already known, marking them known. */
 function selectFresh(known: Set<string>, ops: readonly Operation[]): Operation[] {
@@ -83,7 +89,7 @@ function absorb(index: ShardIndex, fresh: readonly Operation[]): void {
   }
 }
 
-function indexOf(info: ShardStat | undefined, ops: Operation[]): ShardIndex {
+function indexOf(info: ShardStat | undefined, ops: Operation[], torn = false): ShardIndex {
   const ids = new Set<string>()
   let maxSeq = -1
   for (const op of ops) {
@@ -99,6 +105,7 @@ function indexOf(info: ShardStat | undefined, ops: Operation[]): ShardIndex {
     ids,
     maxSeq,
     generation: maxGeneration(ops),
+    torn,
   }
 }
 
@@ -122,35 +129,29 @@ function indexOf(info: ShardStat | undefined, ops: Operation[]): ShardIndex {
 export class ReplicaStore {
   readonly ownNode: string
   private readonly directory: string
-  private readonly backend: FileBackend
+  private readonly backend: SyncBackend
   private readonly maxShards: number
   private readonly cache = new Map<string, ShardIndex>()
   private queue: Promise<unknown> = Promise.resolve()
 
-  constructor(directory: string, ownNode: string, maxShards = MAX_HELD_SHARDS) {
+  constructor(
+    directory: string,
+    ownNode: string,
+    maxShards = MAX_HELD_SHARDS,
+    backend?: SyncBackend,
+  ) {
     this.directory = directory
     this.ownNode = ownNode
-    this.backend = new FileBackend(directory)
+    this.backend = backend ?? new FileBackend(directory)
     this.maxShards = maxShards
   }
 
   /** The nodes this directory holds a shard for, safe ids only. */
   private async shardNodes(): Promise<string[]> {
-    await mkdir(this.directory, { recursive: true })
-    const entries = await readdir(this.directory, { withFileTypes: true })
-    const nodes: string[] = []
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(SHARD_EXTENSION)) {
-        continue
-      }
-      const node = nodeOfShard(entry.name)
-      // Skip a file whose stem is not a safe node id (an `a..b.jsonl` left by hand):
-      // it is not a shard this daemon manages and must not reach a path builder.
-      if (isSafeNodeId(node)) {
-        nodes.push(node)
-      }
-    }
-    return nodes
+    return (await this.backend.list())
+      .map((name) => nodeOfShard(name))
+      .filter((node) => isSafeNodeId(node))
+      .sort()
   }
 
   /**
@@ -169,8 +170,20 @@ export class ReplicaStore {
   /** Summary of every shard currently on disk, sorted by node. */
   async list(): Promise<ShardSummary[]> {
     const summaries: ShardSummary[] = []
-    for (const node of await this.shardNodes()) {
-      const index = await this.index(node)
+    const stats =
+      this.backend.listShardStats === undefined ? undefined : await this.backend.listShardStats()
+    const nodes =
+      stats === undefined
+        ? await this.shardNodes()
+        : stats
+            .map((entry) => nodeOfShard(entry.name))
+            .filter((node) => isSafeNodeId(node))
+            .sort()
+    const statByNode = new Map(
+      (stats ?? []).map((entry) => [nodeOfShard(entry.name), entry.stat] as const),
+    )
+    for (const node of nodes) {
+      const index = await this.index(node, statByNode.get(node))
       summaries.push({
         node,
         count: index.ops.length,
@@ -194,6 +207,22 @@ export class ReplicaStore {
     return index.ops.filter((op) => op.seq > afterSeq).sort((left, right) => left.seq - right.seq)
   }
 
+  /** F36: the exact sequence of one shard at its current generation and maxSeq. */
+  async snapshotOf(node: string): Promise<{
+    readonly generation: number
+    readonly maxSeq: number
+    readonly ops: readonly Operation[]
+  }> {
+    const index = await this.index(node)
+    return {
+      generation: index.generation,
+      maxSeq: index.maxSeq,
+      ops: index.ops
+        .filter((op) => op.seq <= index.maxSeq)
+        .sort((left, right) => left.seq - right.seq),
+    }
+  }
+
   /** Every operation the daemon holds across all shards, in shard then sequence order. */
   async allOps(): Promise<Operation[]> {
     const ops: Operation[] = []
@@ -215,6 +244,23 @@ export class ReplicaStore {
    * already-present ids and appending only the new ones. Serialized against
    * other writes to the same store.
    */
+  /** F12: shard nodes whose replica file contains corrupt lines. Read-only. */
+  async corruptShards(): Promise<string[]> {
+    const corrupt: string[] = []
+    for (const shard of await this.backend.list()) {
+      const node = nodeOfShard(shard)
+      const text = await this.backend.read(shard)
+      if (text === undefined) {
+        continue
+      }
+      const decoded = decodeShard(text, shard)
+      if (decoded.corruptedLines.length > 0) {
+        corrupt.push(node)
+      }
+    }
+    return corrupt.sort()
+  }
+
   receive(node: string, ops: readonly Operation[]): Promise<number> {
     return this.enqueue(() => this.apply(node, ops, false))
   }
@@ -226,8 +272,8 @@ export class ReplicaStore {
    * server refreshes its sequence from the shard on the next read, so the two
    * writers cannot collide on an id.
    */
-  recover(ops: readonly Operation[]): Promise<number> {
-    return this.enqueue(() => this.apply(this.ownNode, ops, true))
+  recover(ops: readonly Operation[], node = this.ownNode): Promise<number> {
+    return this.enqueue(() => this.apply(node, ops, true))
   }
 
   /**
@@ -240,7 +286,7 @@ export class ReplicaStore {
   }
 
   private async rewrite(node: string, ops: readonly Operation[]): Promise<number> {
-    if (node === this.ownNode) {
+    if (isOwnShardNode(this.ownNode, node)) {
       throw new Error(`refusing to replace the local shard "${node}" from gossip`)
     }
     if (!(await this.accepts(node))) {
@@ -271,7 +317,7 @@ export class ReplicaStore {
   }
 
   private async apply(node: string, ops: readonly Operation[], allowOwn: boolean): Promise<number> {
-    if (!allowOwn && node === this.ownNode) {
+    if (!allowOwn && isOwnShardNode(this.ownNode, node)) {
       throw new Error(`refusing to write the local shard "${node}" from gossip`)
     }
     if (ops.length === 0) {
@@ -287,18 +333,30 @@ export class ReplicaStore {
       return 0
     }
     fresh.sort(compareOperations)
+    const name = shardName(node)
     const path = shardFile(this.directory, node)
+    if (index.torn) {
+      const raw = await this.backend.read(name)
+      if (raw !== undefined) {
+        const body = closeTornTailText(raw)
+        if (body !== raw) {
+          await this.backend.replace(name, body, raw)
+          this.cache.delete(path)
+        }
+      }
+    }
     const text = `${fresh.map(encodeOperation).join("\n")}\n`
     // Write through the file backend so the daemon takes the same per-shard
     // lock the MCP server uses: the own shard has one writer at a time.
-    await this.backend.append(shardName(node), text)
+    await this.backend.append(name, text)
     // The append succeeded, so the operations are now known. Advance the index from
     // what was just written instead of re-reading the file — but only when the file
     // grew by exactly what was written. An external write (the MCP server appending
     // to the own shard) leaves the cached copy stale, so drop it and let the next
     // read reload, instead of marking it fresh and hiding that write.
     const info = await this.backend.stat(shardName(node))
-    if (info !== undefined && info.size === index.size + Buffer.byteLength(text)) {
+    const previousSize = Math.max(index.size, 0)
+    if (info !== undefined && info.size === previousSize + Buffer.byteLength(text)) {
       index.token = info.token
       index.size = info.size
       absorb(index, fresh)
@@ -318,10 +376,10 @@ export class ReplicaStore {
   }
 
   /** The cached index of a shard, refreshed when the file changed on disk. */
-  private async index(node: string): Promise<ShardIndex> {
+  private async index(node: string, knownStat?: ShardStat): Promise<ShardIndex> {
     const path = shardFile(this.directory, node)
     const name = shardName(node)
-    const info = await this.backend.stat(name)
+    const info = knownStat ?? (await this.backend.stat(name))
     if (info === undefined) {
       this.cache.delete(path)
       return indexOf(undefined, [])
@@ -330,7 +388,12 @@ export class ReplicaStore {
     if (cached !== undefined && cached.token === info.token && cached.size === info.size) {
       return cached
     }
-    const index = indexOf(info, decodeOperations((await this.backend.read(name)) ?? ""))
+    const text = await this.backend.read(name)
+    const index = indexOf(
+      info,
+      decodeOperations(text ?? ""),
+      text !== undefined && text !== "" && !text.endsWith("\n"),
+    )
     this.cacheShard(path, index)
     return index
   }

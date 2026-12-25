@@ -1,0 +1,99 @@
+# Scopes and deployment
+
+## At a glance
+
+- A **scope** is a partition of the mesh chosen by deployment (`NOONIEN_SCOPE`),
+  never by a tool parameter.
+- `default` keeps shards at the store root; a named scope lives under
+  `scopes/<name>/` with its own shards, state, config, blobs, quarantine and
+  daemon knowledge.
+- **Non-default scopes require mTLS** and a certificate URI SAN grant
+  (`urn:noonien:scope:<name>` or `noonien://scope/<name>`); no grant means
+  `default` only. Plain HTTP serves only `default`.
+- A daemon serves the scopes listed in `NOONIEND_SCOPES`; every route except
+  `/info` accepts `?scope=<name>` (malformed `400`, ungranted/unserved `403`).
+- `NOONIEN_KEY_FILE` seals the whole store at rest with AES-256-GCM; a wrong key
+  fails loudly and never falls back to plaintext. `noonien reseal` rotates it.
+
+```sh
+# Client/server in the "team" scope, daemon serving both scopes
+NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien server-noonien
+NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team nooniend
+
+# Validate and prepare the store layout
+NOONIEN_SCOPE=team noonien upgrade --check
+NOONIEN_SCOPE=team noonien upgrade
+```
+
+## Scope behavior
+
+A scope is a partition of the mesh selected by deployment (`NOONIEN_SCOPE`), never by a tool
+parameter. The default scope keeps the v1 store layout at the root; a non-default scope lives under
+`scopes/<name>/`.
+
+- Each scope has its own shards, one-off shards (`<node>-import`, `<node>-restore`, `<node>-daemon`),
+  daemon knowledge, digest, watermark and collection gate.
+- Scopes require mTLS for replication: a certificate's URI SAN grants (`urn:noonien:scope:<name>`
+  or `noonien://scope/<name>`); no grant means `default` only. Plain HTTP serves only `default`.
+- `NOONIEND_SCOPES` lists the scopes a daemon serves and replicates. The daemon advertises the
+  additive capabilities `digest`, `v2`, `scopes`, `coverage`, `sync-view`, `snapshots` and `blobs`;
+  every route except `/info` takes an optional `?scope=<name>` parameter (malformed `400`, ungranted
+  or unserved `403`, each naming the scope).
+
+## Store layout
+
+```
+<scope dir>/
+  <node>.jsonl                 shards
+  <node>-import.jsonl          adoption/import shard
+  <node>-restore.jsonl         snapshot restore shard
+  <node>-daemon.jsonl          daemon-authored metadata ops (when a daemon runs)
+  state/<node>/                checkpoints, export/import markers
+  config/                      quotas.json
+  blobs/<sha256>               content-addressed attachments
+  blobs/meta/<sha256>.json     MIME/name sidecar
+  quarantine/                  repaired corrupt lines
+  .nooniend-peers.json         daemon peer knowledge (file backend; sealed when NOONIEN_KEY_FILE is set)
+```
+
+`<scope dir>` is the store root for `default`, `scopes/<name>/` otherwise; on `s3` the keys sit
+under the configured prefix and the same layout.
+
+## Upgrade and encryption
+
+`noonien upgrade [--check]` validates the layout, refuses a live writer via the exclusive store lock
+on `file`, and creates the scope container when configured; no shard moves are needed and existing
+markers are preserved. Without `--check` it also writes the default structured configuration file
+when none exists (see [`configuration.md`](configuration.md)).
+
+`NOONIEN_KEY_FILE` enables AES-256-GCM sealing at rest for shards and objects (including checkpoints,
+state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). The key comes from that
+file (base64, hex or 32 raw bytes) or from the OS keyring with `NOONIEN_KEY_FILE=keyring:<name>`
+(resolved through `secret-tool` under service `noonien`, account `<name>`, or the
+`NOONIEN_KEYRING_<name>` environment override). A wrong key fails loudly and never falls back to
+plaintext. A sealed shared area requires every writer to be v2; a node-local sealed store behind
+`nooniend` remains compatible with v1 peers because the v2 daemon transfers ordinary operations over
+mTLS. `noonien reseal --new-key-file <path>` rotates keys under the exclusive lock (including
+daemon peer-knowledge files); distribute the new key to every node before writers resume.
+
+```sh
+export NOONIEN_KEY_FILE=/etc/noonien/key          # base64, hex or 32 raw bytes
+server-noonien                                    # sealed local store
+noonien reseal --new-key-file /etc/noonien/key.new
+```
+
+## Certificates and upgrade
+
+Each peer's certificate CN is its node id and must be a safe node id; the daemon refuses to start
+with a certificate whose CN is not. Scope grants come from URI SANs
+(`urn:noonien:scope:<name>` or `noonien://scope/<name>`); a certificate with no grant serves
+`default` only. TLS 1.2 is the minimum unless `NOONIEND_TLS_MIN_VERSION=TLSv1.3`;
+`NOONIEND_TLS_CIPHERS` and the HTTP equivalents are validated at load. A certificate expiring within
+30 days logs a warning and the `noonien_gossip_cert_expiry_seconds` gauge reports the remaining time.
+
+`noonien upgrade` is idempotent: it validates shards, one-off shard ownership, state/config
+directories and scope containers, creates the `scopes/` container when a non-default scope is
+configured, and refuses while a shared store lock is held (`file` backend) or a live writer exists.
+No marker or derived file is dropped, so a v1 store upgraded in place keeps its checkpoint, import
+marker and export marker. A legacy directory needs no shard move because the default scope
+remains at the store root.

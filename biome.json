@@ -89,7 +89,7 @@
   },
   "overrides": [
     {
-      "includes": ["package.json", "server.json", "mcpb/manifest.json"],
+      "includes": ["package.json", "server.json", "mcpb/manifest.json", "packages/*/package.json"],
       "formatter": {
         "enabled": false
       }

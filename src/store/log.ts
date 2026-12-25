@@ -2,40 +2,79 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { decodeOperations, decodeShard, encodeOperation } from "../graph/codec.js"
-import { foldOperations } from "../graph/fold.js"
-import { Hlc } from "../graph/hlc.js"
-import type { Operation, OperationDraft } from "../graph/operations.js"
+import { randomUUID } from "node:crypto"
+import { currentAuthoringContext } from "../actor.js"
+import {
+  closeTornTailText,
+  decodeOperations,
+  decodeShard,
+  encodeOperation,
+} from "../graph/codec.js"
+import { foldOperations, foldState } from "../graph/fold.js"
+import { Hlc, type HlcSnapshot } from "../graph/hlc.js"
+import type { IdempotencyRecord, Operation, OperationDraft } from "../graph/operations.js"
 import {
   compareOperations,
   describeElement,
   elementEffect,
   elementGroup,
   hlcOf,
+  isObservationMetadataOperation,
   maxGeneration,
+  OBSERVATION_METADATA_TYPES,
   OPERATION_VERSION,
   OperationSchema,
   observationContentKey,
   operationId,
   relationKey,
 } from "../graph/operations.js"
+import { collectPurgeState, visibleOperations } from "../graph/purge.js"
+import {
+  completeTransactionOperations,
+  idempotencyCarriers,
+  idempotencyRecordKey,
+  incompleteTransactionGroups,
+  reconcileTransactionTags,
+} from "../graph/transactions.js"
+import {
+  DAEMON_SHARD_SUFFIX,
+  IMPORT_SHARD_SUFFIX,
+  RESTORE_SHARD_SUFFIX,
+  writeObjectBytes,
+} from "../layout.js"
 import type { Metrics } from "../metrics.js"
 import {
   compactionContended,
   NO_SHARD,
+  nodeOfShard,
   ShardChangedError,
   type SyncBackend,
   shardContended,
   shardName as shardFileName,
 } from "../sync/backend.js"
+import { type CheckpointInspection, CheckpointStore } from "./checkpoint.js"
 
 /** How many times an append re-derives its sequence after losing the write race. */
 const MAX_APPEND_ATTEMPTS = 3
 
+/** One shard's decoded operations and fingerprint, for the F4 incremental fold. */
+export interface ShardSnapshot {
+  readonly name: string
+  readonly token: string
+  readonly size: number
+  readonly generation: number
+  readonly maxSeq: number
+  readonly ops: readonly Operation[]
+}
+
 /** The read/append surface the knowledge graph needs from storage. */
 export interface OperationLog {
+  /** The node id this log authors for, when it authors at all. */
+  readonly nodeId?: string
   /** Every operation from every shard, deduplicated by operation id. */
   read(): Promise<Operation[]>
+  /** Per-shard snapshots when the log can expose them (the F4 incremental fold). */
+  snapshots?(): Promise<ShardSnapshot[]>
   /** Stamp the drafts as this node and append them to the node's own shard. */
   append(drafts: readonly OperationDraft[]): Promise<void>
   /** Rewrite the local shard, keeping only the operations no later one shadows. */
@@ -46,6 +85,18 @@ export interface OperationLog {
   gc(guard: CollectionGuard): Promise<CollectionResult>
   /** The bytes of the shard this node authors; a compaction threshold reads it. */
   ownShardSize(): Promise<number>
+  /** Stage writes of one closed transaction in memory until its commit or abort. */
+  beginTransaction?(txId: string): Promise<void>
+  /** Atomically write the staged transaction batch with its additive metadata. */
+  commitTransaction?(meta: TransactionCommit): Promise<void>
+  /** Drop the staged transaction and restore the reserved clock/sequence. */
+  abortTransaction?(): void
+}
+
+/** Additive metadata attached to one closed transaction batch on commit. */
+export interface TransactionCommit {
+  readonly txId: string
+  readonly idempotency?: IdempotencyRecord | undefined
 }
 
 /** The operation counts before and after compacting a shard. */
@@ -92,6 +143,12 @@ export interface DoctorReport {
   readonly operations: number
   /** Lines the codec rejected. */
   readonly parseErrors: number
+  /** F12: machine-readable corrupt line locations (shard, line, excerpt). */
+  readonly corruptLines: readonly {
+    readonly shard: string
+    readonly line: number
+    readonly excerpt: string
+  }[]
   /** Files whose last line has no newline: a write cut short. */
   readonly tornLines: number
   /** Relations whose winning operation is an add but whose endpoint is gone. */
@@ -99,43 +156,39 @@ export interface DoctorReport {
   /** Shards nobody has touched for longer than the window; informational. */
   readonly unmovedShards: readonly string[]
   readonly foldMilliseconds: number
+  /** F4 checkpoint status against the current shards. */
+  readonly checkpoint: CheckpointInspection
+  /** Transaction groups still missing operations (unapplied until completed). */
+  readonly incompleteTransactions: readonly {
+    readonly node: string
+    readonly id: string
+    readonly count: number
+    readonly present: number
+    readonly missing: readonly number[]
+    readonly opIds: readonly string[]
+  }[]
+  /** Idempotency keys written with more than one transaction; the loser is listed for revert. */
+  readonly idempotencyConflicts: readonly {
+    readonly key: string
+    readonly actor: string
+    readonly scope: string
+    readonly canonical: {
+      readonly node: string
+      readonly txId: string
+      readonly requestHash: string
+      readonly opId: string
+    }
+    readonly losing: readonly {
+      readonly node: string
+      readonly txId: string
+      readonly requestHash: string
+      readonly opIds: readonly string[]
+    }[]
+  }[]
 }
 
 /** How long a shard may go untouched before a verification pass mentions it. */
 const UNMOVED_AFTER_MS = 7 * 24 * 60 * 60_000
-
-/** One shard's lines, decoded, with what could not be decoded and whether it was torn. */
-function scanShard(
-  text: string,
-  name: string,
-): { ops: Operation[]; parseErrors: number; torn: boolean } {
-  const torn = text.length > 0 && !text.endsWith("\n")
-  const lines = text.split("\n")
-  const ops: Operation[] = []
-  let parseErrors = 0
-  for (const [index, line] of lines.entries()) {
-    if (line.trim() === "") {
-      continue
-    }
-    // The last line of a torn file is already reported as torn, not as garbage.
-    if (torn && index === lines.length - 1) {
-      continue
-    }
-    try {
-      const decoded = decodeOperations(line, name)
-      if (decoded.length === 0) {
-        // The codec skips a malformed line rather than failing: a non-empty line that
-        // decodes to nothing is exactly the parse error this pass exists to report.
-        parseErrors += 1
-      } else {
-        ops.push(...decoded)
-      }
-    } catch {
-      parseErrors += 1
-    }
-  }
-  return { ops, parseErrors, torn }
-}
 
 /**
  * The write time a backend fingerprint carries, when it carries one. A file backend's
@@ -143,23 +196,13 @@ function scanShard(
  * which says nothing about age — so an unknown token is simply not judged.
  */
 function tokenTime(token: string): number | undefined {
-  const [first] = token.split(":")
+  const parts = token.split(":")
+  if (parts.length !== 4) {
+    return undefined
+  }
+  const first = parts[0]
   const millis = first === undefined ? Number.NaN : Number(first)
   return Number.isFinite(millis) && millis > 0 ? millis : undefined
-}
-
-/**
- * True when a string parses as one complete JSON value. That is the codec's own test for
- * a torn append: a trailing line that does not parse was cut short, while one that parses
- * but fails the operation schema is finished corruption.
- */
-function parsesAsJson(text: string): boolean {
-  try {
-    JSON.parse(text)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** The own-shard sequence high-water mark seen during a read. */
@@ -269,11 +312,26 @@ const NO_COLLECTION: CollectionPlan = {
   frozen: 0,
 }
 
+/** The collection group of an operation: observation metadata joins its observation content. */
+function collectionGroup(op: Operation): string {
+  if (isObservationMetadataOperation(op)) {
+    if (
+      op.type === "observation.annotate" ||
+      op.type === "observation.confirm" ||
+      op.type === "observation.metadata.clear" ||
+      op.type === "observation.attachment"
+    ) {
+      return observationContentKey(op.entityName, op.content)
+    }
+  }
+  return elementGroup(op)
+}
+
 /** The operations of the merged view, grouped by the element a collection reasons about. */
 function groupByElement(ops: readonly Operation[]): Map<string, Operation[]> {
   const byKey = new Map<string, Operation[]>()
   for (const op of ops) {
-    const key = elementGroup(op)
+    const key = collectionGroup(op)
     const list = byKey.get(key)
     if (list === undefined) {
       byKey.set(key, [op])
@@ -336,7 +394,11 @@ function planElement(
   selfNode: string,
   collection: CollectionGuard,
 ): ElementPlan {
-  const winner = latestOperation(ops)
+  // Metadata operations are never elements: only graph operations decide the
+  // element's winner, contention and tombstone. Metadata joins the group only so
+  // a collected element takes its metadata with it.
+  const graphOps = ops.filter((op) => !isObservationMetadataOperation(op))
+  const winner = latestOperation(graphOps)
   if (winner === undefined) {
     return NOTHING_TO_DO
   }
@@ -345,14 +407,14 @@ function planElement(
   // one of its own operations a later one shadows (evidence). A group with neither needs no
   // judgement, so its `allows` is never computed — the common case, and the reason the loop
   // stays linear on a large, live graph.
-  const shadowed = ops.some((op) => op.node === selfNode && op !== winner)
+  const shadowed = graphOps.some((op) => op.node === selfNode && op !== winner)
   if (!tombstone && !shadowed) {
     return NOTHING_TO_DO
   }
-  if (!collection.suspended && collection.allows(ops)) {
+  if (!collection.suspended && collection.allows(graphOps)) {
     // The guard clears the element: nothing needs keeping, and only this node's tombstone —
     // and only while the fold still hides the element without it — may be dropped.
-    if (!tombstone || !keepsAbsent(ops, selfNode)) {
+    if (!tombstone || !keepsAbsent(graphOps, selfNode)) {
       return { pin: false, collect: false, freeze: tombstone }
     }
     return { pin: false, collect: true, freeze: false }
@@ -391,9 +453,12 @@ function collectionPlan(
 
 /** Whether one authored operation survives a rewrite under the collection plan. */
 function keep(op: Operation, index: ElementIndex, plan: CollectionPlan): boolean {
-  const key = elementGroup(op)
+  const key = collectionGroup(op)
   if (plan.pinned.has(key)) {
     return true
+  }
+  if (plan.collectable.has(key) && isObservationMetadataOperation(op)) {
+    return false
   }
   if (isShadowed(op, index)) {
     return false
@@ -449,6 +514,15 @@ export class ShardLog implements OperationLog {
   private merged: Operation[] | undefined
   private signature: string | undefined
   private sequence: number | undefined
+  private stagedTransaction:
+    | {
+        readonly id: string
+        readonly startSequence: number
+        readonly hlcBefore: HlcSnapshot
+        readonly beforeToken: string
+        readonly ops: Operation[]
+      }
+    | undefined
 
   constructor(backend: SyncBackend, nodeId: string, metrics?: Metrics) {
     this.backend = backend
@@ -459,6 +533,11 @@ export class ShardLog implements OperationLog {
   /** The shard file this node owns. */
   get shardName(): string {
     return shardFileName(this.nodeId)
+  }
+
+  /** The store backend this log reads and writes (used for scope config and derived files). */
+  get storeBackend(): SyncBackend {
+    return this.backend
   }
 
   /** The shard files the backend currently exposes. */
@@ -478,48 +557,150 @@ export class ShardLog implements OperationLog {
    * whose endpoint is gone, and a shard nobody has touched in a week. Read-only: a repair
    * is a different decision, and a doctor that rewrites is a doctor that can destroy.
    */
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: doctor inspects shards, corruptions, transactions, idempotency and checkpoints
   async inspect(): Promise<DoctorReport> {
     const names = await this.backend.list()
     const ops: Operation[] = []
+    const shardFingerprints: {
+      name: string
+      token: string
+      size: number
+      generation: number
+    }[] = []
     let parseErrors = 0
     let tornLines = 0
+    const corruptLines: { shard: string; line: number; excerpt: string }[] = []
     const unmovedShards: string[] = []
     const cutoff = Date.now() - UNMOVED_AFTER_MS
     for (const name of names) {
       const text = (await this.backend.read(name)) ?? ""
-      const scanned = scanShard(text, name)
-      ops.push(...scanned.ops)
-      parseErrors += scanned.parseErrors
-      if (scanned.torn) {
+      const decoded = decodeShard(text, name)
+      ops.push(...decoded.ops)
+      parseErrors += decoded.corruptDetails.length
+      corruptLines.push(
+        ...decoded.corruptDetails.map((entry) => ({
+          shard: name,
+          line: entry.line,
+          excerpt: entry.excerpt,
+        })),
+      )
+      if (decoded.torn) {
         tornLines += 1
       }
       const stat = await this.backend.stat(name)
+      if (stat !== undefined) {
+        shardFingerprints.push({
+          name,
+          token: stat.token,
+          size: stat.size,
+          generation: maxGeneration(decoded.ops),
+        })
+      }
       const touched = stat === undefined ? undefined : tokenTime(stat.token)
       if (touched !== undefined && touched < cutoff) {
         unmovedShards.push(name)
       }
     }
+    const { visible: visibleOps } = visibleOperations(ops)
     const start = performance.now()
-    const graph = foldOperations(ops)
+    const graph = foldOperations(visibleOps)
     const foldMilliseconds = Math.round(performance.now() - start)
     const present = new Set(graph.entities.map((entity) => entity.name))
-    const orphanRelations = findOrphanRelations(ops, present)
+    const orphanRelations = findOrphanRelations(visibleOps, present)
+    const checkpoint = await new CheckpointStore(this.backend, this.nodeId).inspect(
+      shardFingerprints,
+    )
+    const incompleteTransactions = incompleteTransactionGroups(ops).map((group) => ({
+      node: group.node,
+      id: group.id,
+      count: group.count,
+      present: group.ops.length,
+      missing: group.missing,
+      opIds: group.ops.map((op) => op.id),
+    }))
+    const idempotencyState = foldState(ops)
+    const carriersByKey = new Map<string, ReturnType<typeof idempotencyCarriers>>()
+    for (const carrier of idempotencyCarriers(ops)) {
+      const key = idempotencyRecordKey(carrier.record)
+      const list = carriersByKey.get(key) ?? []
+      list.push(carrier)
+      carriersByKey.set(key, list)
+    }
+    const idempotencyConflicts: {
+      key: string
+      actor: string
+      scope: string
+      canonical: { node: string; txId: string; requestHash: string; opId: string }
+      losing: { node: string; txId: string; requestHash: string; opIds: string[] }[]
+    }[] = []
+    for (const [key, carriers] of carriersByKey) {
+      const byTx = new Map<string, typeof carriers>()
+      for (const carrier of carriers) {
+        const txKey = `${carrier.op.node}\u0000${carrier.record.txId}`
+        const list = byTx.get(txKey) ?? []
+        list.push(carrier)
+        byTx.set(txKey, list)
+      }
+      if (byTx.size <= 1) {
+        continue
+      }
+      const canonical = idempotencyState.idempotency.get(key)
+      if (canonical === undefined) {
+        continue
+      }
+      const first = carriers[0]
+      if (first === undefined) {
+        continue
+      }
+      const losing = [...byTx.entries()]
+        .filter(([txKey]) => txKey !== `${canonical.node}\u0000${canonical.txId}`)
+        .map(([, list]) => {
+          const firstCarrier = list[0]
+          return {
+            node: firstCarrier?.op.node ?? "",
+            txId: firstCarrier?.record.txId ?? "",
+            requestHash: firstCarrier?.record.requestHash ?? "",
+            opIds: [...new Set(list.map((carrier) => carrier.op.id))].sort(),
+          }
+        })
+      if (losing.length > 0) {
+        idempotencyConflicts.push({
+          key: first.record.key,
+          actor: first.record.actor,
+          scope: first.record.scope,
+          canonical: {
+            node: canonical.node,
+            txId: canonical.txId,
+            requestHash: canonical.requestHash,
+            opId: canonical.opId,
+          },
+          losing,
+        })
+      }
+    }
     return {
       shards: names.length,
-      operations: ops.length,
+      operations: visibleOps.length,
       parseErrors,
+      corruptLines,
       tornLines,
       orphanRelations,
       unmovedShards,
       foldMilliseconds,
+      checkpoint,
+      incompleteTransactions,
+      idempotencyConflicts,
     }
   }
 
   async read(): Promise<Operation[]> {
     const stats = await this.shardStats()
-    const signature = stats
-      .map((shard) => `${shard.name}\u0000${shard.token}\u0000${shard.size}`)
-      .join("\u0001")
+    const staged = this.stagedTransaction?.ops ?? []
+    const stagedSignature =
+      staged.length === 0 ? "" : `\u0002${staged.length}:${staged[staged.length - 1]?.id ?? ""}`
+    const signature =
+      stats.map((shard) => `${shard.name}\u0000${shard.token}\u0000${shard.size}`).join("\u0001") +
+      stagedSignature
     if (signature === this.signature && this.merged !== undefined) {
       return this.merged
     }
@@ -537,6 +718,36 @@ export class ShardLog implements OperationLog {
     this.signature = signature
     this.metrics?.gauge("noonien_mcp_shards_merged", "Shards merged by the last read", live.size)
     return this.merged
+  }
+
+  /** Per-shard snapshots after ensuring the read cache is current. */
+  async snapshots(): Promise<ShardSnapshot[]> {
+    await this.read()
+    const result: ShardSnapshot[] = []
+    // The cache is the coherent state read() just verified; a second stat pass could
+    // advance a token while the cached operations stay behind, pairing a new
+    // fingerprint with an old fold and poisoning the checkpoint that persists it.
+    for (const name of [...this.shardOps.keys()].sort()) {
+      const cached = this.shardOps.get(name)
+      if (cached === undefined) {
+        continue
+      }
+      let maxSeq = -1
+      for (const op of cached.ops) {
+        if (op.seq > maxSeq) {
+          maxSeq = op.seq
+        }
+      }
+      result.push({
+        name,
+        token: cached.token,
+        size: cached.size,
+        generation: maxGeneration(cached.ops),
+        maxSeq,
+        ops: cached.ops,
+      })
+    }
+    return result
   }
 
   /** The fingerprint of every shard the backend currently exposes. */
@@ -573,6 +784,9 @@ export class ShardLog implements OperationLog {
         mergeUnique(byId, shard.name, op)
       }
     }
+    for (const op of this.stagedTransaction?.ops ?? []) {
+      mergeUnique(byId, this.shardName, op)
+    }
     return { scan, ops: [...byId.values()], live }
   }
 
@@ -606,8 +820,25 @@ export class ShardLog implements OperationLog {
   private stamp(draft: OperationDraft, seq: number): Operation {
     const hlc = this.clock.next()
     const ts = new Date(this.clock.physical).toISOString()
+    const payload = { ...draft } as Record<string, unknown>
+    if (
+      typeof payload["type"] === "string" &&
+      (OBSERVATION_METADATA_TYPES as readonly string[]).includes(payload["type"])
+    ) {
+      // Every replicated metadata op carries its logical write time and author
+      // explicitly, so export/restore preserves them unchanged.
+      payload["at"] ??= ts
+      payload["by"] ??= this.nodeId
+    }
+    const authoring = currentAuthoringContext()
+    if (authoring?.actor !== undefined) {
+      payload["actor"] = authoring.actor
+    }
+    if (authoring?.session !== undefined) {
+      payload["session"] = authoring.session
+    }
     return OperationSchema.parse({
-      ...draft,
+      ...payload,
       v: OPERATION_VERSION,
       id: operationId(ts, this.nodeId, seq),
       ts,
@@ -626,91 +857,206 @@ export class ShardLog implements OperationLog {
    * both land, instead of writing two operations on one sequence that no peer would
    * ever receive.
    */
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: append wraps direct v2 writes in an implicit retrying transaction
   async append(drafts: readonly OperationDraft[]): Promise<void> {
-    for (let attempt = 1; attempt <= MAX_APPEND_ATTEMPTS; attempt += 1) {
-      try {
-        await this.writeOnce(drafts)
-        return
-      } catch (error) {
-        if (!(error instanceof ShardChangedError)) {
-          throw error
-        }
-        if (attempt === MAX_APPEND_ATTEMPTS) {
-          throw shardContended(this.shardName)
-        }
-      }
-    }
-  }
-
-  private async writeOnce(drafts: readonly OperationDraft[]): Promise<void> {
     if (drafts.length === 0) {
       return
     }
-    // Derive the next sequence from the shard as it is now when it changed under us
-    // — a daemon compaction stamps a `shard.compact` at the next sequence, so a cache
-    // from before it would reuse that sequence (two operations on one seq strand the
-    // later one from the peers). The re-read is skipped when the cached copy is still
-    // current, which is the common case after this node's own write. A torn tail is
-    // re-read for the other reason: the append must not be glued onto it.
-    const torn = this.shardOps.get(this.shardName)?.torn === true
-    if (this.sequence === undefined || torn || (await this.ownShardMoved())) {
-      await this.recover()
+    if (this.stagedTransaction === undefined) {
+      // Every v2-authored write is one closed transaction; only legacy/v1
+      // operations arriving from another shard stay untagged.
+      for (let attempt = 1; attempt <= MAX_APPEND_ATTEMPTS; attempt += 1) {
+        const txId = randomUUID()
+        await this.beginTransaction(txId)
+        try {
+          await this.append(drafts)
+          await this.commitTransaction({ txId })
+          return
+        } catch (error) {
+          this.abortTransaction()
+          if (!(error instanceof ShardChangedError)) {
+            throw error
+          }
+          if (attempt === MAX_APPEND_ATTEMPTS) {
+            throw shardContended(this.shardName)
+          }
+        }
+      }
+      return
     }
-    // The token the sequence above was read from. The append may only land while the
-    // shard still has it, which is also what tells us afterwards whether an external
-    // writer (a gossip recovery or a compaction) touched the shard in between: only a
-    // growth from the same token as the cached copy is ours to fold.
-    const before = await this.backend.stat(this.shardName)
+    await this.ensureNewShardAck(drafts)
+    const staged = this.stagedTransaction
+    if (staged === undefined) {
+      throw new Error("transaction staging was cleared before append")
+    }
     let seq = this.sequence ?? 0
-    const ops: Operation[] = []
     for (const draft of drafts) {
-      ops.push(this.stamp(draft, seq))
+      staged.ops.push(this.stamp(draft, seq))
       seq += 1
     }
-    const text = `${ops.map(encodeOperation).join("\n")}\n`
-    await this.backend.append(this.shardName, text, before?.token ?? NO_SHARD)
-    // Only now is the sequence spent: a failed append leaves it unchanged, so a
-    // retry reuses the same ids instead of leaving a gap.
     this.sequence = seq
+    this.merged = undefined
+    this.signature = undefined
+  }
 
-    // Fold the appended operations into the cached shard so the next read does
-    // not re-decode the file we just grew — but only when no external write slipped
-    // in (the token still matches) and the file grew by exactly what we wrote. Any
-    // other write leaves the cached copy stale, and dropping it forces a re-decode.
+  /** Recover until the read and the following stat observe the same shard version. */
+  private async stabilizeShardStat(
+    before: Awaited<ReturnType<SyncBackend["stat"]>>,
+  ): Promise<Awaited<ReturnType<SyncBackend["stat"]>>> {
+    let current = before
+    for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt += 1) {
+      await this.recover()
+      const after = await this.backend.stat(this.shardName)
+      const stable =
+        current === undefined
+          ? after === undefined
+          : after !== undefined && after.token === current.token && after.size === current.size
+      if (stable) {
+        return after
+      }
+      current = after
+    }
+    throw shardContended(this.shardName)
+  }
+
+  /** Stage the writes of one transaction in memory until commit or abort. */
+  async beginTransaction(txId: string): Promise<void> {
+    if (this.stagedTransaction !== undefined) {
+      throw new Error("a transaction is already staged on this shard")
+    }
+    const before = await this.backend.stat(this.shardName)
     const cached = this.shardOps.get(this.shardName)
-    const info = await this.backend.stat(this.shardName)
-    if (
+    const cacheCurrent =
       cached !== undefined &&
       before !== undefined &&
-      info !== undefined &&
       cached.token === before.token &&
-      info.size === before.size + Buffer.byteLength(text)
-    ) {
-      for (const op of ops) {
-        cached.ops.push(op)
-      }
-      cached.token = info.token
-      cached.size = info.size
-      cached.torn = false
-    } else {
-      this.shardOps.delete(this.shardName)
+      cached.size === before.size
+    const current =
+      this.sequence === undefined || !cacheCurrent || cached?.torn === true
+        ? await this.stabilizeShardStat(before)
+        : before
+    this.stagedTransaction = {
+      id: txId,
+      startSequence: this.sequence ?? 0,
+      hlcBefore: this.clock.snapshot(),
+      beforeToken: current?.token ?? NO_SHARD,
+      ops: [],
     }
+  }
+
+  /** Atomically write the staged batch with its transaction and idempotency metadata. */
+  async commitTransaction(meta: TransactionCommit): Promise<void> {
+    const staged = this.stagedTransaction
+    if (staged === undefined) {
+      return
+    }
+    if (staged.ops.length === 0) {
+      this.stagedTransaction = undefined
+      return
+    }
+    const count = staged.ops.length
+    const transactional = count > 1
+    const finalOps = staged.ops.map((op, index) =>
+      OperationSchema.parse({
+        ...op,
+        ...(transactional ? { tx: { id: meta.txId, index, count } } : {}),
+        ...(meta.idempotency === undefined ? {} : { idempotency: meta.idempotency }),
+      }),
+    )
+    await this.ensureNewShardAck(finalOps)
+    const text = `${finalOps.map(encodeOperation).join("\n")}\n`
+    try {
+      await this.backend.append(this.shardName, text, staged.beforeToken)
+    } catch (error) {
+      this.abortTransaction()
+      throw error
+    }
+    this.stagedTransaction = undefined
+    this.sequence = staged.startSequence + count
+    this.shardOps.delete(this.shardName)
+    this.merged = undefined
+    this.signature = undefined
+    await this.backend.stat(this.shardName)
+  }
+
+  /** Abort a staged transaction, restoring the reserved clock and sequence. */
+  abortTransaction(): void {
+    const staged = this.stagedTransaction
+    if (staged === undefined) {
+      return
+    }
+    this.stagedTransaction = undefined
+    this.clock.restore(staged.hlcBefore)
+    this.sequence = staged.startSequence
     this.merged = undefined
     this.signature = undefined
   }
 
   /**
-   * True when this node's own shard changed since the cached copy was read — a
-   * concurrent writer (a daemon compaction or recovery) touched it, so the cached
-   * sequence must be re-derived before stamping the next operation.
+   * F18: a node that creates a new authored shard after acking a purge marker
+   * writes a fresh purge.ack for that shard with baseline -1 before any
+   * post-ack write, so deliberate writes in the new shard survive the digest
+   * predicate while shards without an ack entry stay covered.
    */
-  private async ownShardMoved(): Promise<boolean> {
-    const cached = this.shardOps.get(this.shardName)
-    if (cached === undefined) {
-      return true
+  private async ensureNewShardAck(drafts: readonly OperationDraft[]): Promise<void> {
+    if (drafts.length === 0 || this.nodeId.endsWith(DAEMON_SHARD_SUFFIX)) {
+      return
     }
-    const info = await this.backend.stat(this.shardName)
-    return info === undefined || info.token !== cached.token || info.size !== cached.size
+    if ((await this.backend.stat(this.shardName)) !== undefined) {
+      return
+    }
+    const baseNode = this.nodeId.endsWith(IMPORT_SHARD_SUFFIX)
+      ? this.nodeId.slice(0, -IMPORT_SHARD_SUFFIX.length)
+      : this.nodeId.endsWith(RESTORE_SHARD_SUFFIX)
+        ? this.nodeId.slice(0, -RESTORE_SHARD_SUFFIX.length)
+        : this.nodeId
+    const allOps: Operation[] = []
+    for (const file of await this.backend.list()) {
+      const text = await this.backend.read(file)
+      if (text !== undefined && text !== "") {
+        allOps.push(...decodeOperations(text, file))
+      }
+    }
+    const purge = collectPurgeState(allOps)
+    const markerIds = new Set<string>()
+    for (const ack of purge.acks.values()) {
+      if (
+        ack.ackingNode === baseNode &&
+        purge.markers.has(ack.markerId) &&
+        !Object.hasOwn(ack.shards, this.nodeId)
+      ) {
+        markerIds.add(ack.markerId)
+      }
+    }
+    if (markerIds.size === 0) {
+      return
+    }
+    const now = new Date().toISOString()
+    const daemonLog = new ShardLog(this.backend, `${baseNode}${DAEMON_SHARD_SUFFIX}`)
+    await daemonLog.append(
+      [...markerIds].sort().map((markerId) => ({
+        type: "purge.ack" as const,
+        markerId,
+        ackingNode: baseNode,
+        shards: { [this.nodeId]: -1 },
+        blobs: [],
+        at: now,
+        by: baseNode,
+      })),
+    )
+  }
+
+  /** Derive the next sequence from freshly decoded operations and advance the clock. */
+  private nextSequenceFor(ops: readonly Operation[]): number {
+    let highest = (this.sequence ?? 0) - 1
+    for (const op of ops) {
+      this.clock.observe(hlcOf(op))
+      if (op.node === this.nodeId && op.seq > highest) {
+        highest = op.seq
+      }
+    }
+    this.sequence = highest + 1
+    return this.sequence
   }
 
   /**
@@ -742,12 +1088,10 @@ export class ShardLog implements OperationLog {
    * or a corrupt line a rewrite must not erase) and just gets the newline back.
    */
   private async closeTornTail(text: string): Promise<string> {
-    if (text === "" || text.endsWith("\n")) {
+    const body = closeTornTailText(text)
+    if (body === text) {
       return text
     }
-    const cut = text.lastIndexOf("\n") + 1
-    const fragment = text.slice(cut)
-    const body = parsesAsJson(fragment) ? `${text}\n` : text.slice(0, cut)
     await this.backend.replace(this.shardName, body, text)
     // The file moved under the cache: the next read folds the closed content, and the
     // next append re-reads it rather than folding into a stale copy.
@@ -773,6 +1117,150 @@ export class ShardLog implements OperationLog {
   async compact(): Promise<CompactionResult> {
     const result = await this.rewriteWithRetry(undefined, false)
     return { before: result.before, after: result.after }
+  }
+
+  /**
+   * F18: rewrite this node's shard dropping own operations the purge predicate
+   * matches, stamping a new compaction generation so peers refresh the replica.
+   */
+  async scrub(drop: (op: Operation) => boolean): Promise<number> {
+    for (let attempt = 0; attempt < COMPACT_ATTEMPTS; attempt += 1) {
+      try {
+        const text = await this.backend.read(this.shardName)
+        if (text === undefined) {
+          return 0
+        }
+        const { ops: all, corruptedLines } = decodeShard(text, this.shardName)
+        if (corruptedLines.length > 0) {
+          throw new Error(
+            `shard ${this.shardName} has ${corruptedLines.length} corrupt line(s); refusing to scrub over them`,
+          )
+        }
+        const removed = all.filter((op) => op.node === this.nodeId && drop(op))
+        if (removed.length === 0) {
+          return 0
+        }
+        const kept = reconcileTransactionTags(
+          all.filter((op) => !(op.node === this.nodeId && drop(op))),
+        )
+        const seq = this.nextSequenceFor(all)
+        const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(all) + 1 }, seq)
+        const rewritten = [...kept, meta]
+        rewritten.sort(compareOperations)
+        const body = `${rewritten.map(encodeOperation).join("\n")}\n`
+        await this.backend.replace(this.shardName, body, text)
+        this.shardOps.delete(this.shardName)
+        this.merged = undefined
+        this.signature = undefined
+        this.sequence = undefined
+        return removed.length
+      } catch (error) {
+        if (!(error instanceof ShardChangedError)) {
+          throw error
+        }
+        this.shardOps.delete(this.shardName)
+        this.merged = undefined
+        this.signature = undefined
+        this.sequence = undefined
+      }
+    }
+    throw compactionContended(this.shardName)
+  }
+
+  /**
+   * F12 repair: quarantine corrupt lines verbatim, rewrite the shard cleanly with
+   * a fresh compaction generation and high-water sequence. Returns what was found.
+   */
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: repair quarantines lines, rewrites the shard and reports every finding
+  async repair(quarantineKey: string): Promise<{
+    readonly rewritten: boolean
+    readonly quarantined: number
+    readonly lines: readonly { readonly line: number; readonly excerpt: string }[]
+  }> {
+    for (let attempt = 0; attempt < COMPACT_ATTEMPTS; attempt += 1) {
+      try {
+        const text = await this.backend.read(this.shardName)
+        if (text === undefined) {
+          return { rewritten: false, quarantined: 0, lines: [] }
+        }
+        const lines = text.split("\n")
+        const valid: Operation[] = []
+        const lineByOpId = new Map<string, { line: number; raw: string }>()
+        const bad: { line: number; raw: string }[] = []
+        for (const [index, raw] of lines.entries()) {
+          const trimmed = raw.trim()
+          if (trimmed === "") {
+            continue
+          }
+          try {
+            const parsed: unknown = JSON.parse(trimmed)
+            const result = OperationSchema.safeParse(parsed)
+            if (result.success) {
+              valid.push(result.data)
+              lineByOpId.set(result.data.id, { line: index + 1, raw })
+              continue
+            }
+          } catch {
+            // fall through to quarantine
+          }
+          bad.push({ line: index + 1, raw })
+        }
+        const { ops: decoded, corruptedLines } = decodeShard(text, this.shardName)
+        const incomplete = incompleteTransactionGroups(valid)
+        const discardedIds = new Set(incomplete.flatMap((group) => group.ops.map((op) => op.id)))
+        const discarded = [...discardedIds]
+          .map((id) => lineByOpId.get(id))
+          .filter((entry): entry is { line: number; raw: string } => entry !== undefined)
+          .sort((left, right) => left.line - right.line)
+        const corruptCount = Math.max(bad.length, corruptedLines.length)
+        if (corruptCount === 0 && discarded.length === 0) {
+          return { rewritten: false, quarantined: 0, lines: [] }
+        }
+        const badLines =
+          bad.length > 0
+            ? bad
+            : corruptedLines.map((line) => ({ line, raw: lines[line - 1] ?? "" }))
+        const quarantineLines = [...badLines, ...discarded].sort((a, b) => a.line - b.line)
+        const quarantineContent = `${quarantineLines
+          .map((entry) => `${entry.line}\t${entry.raw}`)
+          .join("\n")}\n`
+        await writeObjectBytes(
+          this.backend,
+          quarantineKey,
+          new TextEncoder().encode(quarantineContent),
+        )
+        const keptValid = valid.filter((op) => !discardedIds.has(op.id))
+        const kept = reconcileTransactionTags(
+          keptValid.length > 0 ? keptValid : decoded.filter((op) => !discardedIds.has(op.id)),
+        )
+        const seq = this.nextSequenceFor(valid)
+        const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(kept) + 1 }, seq)
+        const rewritten = [...kept, meta].sort(compareOperations)
+        const body = `${rewritten.map(encodeOperation).join("\n")}\n`
+        await this.backend.replace(this.shardName, body, text)
+        this.shardOps.delete(this.shardName)
+        this.merged = undefined
+        this.signature = undefined
+        this.sequence = undefined
+        return {
+          rewritten: true,
+          quarantined: quarantineLines.length,
+          lines: quarantineLines.map((entry) => ({
+            line: entry.line,
+            excerpt: entry.raw.slice(0, 120),
+          })),
+        }
+      } catch (error) {
+        if (!(error instanceof ShardChangedError)) {
+          throw error
+        }
+        this.shardOps.delete(this.shardName)
+        this.merged = undefined
+        this.signature = undefined
+        this.sequence = undefined
+      }
+    }
+    throw compactionContended(this.shardName)
   }
 
   /**
@@ -861,19 +1349,22 @@ export class ShardLog implements OperationLog {
     if (own.length === 0) {
       return { before: all.length, after: all.length, frozen: 0, dropped: 0 }
     }
-    const merged = await this.read()
+    const incompleteIds = new Set(
+      incompleteTransactionGroups(all).flatMap((group) => group.ops.map((op) => op.id)),
+    )
+    const merged = completeTransactionOperations(await this.read())
     const index = buildIndex(merged)
     const plan = collectionPlan(merged, this.nodeId, collection)
-    const keptOwn = own.filter((op) => keep(op, index, plan))
-    const kept = [
+    const keptOwn = own.filter((op) => incompleteIds.has(op.id) || keep(op, index, plan))
+    const kept = reconcileTransactionTags([
       ...all.filter((op) => op.node !== this.nodeId && op.type !== "shard.compact"),
       ...keptOwn,
-    ]
+    ])
     // Nothing of ours was dropped: leave the shard (and its generation) untouched.
     if (skipIfUnchanged && keptOwn.length === own.length) {
       return { before: all.length, after: all.length, frozen: plan.frozen, dropped: 0 }
     }
-    const seq = this.sequence ?? (await this.recover())
+    const seq = this.nextSequenceFor(all)
     const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(all) + 1 }, seq)
     const rewritten = [...kept, meta]
     rewritten.sort(compareOperations)
@@ -891,4 +1382,13 @@ export class ShardLog implements OperationLog {
       dropped: own.length - keptOwn.length,
     }
   }
+}
+
+/** Read every shard in a store through the regular shard log decoder. */
+export async function readAllShardOperations(backend: SyncBackend): Promise<Operation[]> {
+  const ops: Operation[] = []
+  for (const shard of await backend.list()) {
+    ops.push(...(await new ShardLog(backend, nodeOfShard(shard)).read()))
+  }
+  return ops
 }

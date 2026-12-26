@@ -18,6 +18,7 @@ import {
   migrateLegacySettings,
   reloadEffectiveEnv,
 } from "../src/settings.js"
+import { acquireStoreLock } from "../src/store/lock.js"
 import { upgradeStore } from "../src/store/upgrade.js"
 import { createTempDirectory } from "./support/tmp.js"
 
@@ -202,15 +203,17 @@ describe("structured configuration file", () => {
     expect(legacySettingsMigrationHint(source)).toContain("NOONIEN_SCOPE")
   })
 
-  it("migrates legacy env into a new v2 JSON file at the XDG config path", async () => {
+  it("migrates legacy env including MEMORY_FILE_PATH into a new v2 JSON file at the XDG config path", async () => {
     const directory = await createTempDirectory("noonien-settings-migrate-")
     directories.push(directory)
     const file = join(directory, "noonien", "config.json")
-    const result = migrateLegacySettings({
+    const source = {
       XDG_CONFIG_HOME: directory,
       NOONIEN_DIR: "/var/lib/noonien",
       NOONIEN_NODE_ID: "node-migrated",
-    })
+      MEMORY_FILE_PATH: "/var/lib/legacy-memory.jsonl",
+    }
+    const result = migrateLegacySettings(source)
     expect(result.migrated).toBe(true)
     expect(result.path).toBe(file)
     const migrated = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>
@@ -218,7 +221,14 @@ describe("structured configuration file", () => {
       version: 2,
       dir: "/var/lib/noonien",
       nodeId: "node-migrated",
+      memoryFilePath: "/var/lib/legacy-memory.jsonl",
     })
+    const resolved = effectiveEnv({
+      ...source,
+      MEMORY_FILE_PATH: "/ignored/memory.jsonl",
+    })
+    expect(resolved["MEMORY_FILE_PATH"]).toBe("/var/lib/legacy-memory.jsonl")
+    expect(legacySettingsMigrationHint(source)).toContain("MEMORY_FILE_PATH")
   })
 
   it("re-reads a changed legacy file on explicit reload while keeping legacy env precedence", async () => {
@@ -299,6 +309,26 @@ describe("structured configuration file", () => {
       await writeFile(join(directory, "root.jsonl"), "")
       const report = await upgradeStore(env, { check: true })
       expect(report.checked.shards).toBe(1)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it("refuses upgrade without --check while a shared store lock is held, but --check does not need the lock", async () => {
+    const directory = await createTempDirectory("noonien-upgrade-lock-")
+    try {
+      const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1", NOONIEN_CONFIG_FILE: "" }
+      const lock = await acquireStoreLock(directory, "shared")
+      try {
+        await expect(upgradeStore(env)).rejects.toThrow(
+          /in use: another process holds a shared lock/,
+        )
+        const report = await upgradeStore(env, { check: true })
+        expect(report.scope).toBe("default")
+      } finally {
+        await lock.release()
+      }
+      await expect(upgradeStore(env)).resolves.toMatchObject({ scope: "default" })
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

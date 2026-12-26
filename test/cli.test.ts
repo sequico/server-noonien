@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
@@ -58,6 +58,17 @@ async function runCliCaptured(args: string[], patch: NodeJS.ProcessEnv): Promise
   return chunks.join("")
 }
 
+async function runDoctorJson(directory: string): Promise<{ output: string; exitCode: number }> {
+  const previous = process.exitCode
+  process.exitCode = 0
+  try {
+    const output = await runCliCaptured(["doctor", "--json"], env(directory))
+    return { output, exitCode: typeof process.exitCode === "number" ? process.exitCode : 0 }
+  } finally {
+    process.exitCode = previous
+  }
+}
+
 /** Author a create then a delete of E into this node's shard. */
 async function author(directory: string): Promise<void> {
   const log = new ShardLog(new FileBackend(directory), "n1")
@@ -94,6 +105,109 @@ describe("noonien doctor", () => {
 
     await backend.append("n1.jsonl", '{"v":1}')
     expect((await log.inspect()).tornLines).toBe(1)
+  })
+
+  it("exits 1 for parse errors, torn lines, orphan relations, incomplete transactions and idempotency conflicts", async () => {
+    const parseDirectory = await tempDirectory()
+    await new FileBackend(parseDirectory).append("n1.jsonl", "not json\n")
+
+    const tornDirectory = await tempDirectory()
+    const tornLog = new ShardLog(new FileBackend(tornDirectory), "n1")
+    await tornLog.append([{ type: "entity.create", name: "E", entityType: "t" }])
+    const tornShard = join(tornDirectory, "n1.jsonl")
+    await writeFile(tornShard, (await readFile(tornShard, "utf8")).trimEnd(), "utf8")
+
+    const orphanDirectory = await tempDirectory()
+    const orphanLog = new ShardLog(new FileBackend(orphanDirectory), "n1")
+    await orphanLog.append([
+      { type: "entity.create", name: "E", entityType: "t" },
+      { type: "relation.add", from: "E", to: "Ghost", relationType: "knows" },
+    ])
+
+    const incompleteDirectory = await tempDirectory()
+    const incompleteGraph = new MemoryGraph(
+      new ShardLog(new FileBackend(incompleteDirectory), "n1"),
+    )
+    await incompleteGraph.createEntities([
+      { name: "Pair", entityType: "t", observations: ["fact"] },
+    ])
+    const incompleteShard = join(incompleteDirectory, "n1.jsonl")
+    const incompleteLines = (await readFile(incompleteShard, "utf8"))
+      .split("\n")
+      .filter((line) => line !== "")
+    expect(incompleteLines).toHaveLength(2)
+    await writeFile(incompleteShard, `${incompleteLines[0]}\n`, "utf8")
+
+    const conflictDirectory = await tempDirectory()
+    const conflictOther = await tempDirectory()
+    const one = new MemoryGraph(new ShardLog(new FileBackend(conflictDirectory), "n1"))
+    const two = new MemoryGraph(new ShardLog(new FileBackend(conflictOther), "n2"))
+    await one.createEntities([{ name: "Linus", entityType: "person", observations: [] }], {
+      idempotencyKey: "shared-key",
+      request: { node: "n1" },
+    })
+    await two.createEntities([{ name: "Grace", entityType: "person", observations: [] }], {
+      idempotencyKey: "shared-key",
+      request: { node: "n2" },
+    })
+    await writeFile(
+      join(conflictDirectory, "n2.jsonl"),
+      await readFile(join(conflictOther, "n2.jsonl"), "utf8"),
+      "utf8",
+    )
+
+    const cases = [
+      { directory: parseDirectory, key: "parseErrors" },
+      { directory: tornDirectory, key: "tornLines" },
+      { directory: orphanDirectory, key: "orphanRelations" },
+      { directory: incompleteDirectory, key: "incompleteTransactions" },
+      { directory: conflictDirectory, key: "idempotencyConflicts" },
+    ] as const
+    for (const entry of cases) {
+      const { output, exitCode } = await runDoctorJson(entry.directory)
+      expect(exitCode, entry.key).toBe(1)
+      const report = JSON.parse(output) as Record<string, unknown>
+      const value = report[entry.key]
+      const count = typeof value === "number" ? value : (value as unknown[]).length
+      expect(count, entry.key).toBeGreaterThan(0)
+    }
+  })
+
+  it("exits 0 for unmoved shards, hygiene findings and warnings when no fatal finding is present", async () => {
+    const unmovedDirectory = await tempDirectory()
+    const unmovedLog = new ShardLog(new FileBackend(unmovedDirectory), "n1")
+    await unmovedLog.append([{ type: "entity.create", name: "E", entityType: "t" }])
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    await utimes(join(unmovedDirectory, "n1.jsonl"), old, old)
+    const unmoved = await runDoctorJson(unmovedDirectory)
+    expect(unmoved.exitCode).toBe(0)
+    expect((JSON.parse(unmoved.output) as { unmovedShards: unknown[] }).unmovedShards).toHaveLength(
+      1,
+    )
+
+    const hygieneDirectory = await tempDirectory()
+    const hygieneGraph = new MemoryGraph(new ShardLog(new FileBackend(hygieneDirectory), "n1"))
+    await hygieneGraph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["bad\u202e: visible"] },
+    ])
+    const hygiene = await runDoctorJson(hygieneDirectory)
+    expect(hygiene.exitCode).toBe(0)
+    const hygieneReport = JSON.parse(hygiene.output) as { hygiene: number; warnings: string[] }
+    expect(hygieneReport.hygiene).toBe(1)
+    expect(hygieneReport.warnings.some((warning) => warning.startsWith("hygiene:"))).toBe(true)
+
+    const warningDirectory = await tempDirectory()
+    await new FileBackend(warningDirectory).putObject(
+      "config/quotas.json",
+      JSON.stringify({ maxEntities: 1 }),
+      undefined,
+    )
+    const warningGraph = new MemoryGraph(new ShardLog(new FileBackend(warningDirectory), "n1"))
+    await warningGraph.createEntities([{ name: "Ada", entityType: "person", observations: [] }])
+    const warning = await runDoctorJson(warningDirectory)
+    expect(warning.exitCode).toBe(0)
+    const warningReport = JSON.parse(warning.output) as { warnings: string[] }
+    expect(warningReport.warnings).toContain("entities is at its limit 1")
   })
 
   it("does not materialize a checkpoint while diagnosing a store", async () => {

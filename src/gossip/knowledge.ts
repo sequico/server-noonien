@@ -16,9 +16,22 @@ import {
   sealText,
 } from "../sealing.js"
 import { isSafeNodeId } from "../sync/backend.js"
+import { MAX_CAPABILITIES, MAX_LABEL_LENGTH, MAX_SCOPES } from "./protocol.js"
 
 /** The durable knowledge file the daemon writes inside the shard directory. */
 const PEERS_FILE = ".nooniend-peers.json"
+
+/** The key-and-location context of one peer knowledge file, stable across path spellings. */
+export function peersSealingContext(path: string): string {
+  const segments = path.split(/[\\/]+/).filter((segment) => segment !== "")
+  const file = segments.pop()
+  const scope = segments.pop()
+  const parent = segments.pop()
+  if (file === PEERS_FILE && parent === "scopes" && scope !== undefined && isSafeNodeId(scope)) {
+    return `scopes/${scope}/${PEERS_FILE}`
+  }
+  return PEERS_FILE
+}
 
 /**
  * Reserved keys of the knowledge file, holding the durable protection that outlives
@@ -75,7 +88,7 @@ export async function resealPeerKnowledgeFiles(
       }
       throw error
     }
-    const result = resealObjectText(oldKey, nextKey, raw, path)
+    const result = resealObjectText(oldKey, nextKey, raw, peersSealingContext(path))
     if (!result.changed) {
       continue
     }
@@ -138,8 +151,31 @@ interface PeerState {
 interface StoredPeer {
   readonly lastSeen: number
   readonly shards: Record<string, number>
-  readonly capabilities?: readonly string[] | undefined
-  readonly scopes?: readonly string[] | undefined
+  readonly capabilities?: unknown
+  readonly scopes?: unknown
+}
+
+/** Sanitize optional advertised capabilities from a peer record. */
+function sanitizeCapabilities(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  return value
+    .filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.length > 0 && entry.length <= MAX_LABEL_LENGTH,
+    )
+    .slice(0, MAX_CAPABILITIES)
+}
+
+/** Sanitize optional advertised scopes from a peer record. */
+function sanitizeScopes(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  return value
+    .filter((entry): entry is string => typeof entry === "string" && isSafeNodeId(entry))
+    .slice(0, MAX_SCOPES)
 }
 
 /** True when a parsed entry has the shape of a stored peer record. */
@@ -147,7 +183,7 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   if (!isRecord(value)) {
     return false
   }
-  const { lastSeen, shards, capabilities, scopes } = value
+  const { lastSeen, shards } = value
   if (typeof lastSeen !== "number" || !Number.isFinite(lastSeen)) {
     return false
   }
@@ -158,19 +194,6 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   // a frontier is later merged into the retired one and written under `@retired`, whose
   // parser requires safe node ids: accepting one here would make the next start refuse the
   // file the daemon itself wrote.
-  if (
-    capabilities !== undefined &&
-    (!Array.isArray(capabilities) || capabilities.some((entry) => typeof entry !== "string"))
-  ) {
-    return false
-  }
-  if (
-    scopes !== undefined &&
-    (!Array.isArray(scopes) ||
-      scopes.some((entry) => typeof entry !== "string" || !isSafeNodeId(entry)))
-  ) {
-    return false
-  }
   return Object.entries(shards).every(
     ([author, seq]) => isSafeNodeId(author) && typeof seq === "number" && Number.isFinite(seq),
   )
@@ -268,7 +291,7 @@ export class PeerKnowledge {
     let text: string
     try {
       const raw = await readFile(path, "utf8")
-      text = sealingKey === undefined ? raw : openText(sealingKey, raw, path)
+      text = sealingKey === undefined ? raw : openText(sealingKey, raw, peersSealingContext(path))
     } catch (error) {
       if (isNotFound(error)) {
         return knowledge
@@ -314,11 +337,13 @@ export class PeerKnowledge {
         knowledge.blankets.add(node)
         continue
       }
+      const capabilities = sanitizeCapabilities(state.capabilities)
+      const scopes = sanitizeScopes(state.scopes)
       knowledge.peers.set(node, {
         lastSeen: state.lastSeen,
         shards: new Map(Object.entries(state.shards)),
-        ...(state.capabilities === undefined ? {} : { capabilities: [...state.capabilities] }),
-        ...(state.scopes === undefined ? {} : { scopes: [...state.scopes] }),
+        ...(capabilities === undefined ? {} : { capabilities: [...capabilities] }),
+        ...(scopes === undefined ? {} : { scopes: [...scopes] }),
       })
     }
     return knowledge
@@ -343,8 +368,8 @@ export class PeerKnowledge {
     const previous = this.peers.get(node)
     const merged = new Map(previous?.shards ?? [])
     mergeMax(merged, shards)
-    const capabilities = meta.capabilities ?? previous?.capabilities
-    const scopes = meta.scopes ?? previous?.scopes
+    const capabilities = sanitizeCapabilities(meta.capabilities ?? previous?.capabilities)
+    const scopes = sanitizeScopes(meta.scopes ?? previous?.scopes)
     if (this.blankets.delete(node)) {
       this.markDirty()
     }
@@ -495,7 +520,9 @@ export class PeerKnowledge {
     const revision = this.revision
     await writeFileAtomic(
       this.path,
-      this.sealingKey === undefined ? body : sealText(this.sealingKey, body, this.path),
+      this.sealingKey === undefined
+        ? body
+        : sealText(this.sealingKey, body, peersSealingContext(this.path)),
     )
     this.written = true
     this.dirty = this.revision !== revision

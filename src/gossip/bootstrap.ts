@@ -127,6 +127,12 @@ export class Candidates {
   adopted(address: string, node: string): void {
     this.pending.delete(address)
     this.backoff.delete(address)
+    if (!this.resolved.has(address) && this.resolved.size >= MAX_CANDIDATES) {
+      const oldest = this.resolved.keys().next().value
+      if (oldest !== undefined) {
+        this.resolved.delete(oldest)
+      }
+    }
     this.resolved.set(address, node)
   }
 

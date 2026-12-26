@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
 import { compactShard, importFile, runCli } from "../src/cli.js"
 import { foldOperations } from "../src/graph/fold.js"
 import { MemoryGraph } from "../src/graph/graph.js"
+import { loadSealingKey, SealedBackend } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { shardTypes } from "./support/gossip.js"
@@ -297,6 +298,39 @@ describe("noonien compact", () => {
     expect(result).toEqual({ before: 2, after: 2, frozen: 0 })
     expect(reason).toMatch(/other\.jsonl/)
     expect(await shardTypes(directory, "n1")).toEqual(["entity.delete", "shard.compact"])
+  })
+})
+
+describe("noonien reseal", () => {
+  it("reseals every scope together under the new key", async () => {
+    const directory = await tempDirectory()
+    const oldKeyPath = join(directory, "old.key")
+    const newKeyPath = join(directory, "new.key")
+    await writeFile(oldKeyPath, `${"a".repeat(64)}\n`)
+    await writeFile(newKeyPath, `${"b".repeat(64)}\n`)
+    const oldKey = loadSealingKey(oldKeyPath)
+    const newKey = loadSealingKey(newKeyPath)
+    const scopeDirectory = join(directory, "scopes", "alpha")
+    await mkdir(scopeDirectory, { recursive: true })
+    for (const target of [directory, scopeDirectory]) {
+      const log = new ShardLog(new SealedBackend(new FileBackend(target), oldKey), "n1")
+      await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    }
+    const output = await runCliCaptured(["reseal", "--new-key-file", newKeyPath], {
+      NOONIEN_DIR: directory,
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_BACKEND: "file",
+      NOONIEN_KEY_FILE: oldKeyPath,
+    })
+    expect(output).toContain("resealed 2 shard(s)")
+    for (const target of [directory, scopeDirectory]) {
+      const log = new ShardLog(new SealedBackend(new FileBackend(target), newKey), "n1")
+      expect((await log.read()).map((entry) => entry.type)).toEqual(["entity.create"])
+      await expect(
+        new ShardLog(new SealedBackend(new FileBackend(target), oldKey), "n1").read(),
+      ).rejects.toThrow(/wrong key/)
+    }
   })
 })
 

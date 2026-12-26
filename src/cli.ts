@@ -76,7 +76,7 @@ import { acquireStoreLock } from "./store/lock.js"
 import type { CollectionResult, PruneResult } from "./store/log.js"
 import { ShardLog } from "./store/log.js"
 import { upgradeStore } from "./store/upgrade.js"
-import { nodeOfShard } from "./sync/backend.js"
+import { isSafeNodeId, nodeOfShard } from "./sync/backend.js"
 import { FileBackend } from "./sync/file.js"
 
 export { verifySnapshotObject } from "./snapshot.js"
@@ -1571,15 +1571,32 @@ export async function runCli(argv: string[]): Promise<void> {
         try {
           const oldKey = loadSealingKey(config.keyFile)
           const nextKey = loadSealingKey(newKeyFile)
-          const raw = createRootBackend(config).scoped(config.scope)
-          const sealed = new SealedBackend(raw, oldKey)
-          const result = await sealed.reseal(nextKey)
+          const root = createRootBackend(config)
+          const scopes = new Set<string>(["default", config.scope])
+          for (const object of await root.listObjects("scopes/")) {
+            const segments = object.key.split("/")
+            if (
+              segments[0] === "scopes" &&
+              segments[1] !== undefined &&
+              isSafeNodeId(segments[1])
+            ) {
+              scopes.add(segments[1])
+            }
+          }
+          let shards = 0
+          let objects = 0
+          for (const scope of [...scopes].sort()) {
+            const sealed = new SealedBackend(root.scoped(scope), oldKey)
+            const result = await sealed.reseal(nextKey)
+            shards += result.shards
+            objects += result.objects
+          }
           const peerFiles =
             config.backend === "file"
               ? await resealPeerKnowledgeFiles(config.directory, oldKey, nextKey)
               : 0
           process.stdout.write(
-            `resealed ${result.shards} shard(s), ${result.objects} object(s) and ${peerFiles} peer knowledge file(s) from ${oldKey.kid} to ${nextKey.kid}\n`,
+            `resealed ${shards} shard(s), ${objects} object(s) and ${peerFiles} peer knowledge file(s) from ${oldKey.kid} to ${nextKey.kid}\n`,
           )
         } finally {
           await lock?.release()

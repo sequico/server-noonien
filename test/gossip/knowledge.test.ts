@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { PeerKnowledge, peersPath, resealPeerKnowledgeFiles } from "../../src/gossip/knowledge.js"
+import { PeerInfoSchema } from "../../src/gossip/protocol.js"
 import { loadSealingKey } from "../../src/sealing.js"
 
 const directories: string[] = []
@@ -44,6 +45,67 @@ describe("PeerKnowledge", () => {
       "peer-a",
     ])
     expect(await resealPeerKnowledgeFiles(directory, oldKey, nextKey)).toBe(0)
+  })
+
+  it("rejects unsafe advertised scopes and never persists invalid metadata", async () => {
+    const base = {
+      node: "peer-a",
+      address: "peer-a:49778",
+      version: 1,
+      protocol: 1,
+    }
+    expect(PeerInfoSchema.safeParse({ ...base, scopes: ["bad scope"] }).success).toBe(false)
+    expect(PeerInfoSchema.safeParse({ ...base, scopes: ["../escape"] }).success).toBe(false)
+    expect(PeerInfoSchema.safeParse({ ...base, capabilities: ["x".repeat(129)] }).success).toBe(
+      false,
+    )
+    const path = await tempPath()
+    const knowledge = await PeerKnowledge.load(path)
+    knowledge.record("peer-a", new Map(), 10, {
+      capabilities: ["v2", "", "x".repeat(129)],
+      scopes: ["team", "bad scope", "../escape"],
+    })
+    await knowledge.save()
+    const reloaded = await PeerKnowledge.load(path)
+    expect(reloaded.capabilities("peer-a")).toEqual(["v2"])
+    expect(reloaded.scopes("peer-a")).toEqual(["team"])
+    expect(reloaded.blanketCount()).toBe(0)
+
+    const legacy = await tempPath()
+    await writeFile(
+      legacy,
+      JSON.stringify({
+        "peer-b": {
+          lastSeen: 1,
+          shards: {},
+          capabilities: ["v2", "", "x".repeat(129)],
+          scopes: ["team", "bad scope", "../escape"],
+        },
+      }),
+    )
+    const loadedLegacy = await PeerKnowledge.load(legacy)
+    expect(loadedLegacy.nodes()).toEqual(["peer-b"])
+    expect(loadedLegacy.capabilities("peer-b")).toEqual(["v2"])
+    expect(loadedLegacy.scopes("peer-b")).toEqual(["team"])
+    expect(loadedLegacy.blanketCount()).toBe(0)
+  })
+
+  it("keeps a sealed knowledge file readable after the store moves", async () => {
+    const first = await mkdtemp(join(tmpdir(), "noonien-knowledge-"))
+    const second = await mkdtemp(join(tmpdir(), "noonien-knowledge-"))
+    directories.push(first, second)
+    const keyPath = join(first, "key")
+    await writeFile(keyPath, `${"k".repeat(64)}\n`)
+    const key = loadSealingKey(keyPath)
+    const source = join(first, "scopes", "alpha")
+    const target = join(second, "scopes", "alpha")
+    await mkdir(source, { recursive: true })
+    await mkdir(target, { recursive: true })
+    const knowledge = await PeerKnowledge.load(peersPath(source), key)
+    knowledge.record("peer-a", new Map([["peer-a", 2]]), 10)
+    await knowledge.save()
+    await writeFile(peersPath(target), await readFile(peersPath(source), "utf8"))
+    expect((await PeerKnowledge.load(peersPath(target), key)).nodes()).toEqual(["peer-a"])
   })
 
   it("starts empty when the record does not exist", async () => {

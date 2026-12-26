@@ -124,6 +124,14 @@ export class Membership {
     if (!trusted && this.verified.has(entry.node)) {
       return
     }
+    if (
+      trusted &&
+      current !== undefined &&
+      this.verified.has(entry.node) &&
+      current.address !== entry.address
+    ) {
+      return
+    }
     if (!this.adoptForgotten(entry, trusted)) {
       return
     }
@@ -203,6 +211,11 @@ export class Membership {
     return this.entries.get(node)?.scopes
   }
 
+  /** The stored address of a known node, when present. */
+  addressOf(node: string): string | undefined {
+    return this.entries.get(node)?.address
+  }
+
   /**
    * Add operator-configured entries (static seeds). A seed is explicit intent,
    * so it also clears any "forgotten" marker — otherwise a peer that once timed
@@ -276,6 +289,15 @@ export class Membership {
   private readonly skewSamples = new Map<string, number[]>()
 
   sampleClock(node: string, serverNow: number, t0: number, t1: number): void {
+    if (!isSafeNodeId(node)) {
+      return
+    }
+    if (!this.skewSamples.has(node) && this.skewSamples.size >= MAX_PEERS) {
+      const oldest = this.skewSamples.keys().next().value
+      if (oldest !== undefined) {
+        this.skewSamples.delete(oldest)
+      }
+    }
     const mid = (t0 + t1) / 2
     const offset = serverNow - mid
     const samples = this.skewSamples.get(node) ?? []

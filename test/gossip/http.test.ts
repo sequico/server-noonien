@@ -153,6 +153,39 @@ describe("gossip HTTP service", () => {
     expect(await clipped.text()).toBe("llo")
   })
 
+  it("reconciles transaction tags after purge filtering on the ops route", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-ops-purge-"))
+    directories.push(directory)
+    const log = new ShardLog(new FileBackend(directory), "src")
+    await log.append(A_DRAFTS)
+    const observation = (await log.read()).find((entry) => entry.type === "observation.add")
+    expect(observation).toBeDefined()
+    await log.append([
+      {
+        type: "purge.marker",
+        markerId: "m1",
+        targets: { opIds: [observation?.id ?? ""], digests: [] },
+        createdAt: T1,
+      },
+    ])
+    const replica = new ReplicaStore(directory, "obs")
+    const server = await startGossipServer({
+      host: "127.0.0.1",
+      port: 0,
+      tls: undefined,
+      membership: testMembership("obs", "obs:0"),
+      scopes: ["default"],
+      scopeData: () => ({ replica, backend: new FileBackend(directory) }),
+    })
+    servers.push(server)
+    const pulled = await new HttpTransport(server.address, undefined).opsAfter("src", -1)
+    expect(pulled.find((entry) => entry.type === "entity.create")?.tx).toBeUndefined()
+    expect(foldOperations(pulled)).toEqual({
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+      relations: [],
+    })
+  })
+
   it("rejects a pushed body with malformed operation lines", async () => {
     const node = await newNode("ai")
     const entry = op(

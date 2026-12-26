@@ -1297,6 +1297,12 @@ async function resolveSeeds(
       try {
         const info = await transportFor(address).info()
         if (info.node !== selfNode) {
+          const knownAddress = membership.addressOf(info.node)
+          if (knownAddress !== undefined && knownAddress !== address) {
+            // A candidate cannot move an existing peer to a different address.
+            candidates.failed(address, now)
+            return
+          }
           membership.merge(
             [
               {

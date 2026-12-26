@@ -3,22 +3,31 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
+import { isSafeNodeId } from "../sync/backend.js"
 
 /** Ceiling on the capabilities a peer may advertise in `/info`. */
-const MAX_CAPABILITIES = 64
+export const MAX_CAPABILITIES = 64
 
 /** Ceiling on the scopes a daemon may serve and a peer may advertise. */
 export const MAX_SCOPES = 64
 
+/** Maximum length of one advertised capability or feature label. */
+export const MAX_LABEL_LENGTH = 128
+
+const SafeNodeIdSchema = z
+  .string()
+  .max(MAX_LABEL_LENGTH)
+  .refine(isSafeNodeId, { message: "unsafe node id" })
+
 /** One peer entry in the gossiped membership set. */
 const PeerEntrySchema = z.object({
-  node: z.string().min(1),
-  address: z.string().min(1),
+  node: SafeNodeIdSchema,
+  address: z.string().min(1).max(256),
   version: z.number().int().min(0),
   /** Advertised `/info` capabilities, persisted with membership (F5/F13/F21). */
-  capabilities: z.array(z.string()).max(64).optional(),
+  capabilities: z.array(z.string().min(1).max(MAX_LABEL_LENGTH)).max(MAX_CAPABILITIES).optional(),
   /** Scope names the peer serves, advertised by v2 nodes. */
-  scopes: z.array(z.string()).max(MAX_SCOPES).optional(),
+  scopes: z.array(SafeNodeIdSchema).max(MAX_SCOPES).optional(),
 })
 
 /**
@@ -62,9 +71,9 @@ export const DIGEST_BUCKETS = 16
 /** Body of `GET /info`: this node's entry, the protocol revision and its capabilities. */
 export const PeerInfoSchema = PeerEntrySchema.extend({
   protocol: z.literal(PROTOCOL_VERSION),
-  capabilities: z.array(z.string()).max(MAX_CAPABILITIES).default([]),
+  capabilities: z.array(z.string().min(1).max(MAX_LABEL_LENGTH)).max(MAX_CAPABILITIES).default([]),
   /** Scope names this node serves; absent on a v1 peer (default scope only). */
-  scopes: z.array(z.string()).max(MAX_SCOPES).optional(),
+  scopes: z.array(SafeNodeIdSchema).max(MAX_SCOPES).optional(),
   /** F21 time sample: responder's wall-clock milliseconds. */
   now: z.number().optional(),
 })

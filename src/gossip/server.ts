@@ -1127,9 +1127,13 @@ async function handleOps(
     }
     const allOps = await scopeData.replica.allOps()
     const purge = collectPurgeState(allOps)
-    const ops = (await scopeData.replica.opsAfter(name, after)).filter(
-      (op) => !isOperationPurged(op, purge.markers, purge.acks),
+    const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
+    const shardOps = await scopeData.replica.opsAfter(name, -1)
+    const visible = reconcileTransactionTags(
+      shardOps.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+      { preserveIncomplete: incompleteKeys },
     )
+    const ops = visible.filter((op) => op.seq > after)
     await writeOperations(response, ops)
     return true
   }

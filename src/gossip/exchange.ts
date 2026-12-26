@@ -136,9 +136,6 @@ export async function syncWith(
     const t0 = Date.now()
     const info = await transport.info()
     const t1 = Date.now()
-    if (info.now !== undefined) {
-      membership.sampleClock(info.node, info.now, t0, t1)
-    }
     if (info.node !== peer.node) {
       // The address serves a different node than the entry claimed: the entry is
       // spoofed or stale, so drop it rather than trust it.
@@ -150,6 +147,9 @@ export async function syncWith(
         shards: new Map(),
         error: `peer at ${transport.address} is ${info.node}, not ${peer.node}`,
       }
+    }
+    if (info.now !== undefined) {
+      membership.sampleClock(info.node, info.now, t0, t1)
     }
     membership.merge(
       [
@@ -346,7 +346,10 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
     }
     return undefined
   }
-  const forceReplace = input.forceReplace?.has(node) === true
+  // Replace a corrupt replica only from a peer that actually holds that shard with
+  // operations: an absent shard would otherwise rewrite the corrupt copy to empty.
+  const forceReplace =
+    input.forceReplace?.has(node) === true && input.remote.has(node) && remote.maxSeq >= 0
   const generationAdvanced = remote.generation > local.generation
   const emptyReplica = local.maxSeq < 0 && remote.maxSeq >= 0
   if (forceReplace || generationAdvanced || emptyReplica) {

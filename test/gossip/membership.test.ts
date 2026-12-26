@@ -204,6 +204,24 @@ describe("Membership", () => {
     })
   })
 
+  it("never lets a trusted claim move a verified peer to another address", () => {
+    const set = membership()
+    set.merge([{ node: "peer", address: "peer:1", version: 1 }], true)
+    set.merge([{ node: "peer", address: "attacker:9", version: 99 }], true)
+    expect(set.known().find((entry) => entry.node === "peer")).toEqual({
+      node: "peer",
+      address: "peer:1",
+      version: 1,
+    })
+    expect(set.addressOf("peer")).toBe("peer:1")
+  })
+
+  it("ignores clock-skew samples for unsafe node ids", () => {
+    const set = membership()
+    set.sampleClock("../evil", 1000, 0, 0)
+    expect(set.clockSkewOf("../evil")).toBe(0)
+  })
+
   it("drops a peer whose address does not serve the claimed node", () => {
     const set = membership()
     set.merge([{ node: "peer", address: "peer:1", version: 1 }])

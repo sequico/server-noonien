@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as fc from "fast-check"
@@ -77,6 +77,14 @@ async function tempDirectories(count: number, prefix: string): Promise<string[]>
 
 async function cleanUp(directories: readonly string[]): Promise<void> {
   await Promise.all(directories.map((directory) => rm(directory, { recursive: true, force: true })))
+}
+
+function requireDirectory(directories: readonly string[], index: number): string {
+  const directory = directories[index]
+  if (directory === undefined) {
+    throw new Error(`missing directory at index ${index}`)
+  }
+  return directory
 }
 
 /** A transport that records how many shard requests it has in flight at once. */
@@ -644,6 +652,32 @@ describe("syncWith", () => {
       ),
     ).resolves.toBeUndefined()
   }, 30_000)
+
+  it("keeps a corrupt replica when the peer does not hold that shard", async () => {
+    const directories = await tempDirectories(2, "noonien-replace-")
+    try {
+      const local = directPeer("n0", requireDirectory(directories, 0))
+      const peer = directPeer("n1", requireDirectory(directories, 1))
+      const shard = join(local.directory, "victim.jsonl")
+      await new ShardLog(new FileBackend(local.directory), "victim").append([
+        { type: "entity.create", name: "Ada", entityType: "person" },
+      ])
+      await writeFile(shard, `${await readFile(shard, "utf8")}corrupt line\n`)
+      expect(await local.store.corruptShards()).toContain("victim")
+      await syncWith(
+        peer.membership.self(),
+        new DirectTransport(peer),
+        local.store,
+        local.membership,
+        { forceReplace: new Set(["victim"]) },
+      )
+      const text = await readFile(shard, "utf8")
+      expect(text).toContain("Ada")
+      expect(text).toContain("corrupt line")
+    } finally {
+      await cleanUp(directories)
+    }
+  })
 
   it("keeps three nodes converging with snapshot replacement in a full round", async () => {
     const directories = await tempDirectories(3, "noonien-island-")

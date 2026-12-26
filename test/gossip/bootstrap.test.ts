@@ -166,6 +166,15 @@ describe("Candidates", () => {
     expect(candidates.size).toBe(0)
   })
 
+  it("bounds the resolved addresses so they cannot grow without limit", () => {
+    const candidates = new Candidates(30_000, 300_000)
+    for (let index = 0; index < MAX_PEERS + 5; index += 1) {
+      candidates.adopted(`a-${index}:1`, `node-${index}`)
+    }
+    candidates.add(["a-0:1"])
+    expect(candidates.size).toBe(1)
+  })
+
   it("probes a candidate again on a discovery refresh, without waiting out its backoff", () => {
     const candidates = new Candidates(30_000, 300_000)
     candidates.add(["a:1"])

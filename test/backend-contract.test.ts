@@ -86,4 +86,17 @@ describe("backend contract", () => {
       await expect(checkBackendContract(backend)).resolves.toBeUndefined()
     }
   })
+
+  it("never reuses a deleted memory object token", async () => {
+    const backend = new MemoryBackend()
+    await backend.putObject("blobs/token", "one", undefined)
+    const first = await backend.statObject("blobs/token")
+    expect(first).toBeDefined()
+    if (first === undefined) {
+      return
+    }
+    await backend.deleteObject("blobs/token", first.token)
+    await backend.putObject("blobs/token", "two", undefined)
+    await expect(backend.putObject("blobs/token", "stale", first.token)).rejects.toThrow(/changed/)
+  })
 })

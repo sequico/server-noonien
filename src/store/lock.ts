@@ -211,26 +211,38 @@ export async function acquireStoreLock(
     held.set(path, token)
     installExitHook()
     let released = false
+    let releasing: Promise<void> | undefined
     const heartbeat = startHolderHeartbeat(path, HEARTBEAT_MS)
     return {
       directory,
       mode,
-      async release() {
+      release() {
         if (released) {
-          return
+          return Promise.resolve()
         }
-        released = true
-        clearInterval(heartbeat)
-        held.delete(path)
-        const guardToken = await takeGuard(locksDir, Date.now() + 5_000)
-        if (guardToken !== undefined) {
+        if (releasing !== undefined) {
+          return releasing
+        }
+        releasing = (async () => {
+          const guardToken = await takeGuard(locksDir, Date.now() + 5_000)
+          if (guardToken === undefined) {
+            throw new StoreLockedError(
+              `store ${directory} could not be released: the lock guard did not free in time`,
+            )
+          }
+          released = true
+          clearInterval(heartbeat)
+          held.delete(path)
           try {
             await removeOwnHolderFile(path, token)
           } finally {
             await dropGuard(locksDir, guardToken)
           }
-        }
-        await rmdir(locksDir).catch(() => undefined)
+          await rmdir(locksDir).catch(() => undefined)
+        })().finally(() => {
+          releasing = undefined
+        })
+        return releasing
       },
     }
   }

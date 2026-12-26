@@ -280,9 +280,11 @@ export async function startGossip(
   await mkdir(config.directory, { recursive: true })
   const keyFile = nonEmptyTrimmed(env["NOONIEN_KEY_FILE"])
   const sealingKey = keyFile === undefined ? undefined : loadSealingKey(keyFile, env)
-  const backendForDirectory = (directory: string): SyncBackend => {
+  const backendForDirectory = (scope: string, directory: string): SyncBackend => {
     const rawBackend = new FileBackend(directory)
-    return sealingKey === undefined ? rawBackend : new SealedBackend(rawBackend, sealingKey)
+    return sealingKey === undefined
+      ? rawBackend
+      : new SealedBackend(rawBackend, sealingKey, { scope })
   }
   // Every running daemon holds the store's shared lock for its lifetime, so
   // `noonien upgrade` refuses while it is live.
@@ -307,7 +309,7 @@ export async function startGossip(
       // announces it owns the directory, and the server and `noonien compact` consult it
       // before deciding whether a collection without it is allowed.
       await knowledge.save()
-      const backend = backendForDirectory(directory)
+      const backend = backendForDirectory(scope, directory)
       runtimes.push({
         scope,
         directory,
@@ -395,7 +397,7 @@ export async function startGossip(
         replica: runtime.replica,
         watermark: () => Object.fromEntries(runtime.stable),
         knowledge: runtime.knowledge,
-        backend: backendForDirectory(runtime.directory),
+        backend: backendForDirectory(runtime.scope, runtime.directory),
       }
     },
     scopes: config.scopes,
@@ -659,7 +661,7 @@ export async function startGossip(
           }
         }
         const blobStore = new BlobStore(
-          backendForDirectory(runtime.directory),
+          backendForDirectory(runtime.scope, runtime.directory),
           blobLimitsFromEnv(env),
         )
         if (wanted.size > 0) {

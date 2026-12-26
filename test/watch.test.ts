@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { afterEach, describe, expect, it } from "vitest"
+import { currentAuthoringContext } from "../src/actor.js"
 import { type HttpServerHandle, startHttpServer } from "../src/http.js"
 import { SubscriptionRegistry } from "../src/subscriptions.js"
 import type { TestClient } from "./support/rpc.js"
@@ -424,5 +425,133 @@ describe("filtered watch", () => {
       controller.abort()
       await reader?.cancel().catch(() => undefined)
     }
+  })
+
+  it("honors the io.noonien/session meta hint on modern HTTP tool calls", async () => {
+    const handle = await startHttpServer({
+      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-modern-session" },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const response = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": "create_entities",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "create_entities",
+          arguments: {
+            entities: [{ name: "Ada", entityType: "person", observations: [] }],
+          },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "watch-test", version: "0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.noonien/session": "modern-session-42",
+          },
+        },
+      }),
+    })
+    expect(response.status).toBe(200)
+    await response.text()
+    const operations = await handle.graph.readOperations()
+    const created = operations.find((operation) => operation.type === "entity.create")
+    expect(created?.session).toBe("modern-session-42")
+  })
+
+  it("cancels an in-flight legacy HTTP tool call when the client disconnects", async () => {
+    const graph = newGraph()
+    const handle = await startHttpServer({
+      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-legacy-abort" },
+      graph,
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const legacy = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${handle.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      })
+    const init = await legacy({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "abort-test", version: "0" },
+      },
+    })
+    const session = init.headers.get("mcp-session-id")
+    await init.text()
+    expect(session).toBeTruthy()
+    const sessionHeaders = { "mcp-session-id": session ?? "" }
+    await (
+      await legacy({ jsonrpc: "2.0", method: "notifications/initialized" }, sessionHeaders)
+    ).text()
+    let started!: () => void
+    let aborted!: () => void
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const abortedPromise = new Promise<void>((resolve) => {
+      aborted = resolve
+    })
+    const originalReadGraph = graph.readGraph.bind(graph)
+    graph.readGraph = async (options) => {
+      started()
+      await new Promise<void>((resolve) => {
+        const signal = currentAuthoringContext()?.signal
+        if (signal?.aborted === true) {
+          aborted()
+          resolve()
+          return
+        }
+        signal?.addEventListener(
+          "abort",
+          () => {
+            aborted()
+            resolve()
+          },
+          { once: true },
+        )
+      })
+      return originalReadGraph(options)
+    }
+    const controller = new AbortController()
+    const pending = fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...sessionHeaders,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "read_graph", arguments: {} },
+      }),
+    })
+    await startedPromise
+    controller.abort()
+    await abortedPromise
+    await pending.catch(() => undefined)
   })
 })

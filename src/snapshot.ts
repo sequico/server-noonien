@@ -244,8 +244,8 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
   }
   // The snapshot carries no observation-delete tombstones, so metadata for an
   // absent observation — or older than its latest delete — would become visible
-  // again after restore. Clear tombstones are exported, so values hidden only by
-  // a clear stay and are replayed in logical order.
+  // again after restore. Values hidden by a clear are omitted as well; clear
+  // tombstones stay so a hidden section is not replayed as visible.
   const observationVisible = (entityName: string, content: string, order: Stamp): boolean => {
     if (present.get(entityName)?.has(content) !== true) {
       return false
@@ -258,8 +258,22 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
     }
     return compareStamps(order, stampOf(lastDelete)) > 0
   }
+  const fieldVisible = (
+    entityName: string,
+    content: string,
+    field: SnapshotClear["field"],
+    order: Stamp,
+  ): boolean => {
+    if (!observationVisible(entityName, content, order)) {
+      return false
+    }
+    const clear = state.clears.get(
+      observationClearKey(observationContentKey(entityName, content), field),
+    )
+    return clear === undefined || compareStamps(clear.order, order) <= 0
+  }
   const annotations: SnapshotAnnotation[] = [...state.annotations.values()]
-    .filter((record) => observationVisible(record.entityName, record.content, record.order))
+    .filter((record) => fieldVisible(record.entityName, record.content, "annotation", record.order))
     .map((record) => ({
       entityName: record.entityName,
       content: record.content,
@@ -269,7 +283,9 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
       by: record.by,
     }))
   const confirmations: SnapshotConfirmation[] = [...state.confirmations.values()]
-    .filter((record) => observationVisible(record.entityName, record.content, record.order))
+    .filter((record) =>
+      fieldVisible(record.entityName, record.content, "confirmation", record.order),
+    )
     .map((record) => ({
       entityName: record.entityName,
       content: record.content,
@@ -277,7 +293,7 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
       by: record.by,
     }))
   const attachments: SnapshotAttachment[] = [...state.attachments.values()]
-    .filter((record) => observationVisible(record.entityName, record.content, record.order))
+    .filter((record) => fieldVisible(record.entityName, record.content, "attachment", record.order))
     .map((record) => ({
       entityName: record.entityName,
       content: record.content,
@@ -287,8 +303,37 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
       at: record.at,
       by: record.by,
     }))
+  const clearIsActive = (record: {
+    readonly entityName: string
+    readonly content: string
+    readonly field: SnapshotClear["field"]
+    readonly order: Stamp
+  }): boolean => {
+    if (!observationVisible(record.entityName, record.content, record.order)) {
+      return false
+    }
+    const obsKey = observationContentKey(record.entityName, record.content)
+    if (record.field === "annotation") {
+      const current = state.annotations.get(obsKey)
+      return current === undefined || compareStamps(current.order, record.order) <= 0
+    }
+    if (record.field === "confirmation") {
+      const current = state.confirmations.get(obsKey)
+      return current === undefined || compareStamps(current.order, record.order) <= 0
+    }
+    for (const attachment of state.attachments.values()) {
+      if (
+        attachment.entityName === record.entityName &&
+        attachment.content === record.content &&
+        compareStamps(attachment.order, record.order) > 0
+      ) {
+        return false
+      }
+    }
+    return true
+  }
   const clears: SnapshotClear[] = [...state.clears.values()]
-    .filter((record) => observationVisible(record.entityName, record.content, record.order))
+    .filter(clearIsActive)
     .map((record) => ({
       entityName: record.entityName,
       content: record.content,
@@ -830,12 +875,30 @@ export function planRestoreDrafts(
       drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
       present.add(entity.name)
       entitiesCreated += 1
-      const slots = new Map<string, number>()
+      // A deleted entity can still have observation adds that survived its
+      // content-level tombstone. Tombstone those before re-adding so they
+      // cannot combine with the restored occurrences.
+      for (const group of liveState.observations.values()) {
+        if (
+          group.entityName === entity.name &&
+          survivingObservationSlots(liveState, group.entityName, group.content).length > 0
+        ) {
+          drafts.push({
+            type: "observation.delete",
+            entityName: entity.name,
+            content: group.content,
+          })
+        }
+      }
+      const counts = new Map<string, number>()
       for (const content of entity.observations) {
-        const slot = slots.get(content) ?? 0
-        slots.set(content, slot + 1)
-        drafts.push({ type: "observation.add", entityName: entity.name, content, slot })
-        observationsAdded += 1
+        counts.set(content, (counts.get(content) ?? 0) + 1)
+      }
+      for (const [content, count] of counts) {
+        for (let slot = 0; slot < count; slot += 1) {
+          drafts.push({ type: "observation.add", entityName: entity.name, content, slot })
+          observationsAdded += 1
+        }
       }
       continue
     }

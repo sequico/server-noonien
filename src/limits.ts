@@ -182,7 +182,8 @@ interface LimitUsage {
 interface LimitCounts {
   createdEntities: number
   createdObservations: number
-  readonly projectedObservations: Map<string, Set<string>>
+  /** Mutable copy of the entity observations projected by earlier batch entries. */
+  readonly projected: Map<string, Set<string>> | undefined
   readonly seenObservations: Map<string, Set<string>>
 }
 
@@ -193,10 +194,17 @@ export function checkToolCallLimits(
   limits: ServerLimits,
   usage?: LimitUsage,
 ): void {
+  let projected: Map<string, Set<string>> | undefined
+  if (usage?.entityNames !== undefined && usage.observationsByEntity !== undefined) {
+    const names = new Set([...usage.entityNames, ...usage.observationsByEntity.keys()])
+    projected = new Map(
+      [...names].map((name) => [name, new Set(usage.observationsByEntity?.get(name) ?? [])]),
+    )
+  }
   checkToolLimits(tool, args, limits, usage, {
     createdEntities: 0,
     createdObservations: 0,
-    projectedObservations: new Map(),
+    projected,
     seenObservations: new Map(),
   })
 }
@@ -261,6 +269,7 @@ function checkToolLimits(
     "entityNames",
     "names",
     "entityTypes",
+    "relationTypes",
     "batch",
   ]) {
     checkArray(key)
@@ -285,22 +294,32 @@ function checkToolLimits(
     }
   }
   const projectedObservationSet = (entityName: string): Set<string> | undefined => {
+    if (counts.projected !== undefined) {
+      return counts.projected.get(entityName)
+    }
     if (usage?.observationsByEntity === undefined) {
       return undefined
     }
-    let project = counts.projectedObservations.get(entityName)
-    if (project === undefined) {
-      const existing = usage.observationsByEntity.get(entityName)
-      if (existing === undefined) {
-        return undefined
-      }
-      project = new Set(existing)
-      counts.projectedObservations.set(entityName, project)
-    }
-    return project
+    const existing = usage.observationsByEntity.get(entityName)
+    return existing === undefined ? undefined : new Set(existing)
   }
   const countObservation = (entityName: unknown, content: unknown): void => {
     if (typeof content !== "string") {
+      return
+    }
+    if (counts.projected !== undefined && typeof entityName === "string") {
+      const existing = counts.projected.get(entityName)
+      if (existing?.has(content) === true) {
+        return
+      }
+      const seen = counts.seenObservations.get(entityName) ?? new Set<string>()
+      if (seen.has(content)) {
+        return
+      }
+      seen.add(content)
+      counts.seenObservations.set(entityName, seen)
+      existing?.add(content)
+      counts.createdObservations += 1
       return
     }
     if (usage?.observationsByEntity !== undefined && typeof entityName === "string") {
@@ -325,13 +344,15 @@ function checkToolLimits(
       if (isRecord(entity)) {
         const record = entity as { name?: unknown; entityType?: unknown; observations?: unknown }
         const name = record.name
-        const createsEntity =
-          typeof name === "string" &&
-          !seenEntities.has(name) &&
-          (usage?.entityNames === undefined || !usage.entityNames.has(name))
+        const knownEntity =
+          counts.projected !== undefined
+            ? counts.projected.has(name as string)
+            : usage?.entityNames?.has(name as string) === true
+        const createsEntity = typeof name === "string" && !seenEntities.has(name) && !knownEntity
         if (createsEntity) {
           seenEntities.add(name)
           counts.createdEntities += 1
+          counts.projected?.set(name, new Set())
         }
         if (Array.isArray(record.observations)) {
           if (record.observations.length > limits.maxBatchEntries) {
@@ -348,6 +369,29 @@ function checkToolLimits(
           }
         }
       }
+    }
+  }
+  const updatesEntities =
+    tool === "update_entities" || (tool === "noonien_edit" && args["action"] === "update_entities")
+  if (updatesEntities && Array.isArray(args["entities"])) {
+    for (const entity of args["entities"] as unknown[]) {
+      if (!isRecord(entity) || counts.projected === undefined) {
+        continue
+      }
+      const record = entity as { name?: unknown; newName?: unknown }
+      if (
+        typeof record.name !== "string" ||
+        typeof record.newName !== "string" ||
+        record.name === record.newName
+      ) {
+        continue
+      }
+      const observations = counts.projected.get(record.name)
+      if (observations === undefined || counts.projected.has(record.newName)) {
+        continue
+      }
+      counts.projected.delete(record.name)
+      counts.projected.set(record.newName, observations)
     }
   }
   if (Array.isArray(args["observations"])) {

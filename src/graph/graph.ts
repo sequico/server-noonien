@@ -489,11 +489,14 @@ export interface HistoryOptions extends PageOptions {
 
 /** One current-state snapshot of the log, shared by health and reads. */
 export interface GraphView {
+  /** Complete, visible operations (incomplete transactions and purged operations excluded). */
   readonly ops: readonly Operation[]
   readonly state: FoldState
   readonly graph: KnowledgeGraph
   /** Purge-filtered operations, materialised only when a caller asks for them. */
   readonly visibleOps: readonly Operation[]
+  /** Every raw operation in the log, including incomplete transaction fragments, for diagnostics. */
+  readonly rawOps: readonly Operation[]
   readonly foldTimeMs: number
 }
 
@@ -507,6 +510,7 @@ function makeGraphView(rawOps: readonly Operation[]): GraphView {
     state,
     graph,
     visibleOps: visible,
+    rawOps,
     foldTimeMs: Math.round(performance.now() - started),
   }
 }
@@ -661,7 +665,7 @@ function observationDeletes(
     content,
   }))
   return {
-    removed: matched.length,
+    removed: observations.filter((value) => targets.has(value)).length,
     drafts,
     remaining: observations.filter((value) => !targets.has(value)),
   }
@@ -1111,7 +1115,13 @@ export class MemoryGraph {
    * tags. Nested write methods join the active transaction.
    */
   private async writeTransaction<T>(options: WriteOptions, action: () => Promise<T>): Promise<T> {
-    if (this.activeWrite !== undefined) {
+    const staged = currentAuthoringContext()?.stagedWrite
+    if (
+      staged !== undefined &&
+      staged.log === this.log &&
+      this.activeWrite !== undefined &&
+      this.activeWrite.id === staged.id
+    ) {
       return action()
     }
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: shared write transaction covers dry-run, idempotency lookup, staging and rollback

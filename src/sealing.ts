@@ -272,21 +272,29 @@ export class SealedBackend implements SyncBackend {
   private readonly raw: SyncBackend
   private readonly key: SealingKey
   private readonly allowUnsealed: boolean
+  private readonly scope: string
 
   constructor(
     raw: SyncBackend,
     key: SealingKey,
-    options: { readonly allowUnsealed?: boolean } = {},
+    options: { readonly allowUnsealed?: boolean; readonly scope?: string } = {},
   ) {
     this.raw = raw
     this.kind = raw.kind
     this.key = key
     this.allowUnsealed = options.allowUnsealed === true
+    this.scope = options.scope ?? "default"
+  }
+
+  /** Bind every sealed record to its scope as well as its local key/name. */
+  private context(name: string): string {
+    return this.scope === "default" ? name : `scopes/${this.scope}/${name}`
   }
 
   scoped(scope: string): SyncBackend {
     return new SealedBackend(this.raw.scoped(scope), this.key, {
       allowUnsealed: this.allowUnsealed,
+      scope,
     })
   }
 
@@ -299,7 +307,7 @@ export class SealedBackend implements SyncBackend {
     if (text === undefined) {
       return undefined
     }
-    return openShardText(this.key, text, name, this.allowUnsealed)
+    return openShardText(this.key, text, this.context(name), this.allowUnsealed)
   }
 
   async stat(name: string): Promise<ShardStat | undefined> {
@@ -314,11 +322,12 @@ export class SealedBackend implements SyncBackend {
       if (expected !== undefined && expected !== currentToken) {
         throw new ShardChangedError(name)
       }
+      const context = this.context(name)
       const existingPlain =
         existingRaw === undefined
           ? ""
-          : openShardText(this.key, existingRaw, name, this.allowUnsealed)
-      const sealed = sealShardText(this.key, `${existingPlain}${text}`, name)
+          : openShardText(this.key, existingRaw, context, this.allowUnsealed)
+      const sealed = sealShardText(this.key, `${existingPlain}${text}`, context)
       try {
         await this.raw.replace(name, sealed, existingRaw)
         return
@@ -333,14 +342,15 @@ export class SealedBackend implements SyncBackend {
 
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     const existingRaw = await this.raw.read(name)
+    const context = this.context(name)
     const currentPlain =
       existingRaw === undefined
         ? undefined
-        : openShardText(this.key, existingRaw, name, this.allowUnsealed)
+        : openShardText(this.key, existingRaw, context, this.allowUnsealed)
     if (currentPlain !== expected) {
       throw new ShardChangedError(name)
     }
-    const sealed = sealShardText(this.key, text, name)
+    const sealed = sealShardText(this.key, text, context)
     await this.raw.replace(name, sealed, existingRaw)
   }
 
@@ -349,7 +359,12 @@ export class SealedBackend implements SyncBackend {
     if (object === undefined) {
       return undefined
     }
-    const plain = openBytes(this.key, Buffer.from(object.bytes), key, this.allowUnsealed)
+    const plain = openBytes(
+      this.key,
+      Buffer.from(object.bytes),
+      this.context(key),
+      this.allowUnsealed,
+    )
     return {
       ...object,
       bytes: new Uint8Array(plain),
@@ -367,7 +382,7 @@ export class SealedBackend implements SyncBackend {
     expected: string | undefined,
   ): Promise<void> {
     const plain = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes)
-    const sealed = sealBytes(this.key, plain, key)
+    const sealed = sealBytes(this.key, plain, this.context(key))
     await this.raw.putObject(key, new Uint8Array(sealed), expected)
   }
 
@@ -393,17 +408,18 @@ export class SealedBackend implements SyncBackend {
       if (kid === next.kid) {
         continue
       }
+      const context = this.context(shard)
       let plain: string
       if (kid === undefined) {
         plain = rawText
       } else if (kid === this.key.kid) {
-        plain = openShardText(this.key, rawText, shard)
+        plain = openShardText(this.key, rawText, context)
       } else {
         throw new Error(
           `sealed shard uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
         )
       }
-      await this.raw.replace(shard, sealShardText(next, plain, shard), rawText)
+      await this.raw.replace(shard, sealShardText(next, plain, context), rawText)
       shards += 1
     }
     const seen = new Set<string>()
@@ -422,17 +438,18 @@ export class SealedBackend implements SyncBackend {
         if (kid === next.kid) {
           continue
         }
+        const context = this.context(info.key)
         let plain: Buffer
         if (kid === undefined) {
           plain = rawBytes
         } else if (kid === this.key.kid) {
-          plain = openBytes(this.key, rawBytes, info.key)
+          plain = openBytes(this.key, rawBytes, context)
         } else {
           throw new Error(
             `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
           )
         }
-        const sealed = sealBytes(next, plain, info.key)
+        const sealed = sealBytes(next, plain, context)
         await this.raw.putObject(info.key, new Uint8Array(sealed), object.token)
         objects += 1
       }

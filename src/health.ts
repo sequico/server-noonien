@@ -186,7 +186,7 @@ export async function healthFor(
       `${conflicts.idempotencyConflicts.length} idempotency key conflict(s) from concurrent writes`,
     )
   }
-  const incompleteTransactions = incompleteTransactionGroups(ops)
+  const incompleteTransactions = incompleteTransactionGroups(view.rawOps)
   if (incompleteTransactions.length > 0) {
     warnings.push(
       `${incompleteTransactions.length} incomplete transaction(s) are unapplied until repaired`,

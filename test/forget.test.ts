@@ -461,6 +461,56 @@ describe("F18 verified deletion and retention", () => {
     expect(ack?.blobs).toEqual(["blob-a", "blob-b"])
   })
 
+  it("scrubs annotation sources and conflict settle values matched by a content digest", async () => {
+    const directory = await tempDirectory()
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["public: ok"] },
+    ])
+    await graph.appendDrafts([
+      {
+        type: "observation.annotate",
+        entityName: "Ada",
+        content: "public: ok",
+        source: "leaked-source",
+      },
+      {
+        type: "conflict.settle",
+        target: { entityName: "Ada" },
+        present: true,
+        value: "leaked-value",
+      },
+    ])
+    await applyForget(env, [{ kind: "content", content: "leaked-source" }])
+    let shardText = (await new FileBackend(directory).read("n1.jsonl")) ?? ""
+    expect(shardText).not.toContain("leaked-source")
+    await applyForget(env, [{ kind: "content", content: "leaked-value" }])
+    shardText = (await new FileBackend(directory).read("n1.jsonl")) ?? ""
+    expect(shardText).not.toContain("leaked-value")
+  })
+
+  it("does not write a baseline shard ack on a dry run", async () => {
+    const directory = await tempDirectory()
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }
+    await applyForget(env, [{ kind: "content", content: "secret: future" }])
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }], {
+      dryRun: true,
+    })
+    const daemonOps = await new ShardLog(new FileBackend(directory), "n1-daemon").read()
+    expect(
+      daemonOps.some(
+        (op) =>
+          op.type === "purge.ack" &&
+          op.ackingNode === "n1" &&
+          Object.hasOwn(op.shards, "n1") &&
+          op.shards["n1"] === -1,
+      ),
+    ).toBe(false)
+    expect(await new FileBackend(directory).read("n1.jsonl")).toBeUndefined()
+  })
+
   it("writes a baseline ack before creating a new authored shard after a purge ack", async () => {
     const directory = await tempDirectory()
     const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }

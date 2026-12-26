@@ -5,7 +5,9 @@
 import { describe, expect, it } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
 import { MemoryGraph } from "../src/graph/graph.js"
+import { settleTargetKey } from "../src/graph/operations.js"
 import { revertEntity, revertSession } from "../src/revert.js"
+import { parseSnapshot, snapshotFoldDigest } from "../src/snapshot.js"
 import { ShardLog } from "../src/store/log.js"
 import { MemoryBackend } from "../src/sync/memory.js"
 
@@ -235,6 +237,128 @@ describe("F34 revert, undo and operation sessions", () => {
     })
     const dry = await inSession("reverter", () => revertSession(graph, "change", { apply: false }))
     expect(dry.changed).toBe(false)
+  })
+
+  it("preserves metadata, alias and settle logical stamps through revert and snapshot restore", async () => {
+    const graph = newGraph()
+    await inSession("base", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      ])
+      await graph.appendDrafts([
+        {
+          type: "observation.annotate",
+          entityName: "Ada",
+          content: "role: analyst",
+          source: "old",
+          at: "2026-01-01T00:00:00.000Z",
+          by: "alice",
+        },
+        {
+          type: "entity.alias",
+          alias: "OldAda",
+          target: "Ada",
+          at: "2026-01-01T00:00:00.000Z",
+          by: "alice",
+        },
+        {
+          type: "conflict.settle",
+          target: { entityName: "Ada" },
+          present: true,
+          value: "Ada",
+          at: "2026-01-01T00:00:00.000Z",
+          by: "alice",
+        },
+      ])
+    })
+    await inSession("change", async () => {
+      await graph.appendDrafts([
+        {
+          type: "observation.annotate",
+          entityName: "Ada",
+          content: "role: analyst",
+          source: "new",
+          at: "2026-03-01T00:00:00.000Z",
+          by: "bob",
+        },
+        {
+          type: "entity.alias",
+          alias: "OldAda",
+          target: "Ada",
+          at: "2026-03-01T00:00:00.000Z",
+          by: "bob",
+        },
+        {
+          type: "conflict.settle",
+          target: { entityName: "Ada" },
+          present: false,
+          value: "",
+          at: "2026-03-01T00:00:00.000Z",
+          by: "bob",
+        },
+      ])
+    })
+    await inSession("reverter", () => revertSession(graph, "change", { apply: true }))
+    expect((await graph.metadata()).observations.get("Ada")?.get("role: analyst")?.source).toBe(
+      "old",
+    )
+    const state = (await graph.readState()).state
+    expect(state.aliases.get("OldAda")).toMatchObject({
+      target: "Ada",
+      at: "2026-01-01T00:00:00.000Z",
+      by: "alice",
+    })
+    expect(state.conflictSettles.get(settleTargetKey({ entityName: "Ada" }))).toMatchObject({
+      present: true,
+      at: "2026-01-01T00:00:00.000Z",
+      by: "alice",
+    })
+    const snapshot = await graph.snapshot()
+    const restored = new MemoryGraph(new ShardLog(new MemoryBackend(), "other"))
+    await restored.restoreSnapshot(parseSnapshot(JSON.parse(JSON.stringify(snapshot))))
+    expect((await restored.metadata()).observations.get("Ada")?.get("role: analyst")?.source).toBe(
+      "old",
+    )
+    expect(snapshotFoldDigest(await restored.snapshot())).toBe(snapshotFoldDigest(snapshot))
+  })
+
+  it("restores an absent entity without reviving surviving pre-delete observation slots", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    const version = (await graph.graphVersions()).entities.get("Ada")
+    await graph.deleteEntities(["Ada"])
+    await graph.appendDrafts([
+      { type: "observation.add", entityName: "Ada", content: "role: analyst", slot: 1 },
+    ])
+    await revertEntity(graph, "Ada", { version: version ?? "" }, { apply: true })
+    const ada = (await graph.readGraph()).entities.find((entity) => entity.name === "Ada")
+    expect(ada?.observations).toEqual(["role: analyst"])
+  })
+
+  it("reverting a settle that freed an observation leaves the conflict open", async () => {
+    const backend = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(backend, "n1"))
+    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    await one.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    await two.appendDrafts([
+      { type: "observation.add", entityName: "Ada", content: "role: analyst", slot: 0 },
+    ])
+    expect((await one.conflicts()).conflicts.length).toBeGreaterThan(0)
+    await inSession("settle", async () => {
+      await one.resolveConflicts([{ entityName: "Ada", content: "role: analyst", keep: false }])
+    })
+    const element = 'observation "Ada" "role: analyst"'
+    expect((await one.conflicts()).conflicts.some((conflict) => conflict.element === element)).toBe(
+      false,
+    )
+    await inSession("reverter", () => revertSession(one, "settle", { apply: true }))
+    expect((await one.conflicts()).conflicts.some((conflict) => conflict.element === element)).toBe(
+      true,
+    )
   })
 
   it("emits each inverse relation, alias and settle draft once per session revert", async () => {

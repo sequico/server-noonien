@@ -171,7 +171,8 @@ export class MemoryBackend implements SyncBackend {
       throw objectChanged(key)
     }
     this.root.objects.delete(full)
-    this.root.versions.delete(full)
+    // Keep the version counter so a recreated object never reuses a deleted token.
+    this.root.versions.set(full, (this.root.versions.get(full) ?? 0) + 1)
     this.root.modified.delete(full)
   }
 

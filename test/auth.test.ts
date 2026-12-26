@@ -258,6 +258,46 @@ describe("HTTP authentication modes", () => {
       headersB,
     )
     expect(JSON.stringify(parseRpc(read.body))).toMatch(/memory:read/)
+    const subscribe = await post(
+      `${handle.url}/mcp`,
+      {
+        jsonrpc: "2.0",
+        id: 41,
+        method: "resources/subscribe",
+        params: { uri: "memory://knowledge-graph" },
+      },
+      headersB,
+    )
+    expect(JSON.stringify(parseRpc(subscribe.body))).toMatch(/memory:read/)
+    const listResources = await post(
+      `${handle.url}/mcp`,
+      { jsonrpc: "2.0", id: 42, method: "resources/list" },
+      headersB,
+    )
+    expect(JSON.stringify(parseRpc(listResources.body))).toMatch(/memory:read/)
+    const listenModern = await post(
+      `${handle.url}/mcp`,
+      {
+        jsonrpc: "2.0",
+        id: 43,
+        method: "subscriptions/listen",
+        params: {
+          notifications: { resourceSubscriptions: ["memory://knowledge-graph"] },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "auth-test", version: "0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      },
+      {
+        authorization: "Bearer token-b-longer",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "subscriptions/listen",
+      },
+    )
+    expect(JSON.stringify(parseRpc(listenModern.body))).toMatch(/memory:read/)
 
     await writeFile(
       file,

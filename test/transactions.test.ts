@@ -5,10 +5,11 @@
 import { readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { foldOperations } from "../src/graph/fold.js"
+import { foldOperations, foldOperationsAt } from "../src/graph/fold.js"
 import { IdempotencyConflictError, MemoryGraph } from "../src/graph/graph.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
+import { op } from "./support/operations.js"
 import { createTempDirectory } from "./support/tmp.js"
 
 const directories: string[] = []
@@ -157,6 +158,61 @@ describe("v2 transactions", () => {
     release()
     await write
     expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+  })
+
+  it("never folds part of a transaction at a historical cut", () => {
+    const created = op(
+      {
+        type: "entity.create",
+        name: "Ada",
+        entityType: "person",
+        tx: { id: "tx-cut", index: 0, count: 2 },
+      },
+      { ts: "2026-01-01T00:00:00.000Z", seq: 0 },
+    )
+    const observed = op(
+      {
+        type: "observation.add",
+        entityName: "Ada",
+        content: "role: analyst",
+        slot: 0,
+        tx: { id: "tx-cut", index: 1, count: 2 },
+      },
+      { ts: "2026-01-01T00:00:01.000Z", seq: 1 },
+    )
+    expect(
+      foldOperationsAt([created, observed], Date.parse("2026-01-01T00:00:00.500Z")).entities,
+    ).toEqual([])
+    expect(
+      foldOperationsAt([created, observed], Date.parse("2026-01-01T00:00:01.000Z")).entities,
+    ).toEqual([{ name: "Ada", entityType: "person", observations: ["role: analyst"] }])
+  })
+
+  it("keeps staged transaction writes visible to a concurrent external write without hijacking it", async () => {
+    const graph = graphAt(await tempDirectory())
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const active = graph.runWrite({}, async () => {
+      entered()
+      await gate
+    })
+    await started
+    const preview = graph.createEntities(
+      [{ name: "Bob", entityType: "person", observations: [] }],
+      { dryRun: true },
+    )
+    release()
+    await active
+    await expect(preview).resolves.toEqual([
+      { name: "Bob", entityType: "person", observations: [] },
+    ])
+    expect((await graph.readGraph()).entities).toEqual([])
   })
 
   it("keeps v1 untagged operations convergent with v2 transactions", async () => {

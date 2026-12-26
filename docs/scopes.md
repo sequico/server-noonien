@@ -69,7 +69,9 @@ markers are preserved. Without `--check` it also writes the default structured c
 when none exists (see [`configuration.md`](configuration.md)).
 
 `NOONIEN_KEY_FILE` enables AES-256-GCM sealing at rest for shards and objects (including checkpoints,
-state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). The key comes from that
+state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). Authenticated context
+binds ciphertext to the key, its location and its scope, so moving sealed data between scopes is
+refused. The key comes from that
 file (base64, hex or 32 raw bytes) or from the OS keyring with `NOONIEN_KEY_FILE=keyring:<name>`
 (resolved through `secret-tool` under service `noonien`, account `<name>`, or the
 `NOONIEN_KEYRING_<name>` environment override). A wrong key fails loudly and never falls back to

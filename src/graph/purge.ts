@@ -143,9 +143,13 @@ function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
         case "observation.metadata.clear":
         case "observation.attachment":
           add(op.content)
+          if (op.type === "observation.annotate") {
+            add(op.source)
+          }
           break
         case "conflict.settle":
           add(op.target.content)
+          add(op.value)
           break
         default:
           break

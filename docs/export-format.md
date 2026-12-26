@@ -66,10 +66,11 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --dry-r
   Files without these fields are read as the legacy unversioned snapshot shape; an unknown version
   is refused with a message naming the version and this build's supported range.
 - **Graph and metadata.** The graph is the canonical folded graph (entities sorted by name,
-  relations sorted by from/to/type, observations in order). Every replicated metadata side map is
-  included with its logical `at`/`by`: annotations, confirmations, attachment references,
-  per-field clears (as tombstones, not absences), aliases, conflict settles and purge
-  markers/redactions/acks.
+  relations sorted by from/to/type, observations in order). Every visible replicated metadata side
+  map is included with its logical `at`/`by`: annotations, confirmations, attachment references,
+  active per-field clears (as tombstones, not absences), aliases, conflict settles and purge
+  markers/redactions/acks. Values hidden by a clear are omitted, and a clear shadowed by a newer
+  value of its field is omitted so logical-order replay cannot flip visibility.
 - **Blobs.** `blobHashes` always lists every referenced content-addressed blob; `--with-blobs`
   bundles those blobs in `blobs` (base64 data, MIME, optional name) and restore verifies each hash
   and stores blobs before replaying attachment links. Without `--with-blobs`, every referenced blob

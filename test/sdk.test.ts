@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { readdir, rm } from "node:fs/promises"
+import { readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { inProcessClient, NoonienHttpClient } from "../packages/client/src/index.js"
@@ -108,6 +108,17 @@ describe("F38 typed client SDK", () => {
     expect(files).toHaveLength(1)
     const verified = await client.verifyBackup(join(out, files[0] as string))
     expect(verified).toMatchObject({ ok: true, verified: true })
+    const markdown = join(out, "graph.md")
+    await writeFile(markdown, "# view\n")
+    expect(await client.verifyBackup(markdown)).toEqual({
+      ok: false,
+      verified: false,
+      reason: "Markdown is not a restorable snapshot",
+    })
+    expect(await client.verifyBackup(join(out, "missing.json"))).toMatchObject({
+      ok: false,
+      verified: false,
+    })
     const status = (await client.status()) as { health: { staleEntities: number } }
     expect(status.health.staleEntities).toBe(0)
     expect(await client.review()).toMatchObject({ items: expect.any(Array) })

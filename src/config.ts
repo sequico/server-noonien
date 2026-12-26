@@ -307,5 +307,8 @@ export function createBackend(
   if (config.keyFile === undefined) {
     return scoped
   }
-  return new SealedBackend(scoped, loadSealingKey(config.keyFile, source), options)
+  return new SealedBackend(scoped, loadSealingKey(config.keyFile, source), {
+    ...options,
+    scope: config.scope,
+  })
 }

@@ -11,7 +11,6 @@ import { PACKAGE } from "./package.js"
 import { migrateLegacySettings } from "./settings.js"
 
 setPrefix(DAEMON_PREFIX)
-migrateLegacySettings(process.env, { allowDefaultPath: true })
 
 // The replication daemon (`nooniend`): one long-running process per machine. It
 // serves this node's shards and membership over HTTP and reconciles with peers;
@@ -26,6 +25,7 @@ try {
   } else if (invocation === "version") {
     process.stdout.write(`${PACKAGE.name} ${PACKAGE.version}\n`)
   } else {
+    migrateLegacySettings(process.env, { allowDefaultPath: true })
     void startGossip()
       .then((handle) => {
         const shutdown = (): void => {

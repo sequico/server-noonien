@@ -876,7 +876,9 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
     undefined,
     config.keyFile === undefined
       ? rawBackend
-      : new SealedBackend(rawBackend, loadSealingKey(config.keyFile, env)),
+      : new SealedBackend(rawBackend, loadSealingKey(config.keyFile, env), {
+          scope: config.scope,
+        }),
   )
   const corrupt = (await replica.corruptShards()).filter(
     (node) => !isOwnShardNode(config.nodeId, node),
@@ -1049,8 +1051,10 @@ function cliWriteOptions(
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: single command dispatcher for the whole CLI surface
-export async function runCli(argv: string[]): Promise<void> {
-  migrateLegacySettings(process.env, { allowDefaultPath: false })
+export async function runCli(
+  argv: string[],
+  options: { readonly allowDefaultPath?: boolean } = {},
+): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -1101,6 +1105,12 @@ export async function runCli(argv: string[]): Promise<void> {
     process.stdout.write(text)
     return
   }
+  if (values.apply === true && values["dry-run"] === true) {
+    throw new Error("--apply and --dry-run are mutually exclusive")
+  }
+  migrateLegacySettings(process.env, {
+    allowDefaultPath: options.allowDefaultPath === true,
+  })
   const previousCliSession = activeCliSession
   const explicitSession = nonEmptyTrimmed(values.session)
   activeCliSession =
@@ -1586,7 +1596,7 @@ export async function runCli(argv: string[]): Promise<void> {
           let shards = 0
           let objects = 0
           for (const scope of [...scopes].sort()) {
-            const sealed = new SealedBackend(root.scoped(scope), oldKey)
+            const sealed = new SealedBackend(root.scoped(scope), oldKey, { scope })
             const result = await sealed.reseal(nextKey)
             shards += result.shards
             objects += result.objects

@@ -97,6 +97,40 @@ describe("explicit configuration reload", () => {
     expect(() => handle.reload()).toThrow(/NOONIEN_PROFILE/)
   })
 
+  it("refuses reload changes to bind host, port and TLS settings", async () => {
+    const directory = await createTempDirectory("noonien-reload-bind-")
+    directories.push(directory)
+    const file = join(directory, "config.json")
+    await writeFile(
+      file,
+      JSON.stringify({ version: 2, http: { host: "127.0.0.1", port: 0 } }),
+      "utf8",
+    )
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: file,
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "reload-bind",
+      },
+    })
+    handles.push(handle)
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 2,
+        http: { host: "127.0.0.1", port: 1, tls: { minVersion: "TLSv1.3" } },
+      }),
+      "utf8",
+    )
+    expect(() => handle.reload()).toThrow(/http\.port, http\.tls/)
+    await writeFile(
+      file,
+      JSON.stringify({ version: 2, http: { host: "0.0.0.0", port: 0 } }),
+      "utf8",
+    )
+    expect(() => handle.reload()).toThrow(/http\.host/)
+  })
+
   it("releases the store lock when graph construction fails", async () => {
     const directory = await createTempDirectory("noonien-http-lock-")
     directories.push(directory)

@@ -6,13 +6,9 @@ import type { McpServer, ReadResourceResult } from "@modelcontextprotocol/server
 import { ResourceTemplate } from "@modelcontextprotocol/server"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
 import type { MemoryGraph } from "./graph/graph.js"
-import {
-  compareOperations,
-  hlcPhysicalMs,
-  type Operation,
-  observationContentKey,
-} from "./graph/operations.js"
+import { compareOperations, type Operation, observationContentKey } from "./graph/operations.js"
 import { visibleOperations } from "./graph/purge.js"
+import { operationsAtCut } from "./graph/transactions.js"
 import { GUIDE_MARKDOWN } from "./guide.js"
 import { healthFor } from "./health.js"
 import { isIsoTimestamp } from "./iso.js"
@@ -427,9 +423,8 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
       if (query["meta"] === true || query["attachments"] === true) {
         const rawOps = await graph.readOperations()
         const cutMs = typeof asOf === "string" ? Date.parse(asOf) : undefined
-        const visibleOps = visibleOperations(rawOps).visible.filter(
-          (op) => cutMs === undefined || hlcPhysicalMs(op) <= cutMs,
-        )
+        const visible = visibleOperations(rawOps).visible
+        const visibleOps = cutMs === undefined ? visible : operationsAtCut(visible, cutMs)
         const versions = graph.graphVersionsOfOperations(visibleOps)
         const actors = collectGraphActors(visibleOps)
         const observationVersion = (name: string, content: string): string | undefined =>

@@ -3,7 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { compareStrings } from "../canonical.js"
-import { type IdempotencyRecord, type Operation, OperationSchema } from "./operations.js"
+import {
+  hlcPhysicalMs,
+  type IdempotencyRecord,
+  type Operation,
+  OperationSchema,
+} from "./operations.js"
 
 /** One transaction group as found in an operation stream. */
 export interface TransactionGroup {
@@ -101,6 +106,12 @@ export function completeTransactionOperations(ops: Iterable<Operation>): Operati
     incompleteTransactionGroups(list).flatMap((group) => group.ops.map((op) => op.id)),
   )
   return list.filter((op) => !incomplete.has(op.id))
+}
+
+/** Complete transactions and untagged operations at or below an HLC-physical cut. */
+export function operationsAtCut(ops: Iterable<Operation>, cutMs: number): Operation[] {
+  const filtered = [...ops].filter((op) => hlcPhysicalMs(op) <= cutMs)
+  return completeTransactionOperations(filtered)
 }
 
 interface TransactionTagGroup {

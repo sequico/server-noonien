@@ -739,16 +739,19 @@ export interface FoldOptions {
 /** Fold an operation set into the complete state (graph plus metadata side maps). */
 export function foldState(ops: Iterable<Operation>, options: FoldOptions = {}): FoldState {
   const raw = Array.isArray(ops) ? (ops as readonly Operation[]) : [...ops]
-  const list = completeTransactionOperations(raw)
-  const purge = options.purge ?? collectPurgeState(list)
+  const complete = completeTransactionOperations(raw)
+  const purge = options.purge ?? collectPurgeState(complete)
+  const list =
+    options.cutMs === undefined
+      ? complete
+      : completeTransactionOperations(
+          complete.filter((op) => hlcPhysicalMs(op) <= (options.cutMs ?? 0)),
+        )
   const state = new FoldState()
   for (const op of list) {
     // The purge view is always built from every marker/ack known in the current
     // log, regardless of the historical cut.
     if (isOperationPurged(op, purge.markers, purge.acks)) {
-      continue
-    }
-    if (options.cutMs !== undefined && hlcPhysicalMs(op) > options.cutMs) {
       continue
     }
     if (options.include !== undefined && !options.include(op)) {

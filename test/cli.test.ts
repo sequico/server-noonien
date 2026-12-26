@@ -219,6 +219,18 @@ describe("noonien revert", () => {
   })
 })
 
+describe("noonien write controls", () => {
+  it("refuses --apply together with --dry-run before writing", async () => {
+    const directory = await tempDirectory()
+    const log = new ShardLog(new FileBackend(directory), "n1")
+    await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    await expect(
+      runCliCaptured(["forget", "entity:Ada", "--apply", "--dry-run"], env(directory)),
+    ).rejects.toThrow(/mutually exclusive/)
+    expect(await new FileBackend(directory).read("n1-daemon.jsonl")).toBeUndefined()
+  })
+})
+
 describe("noonien forget", () => {
   it("stamps purge operations with the CLI session", async () => {
     const directory = await tempDirectory()

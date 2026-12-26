@@ -62,9 +62,9 @@ reload re-reads the JSON file and applies the non-bind subset:
 
 Bind and identity settings still require a restart: `dir`, `nodeId`, `scope`, `backend`, `s3`,
 `http.host`/`port`, TLS certificates and minimum/cipher policy, `keyFile` and
-every `daemon.*` field. `nooniend` has no reload; restart it
-after changing its configuration. A failed reload is refused with the validation error and keeps
-the previous settings in force.
+every `daemon.*` field. A reload that changes one of these settings is refused with a validation
+error and keeps the previous settings in force. `nooniend` has no reload; restart it
+after changing its configuration. Any failed reload keeps the previous settings in force.
 
 ## Configuration file
 

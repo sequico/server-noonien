@@ -216,6 +216,17 @@ describe("F19 server limits, cancellation and content hygiene", () => {
     )
   })
 
+  it("does not refuse a committed write because its response exceeds the read response cap", async () => {
+    const graph = newGraph()
+    await withServer(graph, { NOONIEN_LIMIT_RESPONSE_BYTES: "64" }, async (client) => {
+      const created = await client.callTool("create_entities", {
+        entities: [{ name: "Ada", entityType: "person", observations: ["role: analyst"] }],
+      })
+      expect(created.isError).toBeUndefined()
+      expect((await graph.readGraph()).entities[0]?.name).toBe("Ada")
+    })
+  })
+
   it("enforces strict hygiene, flags permissive content without altering bytes, and preserves international text", async () => {
     const strictGraph = newGraph()
     await withServer(strictGraph, { NOONIEN_HYGIENE: "strict" }, async (client) => {
@@ -308,6 +319,46 @@ describe("F19 server limits, cancellation and content hygiene", () => {
         },
       ),
     ).toThrow(/observation.*limit/)
+    expect(() =>
+      checkToolCallLimits(
+        "noonien_edit",
+        {
+          action: "update_entities",
+          batch: [
+            {
+              action: "update_entities",
+              entities: [{ name: "Ada", newName: "Grace" }],
+            },
+            {
+              action: "set_observations",
+              entries: [{ entityName: "Grace", key: "city", value: "Ancona" }],
+            },
+          ],
+        },
+        batchLimits,
+        {
+          entities: 1,
+          observations: 1,
+          entityNames: new Set(["Ada"]),
+          observationsByEntity: new Map([["Ada", new Set(["role: analyst"])]]),
+        },
+      ),
+    ).toThrow(/observation.*limit/)
+    const smallBatch = serverLimitsFromEnv({
+      NOONIEN_BACKEND: "memory",
+      NOONIEN_LIMIT_BATCH: "2",
+    })
+    expect(() =>
+      checkToolCallLimits(
+        "noonien_find",
+        {
+          action: "expand_nodes",
+          names: ["Ada"],
+          relationTypes: ["knows", "likes", "mentions"],
+        },
+        smallBatch,
+      ),
+    ).toThrow(/batch limit/)
   })
 
   it("recovers rate limits, aborts timed-out work and leaves cancelled writes unwritten", async () => {

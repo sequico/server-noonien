@@ -184,6 +184,40 @@ describe("HTTP origin checks", () => {
     await oversized.text()
   })
 
+  it("accepts an HTTP body above the SDK's 4 MiB default when the configured cap allows it", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "large-body-node",
+        NOONIEN_LIMIT_PAYLOAD_BYTES: String(6 * 1024 * 1024),
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const response = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "large-body", version: "0" },
+          pad: "x".repeat(4 * 1024 * 1024 + 128 * 1024),
+        },
+      }),
+    })
+    expect(response.status).toBe(200)
+    await response.text()
+  })
+
   it("answers 403 for a malformed Host header instead of failing with 500", async () => {
     const handle = await startHttpServer({
       env: {

@@ -5,15 +5,13 @@
 
 import { runCli } from "./cli.js"
 import { CLI_PREFIX, fatal, setPrefix } from "./diagnostics.js"
-import { migrateLegacySettings } from "./settings.js"
 
 setPrefix(CLI_PREFIX)
-migrateLegacySettings(process.env, { allowDefaultPath: true })
 
 // The maintenance CLI (`noonien`) exposes the maintenance, inspection and
 // configuration commands listed by `noonien help`; with no command it prints the
 // help. The MCP memory server is the separate `server-noonien`, and the
 // replication daemon is `nooniend`.
 void Promise.resolve()
-  .then(() => runCli(process.argv.slice(2)))
+  .then(() => runCli(process.argv.slice(2), { allowDefaultPath: true }))
   .catch((error: unknown) => fatal(error))

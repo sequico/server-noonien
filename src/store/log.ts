@@ -848,7 +848,6 @@ export class ShardLog implements OperationLog {
       }
       return
     }
-    await this.ensureNewShardAck(drafts)
     const staged = this.stagedTransaction
     if (staged === undefined) {
       throw new Error("transaction staging was cleared before append")
@@ -869,7 +868,16 @@ export class ShardLog implements OperationLog {
   ): Promise<Awaited<ReturnType<SyncBackend["stat"]>>> {
     let current = before
     for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt += 1) {
-      await this.recover()
+      try {
+        await this.recover()
+      } catch (error) {
+        if (!(error instanceof ShardChangedError)) {
+          throw error
+        }
+        // A torn-tail rewrite lost a compare-and-swap race; recover again from
+        // the fresh shard instead of failing the transaction start.
+        continue
+      }
       const after = await this.backend.stat(this.shardName)
       const stable =
         current === undefined

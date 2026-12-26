@@ -84,9 +84,10 @@ write) and `memory:admin` (profile reload and admin routes). The actor recorded 
 the authenticated subject; stdio `clientInfo` is advisory.
 
 An open legacy session is bound to the authenticated subject that created it: a request authenticated
-as a different subject is refused with `403`. It refreshes its exposed tool profile and resource-read
-permission from the current request's token on every request and on `SIGHUP`/`POST /admin/reload`;
-revoking or narrowing a token therefore applies to an existing session too.
+as a different subject is refused with `403`. It refreshes its exposed tool profile and
+resource-access permission (listing, reads and subscriptions) from the current request's token on
+every request and on `SIGHUP`/`POST /admin/reload`; revoking or narrowing a token therefore applies
+to an existing session too.
 
 ## Tool profiles
 

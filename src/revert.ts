@@ -7,6 +7,7 @@ import {
   type FoldState,
   foldState,
   observationAttachmentKey,
+  observationClearKey,
   type ObservationMetadataView,
   survivingObservationSlots,
 } from "./graph/fold.js"
@@ -16,7 +17,6 @@ import {
   attachmentDraft,
   compareOperations,
   confirmationDraft,
-  hlcPhysicalMs,
   isGraphOperation,
   metadataClearDraft,
   namesIn,
@@ -27,6 +27,7 @@ import {
   settleTargetKey,
 } from "./graph/operations.js"
 import { collectPurgeState, isOperationPurged, visibleOperations } from "./graph/purge.js"
+import { transactionGroupKey } from "./graph/transactions.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
 import { parseIsoTimestamp } from "./iso.js"
 
@@ -53,6 +54,57 @@ function relationTouches(relation: Relation, name: string): boolean {
 
 function operationTouchesEntity(op: Operation, name: string): boolean {
   return isGraphOperation(op) && namesIn(op).includes(name)
+}
+
+/** Operations up to and including one version, keeping every touched transaction whole. */
+function operationsThrough(ops: readonly Operation[], matching: Operation): Operation[] {
+  const selected = ops.filter((op) => op.id === matching.id || compareOperations(op, matching) <= 0)
+  const transactionKeys = new Set<string>()
+  for (const op of selected) {
+    const key = transactionGroupKey(op)
+    if (key !== undefined) {
+      transactionKeys.add(key)
+    }
+  }
+  if (transactionKeys.size === 0) {
+    return selected
+  }
+  const selectedIds = new Set(selected.map((op) => op.id))
+  return ops.filter((op) => {
+    if (selectedIds.has(op.id)) {
+      return true
+    }
+    const key = transactionGroupKey(op)
+    return key !== undefined && transactionKeys.has(key)
+  })
+}
+
+function settleTargetPresent(
+  graph: KnowledgeGraph,
+  target: {
+    readonly entityName?: string | undefined
+    readonly content?: string | undefined
+    readonly from?: string | undefined
+    readonly to?: string | undefined
+    readonly relationType?: string | undefined
+  },
+): boolean {
+  if (target.entityName !== undefined && target.content !== undefined) {
+    const entity = graph.entities.find((candidate) => candidate.name === target.entityName)
+    return entity?.observations.includes(target.content) === true
+  }
+  if (target.from !== undefined && target.to !== undefined && target.relationType !== undefined) {
+    const key = relationKey({
+      from: target.from,
+      to: target.to,
+      relationType: target.relationType,
+    })
+    return graph.relations.some((relation) => relationKey(relation) === key)
+  }
+  if (target.entityName !== undefined) {
+    return graph.entities.some((entity) => entity.name === target.entityName)
+  }
+  return false
 }
 
 function annotationOf(entry: ObservationMetadataView | undefined): string {
@@ -102,12 +154,13 @@ function emitConfirmation(
   entityName: string,
   content: string,
   entry: ObservationMetadataView | undefined,
+  stamp: { readonly at: string; readonly by: string } | undefined,
 ): void {
   if (entry?.confirmedAt !== undefined) {
     drafts.push(
       confirmationDraft(entityName, content, {
-        at: entry.confirmedAt,
-        ...(entry.confirmedBy === undefined ? {} : { by: entry.confirmedBy }),
+        at: stamp?.at ?? entry.confirmedAt,
+        by: stamp?.by ?? entry.confirmedBy ?? "unknown",
       }),
     )
   }
@@ -132,18 +185,136 @@ function emitAttachments(
   }
 }
 
+function compareLogical(
+  left: { readonly at: string; readonly by: string },
+  right: { readonly at: string; readonly by: string },
+): number {
+  return compareStrings(left.at, right.at) || compareStrings(left.by, right.by)
+}
+
+function earliestStamp(
+  stamps: readonly { readonly at: string; readonly by: string }[],
+): { readonly at: string; readonly by: string } | undefined {
+  return stamps.reduce<{ readonly at: string; readonly by: string } | undefined>(
+    (best, stamp) => (best === undefined || compareLogical(stamp, best) < 0 ? stamp : best),
+    undefined,
+  )
+}
+
+function latestStamp(
+  stamps: readonly { readonly at: string; readonly by: string }[],
+): { readonly at: string; readonly by: string } | undefined {
+  return stamps.reduce<{ readonly at: string; readonly by: string } | undefined>(
+    (best, stamp) => (best === undefined || compareLogical(stamp, best) > 0 ? stamp : best),
+    undefined,
+  )
+}
+
+function afterLogicalStamp(stamp: { readonly at: string; readonly by: string }): {
+  readonly at: string
+  readonly by: string
+} {
+  const parsed = Date.parse(stamp.at)
+  return {
+    at: Number.isNaN(parsed) ? stamp.at : new Date(parsed + 1).toISOString(),
+    by: stamp.by,
+  }
+}
+
+function currentFieldStamps(
+  state: FoldState,
+  obsKey: string,
+  entityName: string,
+  content: string,
+  field: "annotation" | "confirmation" | "attachment",
+): { readonly at: string; readonly by: string }[] {
+  if (field === "annotation") {
+    const record = state.annotations.get(obsKey)
+    return record === undefined ? [] : [record]
+  }
+  if (field === "confirmation") {
+    const record = state.confirmations.get(obsKey)
+    return record === undefined ? [] : [record]
+  }
+  return [...state.attachments.values()].filter(
+    (record) => record.entityName === entityName && record.content === content,
+  )
+}
+
+function targetFieldStamps(
+  state: FoldState,
+  obsKey: string,
+  entry: ObservationMetadataView | undefined,
+  field: "annotation" | "confirmation" | "attachment",
+): { readonly at: string; readonly by: string }[] {
+  if (field === "annotation") {
+    const record = state.annotations.get(obsKey)
+    return record === undefined ? [] : [record]
+  }
+  if (field === "confirmation") {
+    const record = state.confirmations.get(obsKey)
+    return record === undefined ? [] : [record]
+  }
+  const stamps: { readonly at: string; readonly by: string }[] = []
+  for (const attachment of entry?.attachments ?? []) {
+    const record = state.attachments.get(observationAttachmentKey(obsKey, attachment.hash))
+    if (record !== undefined) {
+      stamps.push(record)
+    }
+  }
+  return stamps
+}
+
+function clearStampFor(
+  currentState: FoldState,
+  targetState: FoldState,
+  obsKey: string,
+  entityName: string,
+  content: string,
+  field: "annotation" | "confirmation" | "attachment",
+  targetEntry: ObservationMetadataView | undefined,
+): { readonly at?: string; readonly by?: string } {
+  const targetClear = targetState.clears.get(observationClearKey(obsKey, field))
+  const targetStamps = targetFieldStamps(targetState, obsKey, targetEntry, field)
+  if (targetClear !== undefined || targetStamps.length > 0) {
+    const earliest = earliestStamp([
+      ...(targetClear === undefined ? [] : [targetClear]),
+      ...targetStamps,
+    ])
+    return earliest === undefined ? {} : { at: earliest.at, by: earliest.by }
+  }
+  const current = latestStamp(currentFieldStamps(currentState, obsKey, entityName, content, field))
+  return current === undefined ? {} : afterLogicalStamp(current)
+}
+
 function emitMetadataDiff(
   drafts: OperationDraft[],
   entityName: string,
   content: string,
   currentEntry: ObservationMetadataView | undefined,
   targetEntry: ObservationMetadataView | undefined,
+  currentState: FoldState,
   targetState: FoldState,
 ): void {
   const obsKey = observationContentKey(entityName, content)
   if (annotationOf(currentEntry) !== annotationOf(targetEntry)) {
     if (hasAnnotation(currentEntry)) {
-      drafts.push(metadataClearDraft(entityName, content, "annotation"))
+      drafts.push(
+        metadataClearDraft(
+          entityName,
+          content,
+          "annotation",
+          clearStampFor(
+            currentState,
+            targetState,
+            obsKey,
+            entityName,
+            content,
+            "annotation",
+            targetEntry,
+          ),
+        ),
+      )
     }
     const annotation = targetState.annotations.get(obsKey)
     emitAnnotation(
@@ -156,13 +327,44 @@ function emitMetadataDiff(
   }
   if (confirmationOf(currentEntry) !== confirmationOf(targetEntry)) {
     if (currentEntry?.confirmedAt !== undefined) {
-      drafts.push(metadataClearDraft(entityName, content, "confirmation"))
+      drafts.push(
+        metadataClearDraft(
+          entityName,
+          content,
+          "confirmation",
+          clearStampFor(
+            currentState,
+            targetState,
+            obsKey,
+            entityName,
+            content,
+            "confirmation",
+            targetEntry,
+          ),
+        ),
+      )
     }
-    emitConfirmation(drafts, entityName, content, targetEntry)
+    const confirmation = targetState.confirmations.get(obsKey)
+    emitConfirmation(drafts, entityName, content, targetEntry, confirmation)
   }
   if (attachmentsOf(currentEntry) !== attachmentsOf(targetEntry)) {
     if ((currentEntry?.attachments ?? []).length > 0) {
-      drafts.push(metadataClearDraft(entityName, content, "attachment"))
+      drafts.push(
+        metadataClearDraft(
+          entityName,
+          content,
+          "attachment",
+          clearStampFor(
+            currentState,
+            targetState,
+            obsKey,
+            entityName,
+            content,
+            "attachment",
+            targetEntry,
+          ),
+        ),
+      )
     }
     emitAttachments(drafts, entityName, content, targetEntry, targetState)
   }
@@ -191,9 +393,23 @@ function graphInverseDrafts(
     }
   } else if (wanted !== undefined && now === undefined) {
     drafts.push({ type: "entity.create", name: wanted.name, entityType: wanted.entityType })
-    for (const [slot, content] of wanted.observations.entries()) {
-      drafts.push({ type: "observation.add", entityName: name, content, slot })
-      elements.push(`observation ${name}: ${content}`)
+    for (const group of currentState.observations.values()) {
+      if (
+        group.entityName === name &&
+        survivingObservationSlots(currentState, group.entityName, group.content).length > 0
+      ) {
+        drafts.push({ type: "observation.delete", entityName: name, content: group.content })
+      }
+    }
+    const counts = new Map<string, number>()
+    for (const content of wanted.observations) {
+      counts.set(content, (counts.get(content) ?? 0) + 1)
+    }
+    for (const [content, count] of counts) {
+      for (let slot = 0; slot < count; slot += 1) {
+        drafts.push({ type: "observation.add", entityName: name, content, slot })
+        elements.push(`observation ${name}: ${content}`)
+      }
     }
     elements.push(`entity ${name}`)
   } else if (wanted !== undefined && now !== undefined) {
@@ -269,7 +485,7 @@ function graphInverseDrafts(
     ) {
       continue
     }
-    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry, stateAtTarget)
+    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry, currentState, stateAtTarget)
     elements.push(`metadata ${name}: ${content}`)
   }
   // Relations touching the entity.
@@ -326,17 +542,29 @@ function aliasInverseDrafts(
       target !== undefined && !target.removed && target.target !== undefined
         ? target.target
         : undefined
+    const stamp = target === undefined ? undefined : { at: target.at, by: target.by }
+    const targetStampMatches =
+      target === undefined ||
+      (current !== undefined && current.at === target.at && current.by === target.by)
     if (desired !== undefined) {
-      if (current !== undefined && !current.removed && current.target === desired) {
+      if (
+        current !== undefined &&
+        !current.removed &&
+        current.target === desired &&
+        targetStampMatches
+      ) {
         continue
       }
-      drafts.push({ type: "entity.alias", alias, target: desired })
+      drafts.push({ type: "entity.alias", alias, target: desired, ...(stamp ?? {}) })
       elements.push(`alias ${alias}`)
     } else {
-      if (current === undefined || current.removed) {
+      if (
+        current === undefined ||
+        (current.removed && (target === undefined || targetStampMatches))
+      ) {
         continue
       }
-      drafts.push({ type: "entity.alias.remove", alias })
+      drafts.push({ type: "entity.alias.remove", alias, ...(stamp ?? {}) })
       elements.push(`alias ${alias}`)
     }
   }
@@ -355,13 +583,13 @@ export async function revertEntity(
     throw new Error("revert --entity requires exactly one of --version or --to <ISO>")
   }
   const ops = visibleOperations(await graph.readOperations()).visible
-  let targetOps: Operation[]
+  let targetState: FoldState
   if (to.iso !== undefined) {
     const parsedCut = parseIsoTimestamp(to.iso)
     if (parsedCut === undefined) {
       throw new Error(`invalid ISO timestamp ${JSON.stringify(to.iso)}`)
     }
-    targetOps = ops.filter((op) => hlcPhysicalMs(op) <= parsedCut)
+    targetState = foldState(ops, { cutMs: parsedCut })
   } else {
     const matching = ops.find((op) => op.id === to.version)
     if (matching === undefined) {
@@ -372,9 +600,8 @@ export async function revertEntity(
         `version ${JSON.stringify(to.version)} is not a graph version of entity ${JSON.stringify(name)}`,
       )
     }
-    targetOps = ops.filter((op) => op.id === matching.id || compareOperations(op, matching) <= 0)
+    targetState = foldState(operationsThrough(ops, matching))
   }
-  const targetState = foldState(targetOps)
   const targetGraph = targetState.graph()
   const currentState = foldState(ops)
   const currentGraph = currentState.graph()
@@ -547,7 +774,15 @@ export async function revertSession(
     ) {
       continue
     }
-    emitMetadataDiff(drafts, entityName, content, currentEntry, targetEntry, targetState)
+    emitMetadataDiff(
+      drafts,
+      entityName,
+      content,
+      currentEntry,
+      targetEntry,
+      currentState,
+      targetState,
+    )
     elements.push(`metadata ${entityName}: ${content}`)
   }
   const seenSettleTargets = new Set<string>()
@@ -561,19 +796,28 @@ export async function revertSession(
       seenSettleTargets.add(targetKey)
       const prior = targetState.conflictSettles.get(targetKey)
       const currentSettle = currentState.conflictSettles.get(targetKey)
+      const presence = settleTargetPresent(targetGraph, op.target)
+      const present = prior === undefined ? !presence : prior.present
+      const value = prior === undefined ? "" : prior.value
+      const sameStamp =
+        prior === undefined ||
+        (currentSettle !== undefined &&
+          currentSettle.at === prior.at &&
+          currentSettle.by === prior.by)
       if (
-        prior !== undefined &&
         currentSettle !== undefined &&
-        prior.present === currentSettle.present &&
-        prior.value === currentSettle.value
+        currentSettle.present === present &&
+        currentSettle.value === value &&
+        sameStamp
       ) {
         continue
       }
       drafts.push({
         type: "conflict.settle",
         target: op.target,
-        present: prior?.present ?? !op.present,
-        value: prior?.value ?? "",
+        present,
+        value,
+        ...(prior === undefined ? {} : { at: prior.at, by: prior.by }),
       })
       elements.push(`conflict.settle ${JSON.stringify(op.target)}`)
     }
@@ -585,18 +829,23 @@ export async function revertSession(
       const prior = targetState.aliases.get(op.alias)
       const currentAlias = currentState.aliases.get(op.alias)
       const desiredRemoved = prior === undefined || prior.removed || prior.target === undefined
+      const sameStamp =
+        prior === undefined ||
+        (currentAlias !== undefined && currentAlias.at === prior.at && currentAlias.by === prior.by)
       const same = desiredRemoved
-        ? currentAlias === undefined || currentAlias.removed
+        ? currentAlias === undefined || (currentAlias.removed && (prior === undefined || sameStamp))
         : currentAlias !== undefined &&
           !currentAlias.removed &&
-          currentAlias.target === prior.target
+          currentAlias.target === prior.target &&
+          sameStamp
       if (same) {
         continue
       }
+      const stamp = prior === undefined ? {} : { at: prior.at, by: prior.by }
       if (desiredRemoved) {
-        drafts.push({ type: "entity.alias.remove", alias: op.alias })
+        drafts.push({ type: "entity.alias.remove", alias: op.alias, ...stamp })
       } else {
-        drafts.push({ type: "entity.alias", alias: op.alias, target: prior.target })
+        drafts.push({ type: "entity.alias", alias: op.alias, target: prior.target, ...stamp })
       }
       elements.push(`alias ${op.alias}`)
     }

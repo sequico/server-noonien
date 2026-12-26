@@ -589,7 +589,8 @@ limit, message }` where `limit` is `elements`, `payload`, `hygiene`, `batch`,
 
 All resources are read-only and answer JSON (or markdown for the guide) through
 one query-aware dispatcher. Unknown, duplicate or malformed query parameters are
-refused by name; resource reads require `memory:read` under HTTP auth.
+refused by name; resource listing, reads and subscriptions require `memory:read`
+under HTTP auth.
 
 | Resource                          | Query parameters                                                                  | Returns                                                                                                                                                                                                                                                                                 |
 | --------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -677,7 +678,8 @@ and request timeouts apply to MCP calls.
 | Blob MIME allow-list         | all unless set     | `blobs.mime` / `NOONIEN_BLOB_MIME`                               |
 | Blob GC grace                | 24 h (86400000 ms) | `blobs.graceMs` / `NOONIEN_BLOB_GRACE`                           |
 
-Cancellation aborts a write batch before commit and writes nothing.
+Cancellation aborts a write batch before commit and writes nothing. The response
+cap applies to read calls; a write response is never refused after its commit.
 `NOONIEN_HYGIENE=strict` refuses control, NUL, bidi and
 invisible format characters with a named error; the default `permissive` mode
 stores them byte-for-byte and reports them in `memory://health` and `doctor`.

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
@@ -358,6 +358,17 @@ describe("F16/F21/F22 metadata and health surfaces", () => {
     await healthFor(graph)
     expect(read).toHaveBeenCalledTimes(1)
     read.mockRestore()
+  })
+
+  it("warns about incomplete transactions in health", async () => {
+    const directory = await tempDirectory()
+    const graph = createMemoryGraph({ NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" })
+    await graph.createEntities([{ name: "Pair", entityType: "t", observations: ["fact"] }])
+    const shard = join(directory, "n1.jsonl")
+    const lines = (await readFile(shard, "utf8")).split("\n").filter((line) => line !== "")
+    await writeFile(shard, `${lines[0]}\n`, "utf8")
+    const health = await healthFor(graph)
+    expect(health.warnings.some((warning) => warning.includes("incomplete transaction"))).toBe(true)
   })
 
   it("reports checkpoint cost signals in health", async () => {

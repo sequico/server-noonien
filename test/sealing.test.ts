@@ -78,6 +78,24 @@ describe("F13 encryption at rest", () => {
     await expect(new ShardLog(sealed, "n1").read()).rejects.toThrow(/unsealed/)
   })
 
+  it("binds sealed objects and shards to their scope as well as their local name", async () => {
+    const directory = await tempDirectory()
+    const storeDir = join(directory, "store")
+    const key = loadSealingKey(await keyFile(directory, "scope-key.txt", "f"))
+    const raw = new FileBackend(storeDir)
+    const alpha = new SealedBackend(raw.scoped("alpha"), key, { scope: "alpha" })
+    const bytes = new TextEncoder().encode("alpha secret")
+    await alpha.putObject("blobs/shared", bytes, undefined)
+    const stored = await raw.getObject("scopes/alpha/blobs/shared")
+    expect(stored).toBeDefined()
+    if (stored === undefined) {
+      return
+    }
+    await raw.putObject("blobs/shared", stored.bytes, undefined)
+    const defaultScope = new SealedBackend(raw, key)
+    await expect(defaultScope.getObject("blobs/shared")).rejects.toThrow(/cannot be decrypted/)
+  })
+
   it("encrypts binary objects, checkpoints and replica reads, and reseals idempotently", async () => {
     const directory = await tempDirectory()
     const storeDir = join(directory, "store")

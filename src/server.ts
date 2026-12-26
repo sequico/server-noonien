@@ -41,7 +41,11 @@ import {
 } from "./resources.js"
 import { SubscriptionRegistry } from "./subscriptions.js"
 import { TOOL_SCHEMAS, toolSchemaFor } from "./tool-schemas.js"
-import { deprecatedAliasTarget, EXTENSION_GROUP_ACTIONS } from "./tool-surface.js"
+import {
+  canonicalToolName,
+  deprecatedAliasTarget,
+  EXTENSION_GROUP_ACTIONS,
+} from "./tool-surface.js"
 
 export { CHANGES_RESOURCE_URI, GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI }
 
@@ -268,6 +272,17 @@ const OFFICIAL_WRITE_TOOLS = new Set([
   "delete_observations",
   "delete_relations",
 ])
+
+/** Whether a tool (including deprecated aliases) only reads. */
+function isReadTool(name: string): boolean {
+  const canonical = canonicalToolName(name)
+  return (
+    canonical === "read_graph" ||
+    canonical === "search_nodes" ||
+    canonical === "open_nodes" ||
+    canonical === "noonien_find"
+  )
+}
 
 /** Items of a requested batch that a created batch did not account for, preserving request order. */
 function skippedItems<T>(
@@ -1669,7 +1684,7 @@ export function createMemoryServer(
   if (options.tools !== undefined) {
     applyToolProfile(server, options.tools)
   }
-  server.server.use("resources/read", (request, ctx, next) => {
+  const requireResourceRead: Parameters<typeof server.server.use>[1] = (request, ctx, next) => {
     if (serverLimitsStates.get(server)?.readAllowed === false) {
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,
@@ -1677,7 +1692,11 @@ export function createMemoryServer(
       )
     }
     return next(request, ctx)
-  })
+  }
+  server.server.use("resources/read", requireResourceRead)
+  server.server.use("resources/list", requireResourceRead)
+  server.server.use("resources/templates/list", requireResourceRead)
+  server.server.use("resources/subscribe", requireResourceRead)
   // F16: capture stdio clientInfo as an advisory actor and stamp every tool
   // call's operations with the authenticated or advisory actor and F34 session.
   let clientInfo: { name?: unknown; version?: unknown } | undefined
@@ -1760,7 +1779,9 @@ export function createMemoryServer(
           ? (effectiveArguments?.["batch"] as unknown[]).some(
               (entry) =>
                 isRecord(entry) &&
-                (entry["action"] === "set_observations" || entry["action"] === "resolve_conflict"),
+                (entry["action"] === "set_observations" ||
+                  entry["action"] === "resolve_conflict" ||
+                  entry["action"] === "update_entities"),
             )
           : false
         const growsCounts =
@@ -1768,7 +1789,10 @@ export function createMemoryServer(
           tool === "add_observations" ||
           tool === "set_observations" ||
           tool === "resolve_conflict" ||
-          (tool === "noonien_edit" && effectiveArguments?.["action"] === "set_observations") ||
+          tool === "update_entities" ||
+          (tool === "noonien_edit" &&
+            (effectiveArguments?.["action"] === "set_observations" ||
+              effectiveArguments?.["action"] === "update_entities")) ||
           (tool === "noonien_decide" && effectiveArguments?.["action"] === "resolve_conflict") ||
           batchGrows
         if (growsCounts) {
@@ -1846,7 +1870,7 @@ export function createMemoryServer(
         logStructured("tool_call_refused", { scope, tool, outcome }, "info", graph.env)
       }
       const content = (result as { content?: unknown } | undefined)?.content
-      if (Array.isArray(content)) {
+      if (isReadTool(tool) && Array.isArray(content)) {
         const responseBytes = content.reduce<number>((total, block) => {
           if (
             typeof block === "object" &&

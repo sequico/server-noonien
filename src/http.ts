@@ -298,6 +298,79 @@ const gzipAsync = promisify(gzipCallback)
 const brotliAsync = promisify(brotliCallback)
 const COMPRESS_MIN_BYTES = 1024
 
+/**
+ * The Node adapter enforces the configured reloadable payload cap before the
+ * SDK sees the body, so the SDK's own fixed default must not reject a larger
+ * configured cap.
+ */
+const SDK_BODY_LIMIT = Number.MAX_SAFE_INTEGER
+
+function tlsBindSignature(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify([
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_KEY"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CA"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_MIN_VERSION"]) ?? "TLSv1.2",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CIPHERS"]) ?? "",
+  ])
+}
+
+function assertHttpBindUnchanged(
+  options: HttpServerOptions,
+  initial: { readonly host: string; readonly port: number; readonly tls: string | undefined },
+  nextEnv: NodeJS.ProcessEnv,
+): void {
+  const changed: string[] = []
+  if (options.host === undefined) {
+    const nextHost = nonEmptyTrimmed(nextEnv["NOONIEN_HTTP_HOST"]) ?? HTTP_DEFAULT_HOST
+    if (nextHost !== initial.host) {
+      changed.push("http.host")
+    }
+  }
+  if (options.port === undefined) {
+    const rawNextPort = nonEmptyTrimmed(nextEnv["NOONIEN_HTTP_PORT"])
+    const nextPort = rawNextPort === undefined ? HTTP_DEFAULT_PORT : Number(rawNextPort)
+    if (!Number.isInteger(nextPort) || nextPort < 0 || nextPort > 65535) {
+      throw new Error(
+        `NOONIEN_HTTP_PORT must be a port number, got ${nextEnv["NOONIEN_HTTP_PORT"]}`,
+      )
+    }
+    if (nextPort !== initial.port) {
+      changed.push("http.port")
+    }
+  }
+  if (options.tls === undefined && tlsBindSignature(nextEnv) !== initial.tls) {
+    changed.push("http.tls")
+  }
+  if (changed.length > 0) {
+    throw new Error(
+      `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,
+    )
+  }
+}
+
+async function jsonRpcRequestIds(web: Request): Promise<(string | number)[]> {
+  if (web.method !== "POST") {
+    return []
+  }
+  try {
+    const body = (await web.clone().json()) as unknown
+    const entries = Array.isArray(body) ? body : [body]
+    return entries.flatMap((entry) => {
+      if (
+        isRecord(entry) &&
+        typeof entry["method"] === "string" &&
+        (typeof entry["id"] === "string" || typeof entry["id"] === "number")
+      ) {
+        return [entry["id"]]
+      }
+      return []
+    })
+  } catch {
+    return []
+  }
+}
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: encoding negotiation parses quality values and wildcards
 function acceptsEncoding(header: string | undefined, encoding: string): boolean {
   if (header === undefined) {
@@ -490,6 +563,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`NOONIEN_HTTP_PORT must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
   }
+  const initialBind = {
+    host,
+    port,
+    tls: options.tls === undefined ? tlsBindSignature(env) : undefined,
+  }
   const tls = options.tls ?? (await loadHttpTls(env))
   const envBehindProxy = parseFlag(
     env["NOONIEN_HTTP_BEHIND_PROXY"],
@@ -525,6 +603,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   const sharedLimiter = new CallRateLimiter(currentLimits)
   const bus = new InMemoryServerEventBus((error) => warn(describe(error)))
   const legacySessions = new Map<string, LegacySession>()
+  const modernSessionIds = new WeakMap<Request, string>()
   let modernHandler: McpHttpHandler | undefined
   let metricsCache:
     | {
@@ -595,6 +674,10 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       return header
     }
     if (request !== undefined) {
+      const mapped = modernSessionIds.get(request)
+      if (mapped !== undefined) {
+        return mapped
+      }
       try {
         const body = (await request.clone().json()) as {
           params?: { _meta?: Record<string, unknown> }
@@ -605,7 +688,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           return metaSession
         }
       } catch {
-        // Not a JSON body; the SDK answers the parse error.
+        // The body is already consumed by classification or is not JSON.
       }
     }
     return randomUUID()
@@ -654,6 +737,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   modernHandler = createMcpHandler(makeServer, {
     legacy: "reject",
     bus,
+    maxRequestBodySize: SDK_BODY_LIMIT,
     onerror: (error) => warn(describe(error)),
     logger: sdkLogger,
   })
@@ -661,6 +745,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   /** Re-read the configuration file and apply the reloadable, non-bind policy. */
   const reload = (): ReloadReport => {
     return runtime.reload((nextEnv) => {
+      assertHttpBindUnchanged(options, initialBind, nextEnv)
       const nextAuth = options.auth ?? loadAuthConfig(nextEnv)
       const nextEnvBehindProxy = parseFlag(
         nextEnv["NOONIEN_HTTP_BEHIND_PROXY"],
@@ -860,9 +945,12 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       throw error
     }
     const web = await applyWriteHeaders(rawWeb, request)
-    const legacy = await isLegacyRequest(web)
+    const legacy = await isLegacyRequest(web, undefined, {
+      maxRequestBodySize: SDK_BODY_LIMIT,
+    })
     if (!legacy) {
-      // Track modern subscriptions/listen filters before createMcpHandler acks them.
+      // Track modern subscriptions/listen filters and the session hint before
+      // createMcpHandler consumes the request body.
       let cleanupUriId: string | undefined
       if (method === "POST") {
         try {
@@ -870,9 +958,34 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           const message = (await clone.json()) as {
             id?: string | number
             method?: unknown
-            params?: { notifications?: { resourceSubscriptions?: unknown } }
+            params?: {
+              notifications?: { resourceSubscriptions?: unknown }
+              _meta?: Record<string, unknown>
+            }
+          }
+          const headerSession = nonEmptyTrimmed(web.headers.get("x-noonien-session") ?? undefined)
+          const rawMetaSession = message.params?._meta?.["io.noonien/session"]
+          const metaSession =
+            typeof rawMetaSession === "string" ? nonEmptyTrimmed(rawMetaSession) : undefined
+          if (headerSession === undefined && metaSession !== undefined) {
+            modernSessionIds.set(web, metaSession)
           }
           if (message.method === "subscriptions/listen") {
+            if (!readAllowedFor(authInfo)) {
+              await sendWebResponse(
+                response,
+                jsonResponse(200, {
+                  jsonrpc: "2.0",
+                  id: message.id ?? null,
+                  error: {
+                    code: -32602,
+                    message: "resource subscription requires the memory:read scope",
+                  },
+                }),
+                acceptEncodingOf(request),
+              )
+              return
+            }
             const requested = message.params?.notifications?.resourceSubscriptions
             if (Array.isArray(requested) && requested.every((entry) => typeof entry === "string")) {
               // Request ids are only unique per connection; HTTP listeners from
@@ -913,6 +1026,39 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       }
       return
     }
+    const requestIds = await jsonRpcRequestIds(web)
+    const bindLegacyAbort = (transport: WebStandardStreamableHTTPServerTransport): (() => void) => {
+      if (requestIds.length === 0) {
+        return () => undefined
+      }
+      const onAbort = (): void => {
+        const deliver = transport.onmessage
+        for (const requestId of requestIds) {
+          try {
+            deliver?.call(transport, {
+              jsonrpc: "2.0",
+              method: "notifications/cancelled",
+              params: { requestId, reason: "client disconnected" },
+            } as never)
+            void transport
+              .send({
+                jsonrpc: "2.0",
+                id: requestId,
+                error: { code: -32800, message: "Request cancelled" },
+              } as never)
+              .catch(() => undefined)
+          } catch {
+            // The transport already closed this request.
+          }
+        }
+      }
+      if (web.signal.aborted) {
+        onAbort()
+        return () => undefined
+      }
+      web.signal.addEventListener("abort", onAbort, { once: true })
+      return () => web.signal.removeEventListener("abort", onAbort)
+    }
     const sessionHeader = request.headers["mcp-session-id"]
     const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader
     if (typeof sessionId === "string" && sessionId !== "") {
@@ -926,8 +1072,15 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         return
       }
       refreshSessionPolicy(existing, authInfo)
-      const result = await existing.transport.handleRequest(web, { authInfo })
-      await sendWebResponse(response, result, acceptEncodingOf(request))
+      const cleanupAbort = bindLegacyAbort(existing.transport)
+      try {
+        const result = await existing.transport.handleRequest(web, { authInfo })
+        if (!web.signal.aborted) {
+          await sendWebResponse(response, result, acceptEncodingOf(request))
+        }
+      } finally {
+        cleanupAbort()
+      }
       return
     }
     if (method !== "POST") {
@@ -941,6 +1094,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       // JSON for request responses (not SSE) so large read_graph/search results can be
       // compressed with brotli/gzip by the server; notifications still stream.
       enableJsonResponse: true,
+      maxRequestBodySize: SDK_BODY_LIMIT,
       onsessioninitialized: (id) => {
         if (session !== undefined) {
           legacySessions.set(id, session)
@@ -954,8 +1108,15 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     const server = await makeServer({ era: "legacy", authInfo }, pendingSessionId)
     session = { server, transport, authInfo, policyKey: policyKeyFor(authInfo) }
     await server.connect(transport)
-    const result = await transport.handleRequest(web, { authInfo })
-    await sendWebResponse(response, result, acceptEncodingOf(request))
+    const cleanupAbort = bindLegacyAbort(transport)
+    try {
+      const result = await transport.handleRequest(web, { authInfo })
+      if (!web.signal.aborted) {
+        await sendWebResponse(response, result, acceptEncodingOf(request))
+      }
+    } finally {
+      cleanupAbort()
+    }
   }
 
   let closing = false

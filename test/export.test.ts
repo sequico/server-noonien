@@ -275,6 +275,54 @@ describe("F15/F31 versioned export, restore and verified backup", () => {
     expect(restored?.source).toBe("web")
   })
 
+  it("omits metadata hidden by a clear and restores clears without reviving it", async () => {
+    const source = new MemoryGraph(new ShardLog(new MemoryBackend(), "source"))
+    await source.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    await source.appendDrafts([
+      {
+        type: "observation.annotate",
+        entityName: "Ada",
+        content: "role: analyst",
+        source: "hidden",
+        at: "2026-01-01T00:00:00.000Z",
+        by: "alice",
+      },
+      {
+        type: "observation.metadata.clear",
+        entityName: "Ada",
+        content: "role: analyst",
+        fields: ["annotation"],
+        at: "2026-01-02T00:00:00.000Z",
+        by: "alice",
+      },
+    ])
+    const snapshot = await source.snapshot()
+    expect(snapshot.metadata.annotations).toEqual([])
+    const restored = new MemoryGraph(new ShardLog(new MemoryBackend(), "restored"))
+    await restored.restoreSnapshot(parseSnapshot(JSON.parse(JSON.stringify(snapshot))))
+    expect(
+      (await restored.metadata()).observations.get("Ada")?.get("role: analyst"),
+    ).toBeUndefined()
+    expect(snapshotFoldDigest(await restored.snapshot())).toBe(snapshot.foldDigest)
+  })
+
+  it("restores an absent entity without reviving hidden surviving observation slots", async () => {
+    const source = new MemoryGraph(new ShardLog(new MemoryBackend(), "source"))
+    await source.createEntities([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    const snapshot = parseSnapshot(JSON.parse(JSON.stringify(await source.snapshot())))
+    await source.deleteEntities(["Ada"])
+    await source.appendDrafts([
+      { type: "observation.add", entityName: "Ada", content: "role: analyst", slot: 1 },
+    ])
+    await source.restoreSnapshot(snapshot)
+    const ada = (await source.readGraph()).entities.find((entity) => entity.name === "Ada")
+    expect(ada?.observations).toEqual(["role: analyst"])
+  })
+
   it("adds restored duplicate observations on free slots", async () => {
     const source = new MemoryGraph(new ShardLog(new MemoryBackend(), "source"))
     await source.appendDrafts([

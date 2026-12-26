@@ -304,7 +304,12 @@ export interface InProcessClient {
     readonly dryRun?: boolean
   }): Promise<unknown>
   restore(file: string, options?: { readonly dryRun?: boolean }): Promise<unknown>
-  verifyBackup(file: string): Promise<{ readonly ok: boolean; readonly reason?: string }>
+  verifyBackup(file: string): Promise<{
+    readonly ok: boolean
+    readonly verified: boolean
+    readonly digest?: string
+    readonly reason?: string
+  }>
   repair(): Promise<unknown>
   review(days?: number): Promise<unknown>
   audit(options?: {
@@ -398,12 +403,20 @@ export async function inProcessClient(
       ),
     restore: (file, options = {}) => restoreFile(file, env, options),
     verifyBackup: async (file: string) => {
+      if (file.endsWith(".md")) {
+        return {
+          ok: false,
+          verified: false,
+          reason: "Markdown is not a restorable snapshot",
+        }
+      }
       try {
         const snapshot = parseSnapshot(JSON.parse(await readFile(file, "utf8")))
         return await verifySnapshotObject(snapshot)
       } catch (error) {
         return {
           ok: false,
+          verified: false,
           reason: error instanceof Error ? error.message : String(error),
         }
       }

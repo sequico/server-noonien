@@ -3,9 +3,9 @@
 The npm package ships three commands: **`server-noonien`** (the MCP server),
 **`noonien`** (the maintenance CLI) and **`nooniend`** (the peer-to-peer
 replication daemon). Every command documents itself from the binary:
-`--help`/`-h` and `--version`/`-v` work on all three, and
-`noonien help <command>` or `noonien <command> --help` prints command-specific
-options, behavior and examples.
+`--help`/`-h` and `--version`/`-v` work on all three without reading the
+configuration file or running migration, and `noonien help <command>` or
+`noonien <command> --help` prints command-specific options, behavior and examples.
 
 ## At a glance
 

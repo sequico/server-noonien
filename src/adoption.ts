@@ -57,7 +57,7 @@ export async function autoImportFromMemoryFile(
   const env = effectiveEnv(sourceEnv)
   const sourcePath = nonEmptyTrimmed(env["MEMORY_FILE_PATH"])
   if (sourcePath === undefined) {
-    return { imported: false, reason: "MEMORY_FILE_PATH is not set", entities: 0, relations: 0 }
+    return { imported: false, reason: "memoryFilePath is not set", entities: 0, relations: 0 }
   }
   const file = resolvePath(sourcePath, env)
   let text: string

@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net"
 import { dirname, join } from "node:path"
 import { writeFileAtomic } from "../atomic-file.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
-import { sha256Hex } from "../canonical.js"
+import { compareStrings, sha256Hex } from "../canonical.js"
 import { createMemoryGraph } from "../config.js"
 import { describe, warn } from "../diagnostics.js"
 import { parseFlag } from "../env.js"
@@ -603,9 +603,7 @@ export async function startGossip(
       // Sorted, so two rounds with the same content produce the same string and the hook
       // does not fire on an insertion-order change alone.
       const watermark = Object.fromEntries(
-        [...runtime.stable.entries()].sort(([left], [right]) =>
-          left < right ? -1 : left > right ? 1 : 0,
-        ),
+        [...runtime.stable.entries()].sort(([left], [right]) => compareStrings(left, right)),
       )
       const previous = runtime.lastWatermark
       runtime.lastWatermark = new Map(runtime.stable)

@@ -5,10 +5,16 @@
 import { sha256Hex } from "../canonical.js"
 import { copyShardSequences, mergeShardSequences } from "../shard-map.js"
 import type { PurgeAckRecord, PurgeMarkerRecord } from "./fold.js"
-import { compareOperations, compareStamps, type Operation, stampOf } from "./operations.js"
+import {
+  compareOperations,
+  compareStamps,
+  type Operation,
+  type PurgeDigestKind,
+  stampOf,
+} from "./operations.js"
 import { completeTransactionOperations, reconcileTransactionTags } from "./transactions.js"
 
-export type PurgeDigestKind = "entityName" | "observation" | "content" | "key" | "relationKey"
+export type { PurgeDigestKind }
 
 export interface PurgeDigestTarget {
   readonly kind: PurgeDigestKind
@@ -25,6 +31,28 @@ export function purgeDigest(kind: PurgeDigestKind, canonicalValue: string, salt:
 export function observationKeyToken(content: string): string {
   const index = content.indexOf(": ")
   return index < 0 ? content : content.slice(0, index)
+}
+
+/** Canonical purge digest inputs, shared by planning, matching and scrubbing. */
+export function observationDigestValue(entityName: string, content: string): string {
+  return JSON.stringify([entityName, content])
+}
+
+export function keyDigestValue(entityName: string, key: string): string {
+  return JSON.stringify([entityName, key])
+}
+
+export function relationDigestValue(from: string, to: string, relationType: string): string {
+  return JSON.stringify([from, to, relationType])
+}
+
+/** The folded ack and redaction map keys, shared with checkpoint and snapshot code. */
+export function purgeAckKey(markerId: string, ackingNode: string): string {
+  return `${markerId}\u0000${ackingNode}`
+}
+
+export function purgeRedactionKey(markerId: string, targetOpId: string): string {
+  return `${markerId}\u0000${targetOpId}`
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: digest extraction branches over every operation type and target kind
@@ -80,11 +108,11 @@ function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
         case "observation.confirm":
         case "observation.metadata.clear":
         case "observation.attachment":
-          add(JSON.stringify([op.entityName, op.content]))
+          add(observationDigestValue(op.entityName, op.content))
           break
         case "conflict.settle":
           if (op.target.entityName !== undefined && op.target.content !== undefined) {
-            add(JSON.stringify([op.target.entityName, op.target.content]))
+            add(observationDigestValue(op.target.entityName, op.target.content))
           }
           break
         default:
@@ -118,7 +146,7 @@ function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
         case "observation.confirm":
         case "observation.metadata.clear":
         case "observation.attachment":
-          add(JSON.stringify([op.entityName, observationKeyToken(op.content)]))
+          add(keyDigestValue(op.entityName, observationKeyToken(op.content)))
           break
         default:
           break
@@ -129,7 +157,7 @@ function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
       switch (op.type) {
         case "relation.add":
         case "relation.delete":
-          add(JSON.stringify([op.from, op.to, op.relationType]))
+          add(relationDigestValue(op.from, op.to, op.relationType))
           break
         case "conflict.settle":
           if (
@@ -137,7 +165,7 @@ function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
             op.target.to !== undefined &&
             op.target.relationType !== undefined
           ) {
-            add(JSON.stringify([op.target.from, op.target.to, op.target.relationType]))
+            add(relationDigestValue(op.target.from, op.target.to, op.target.relationType))
           }
           break
         default:
@@ -262,7 +290,7 @@ export function collectPurgeState(ops: readonly Operation[]): PurgeState {
         })
       }
     } else if (op.type === "purge.ack") {
-      const key = `${op.markerId}\u0000${op.ackingNode}`
+      const key = purgeAckKey(op.markerId, op.ackingNode)
       const existing = acks.get(key)
       if (existing === undefined) {
         acks.set(key, {

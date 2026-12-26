@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "../canonical.js"
 import { type IdempotencyRecord, type Operation, OperationSchema } from "./operations.js"
 
 /** One transaction group as found in an operation stream. */
@@ -16,12 +17,14 @@ export interface TransactionGroup {
   readonly missing: readonly number[]
 }
 
+/** The composite key of a transaction id authored on one node. */
+export function transactionKey(node: string, txId: string): string {
+  return `${node}\u0000${txId}`
+}
+
 /** The transaction group key: a transaction id is scoped to its author shard. */
 export function transactionGroupKey(op: Operation): string | undefined {
-  if (op.tx === undefined) {
-    return undefined
-  }
-  return `${op.node}\u0000${op.tx.id}`
+  return op.tx === undefined ? undefined : transactionKey(op.node, op.tx.id)
 }
 
 /** Group every tagged operation into its transaction and report completeness. */
@@ -79,7 +82,7 @@ export function transactionGroups(ops: Iterable<Operation>): TransactionGroup[] 
         missing,
       }
     })
-    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .sort((left, right) => compareStrings(left.key, right.key))
 }
 
 /** The transaction groups that are still missing operations. */
@@ -111,7 +114,7 @@ function recordTaggedGroup(groups: Map<string, TransactionTagGroup>, op: Operati
   if (op.tx === undefined) {
     return
   }
-  const key = `${op.node}\u0000${op.tx.id}`
+  const key = transactionKey(op.node, op.tx.id)
   const existing = groups.get(key)
   const group: TransactionTagGroup =
     existing === undefined

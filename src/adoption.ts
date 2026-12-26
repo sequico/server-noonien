@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
 import { sha256Hex } from "./canonical.js"
 import { createBackend, loadConfig } from "./config.js"
 import { warn } from "./diagnostics.js"
@@ -21,13 +20,6 @@ import { resolvePath } from "./paths.js"
 import { effectiveEnv } from "./settings.js"
 import { ShardLog } from "./store/log.js"
 import type { SyncBackend } from "./sync/backend.js"
-
-/** How the official server variable is expanded: `~` is the home directory. */
-export function expandMemoryPath(value: string, home: string = homedir()): string {
-  const env: NodeJS.ProcessEnv = {}
-  env["HOME"] = home || homedir()
-  return resolvePath(value, env)
-}
 
 /** One auto-import attempt's outcome. */
 export interface AutoImportResult {
@@ -71,7 +63,7 @@ export async function autoImportFromMemoryFile(
   if (sourcePath === undefined || sourcePath === "") {
     return { imported: false, reason: "MEMORY_FILE_PATH is not set", entities: 0, relations: 0 }
   }
-  const file = expandMemoryPath(sourcePath, env["HOME"] || homedir())
+  const file = resolvePath(sourcePath, env)
   let text: string
   try {
     text = await readFile(file, "utf8")

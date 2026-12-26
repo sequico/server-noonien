@@ -13,7 +13,7 @@ import {
 import { sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
 import { isIsoTimestamp } from "./iso.js"
-import { expandPath as expandPathValue, resolvePath } from "./paths.js"
+import { resolvePath } from "./paths.js"
 import { readSecretFile, resolveConfiguredSecret } from "./secrets.js"
 import { effectiveEnv } from "./settings.js"
 
@@ -262,8 +262,3 @@ export function anonymousAuthInfo(): AuthInfo {
 /** Default loopback HTTP host/port values. */
 export const HTTP_DEFAULT_HOST = "127.0.0.1"
 export const HTTP_DEFAULT_PORT = 3001
-
-/** Expand `~` for a token/key path passed in a JSON client config. */
-export function expandPath(value: string, env: NodeJS.ProcessEnv = process.env): string {
-  return expandPathValue(value, env) ?? ""
-}

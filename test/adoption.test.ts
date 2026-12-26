@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { autoImportFromMemoryFile, expandMemoryPath } from "../src/adoption.js"
+import { autoImportFromMemoryFile } from "../src/adoption.js"
 import { CLIENTS, clientSnippet } from "../src/clients.js"
 import { createMemoryGraph } from "../src/config.js"
 import { runSetup } from "../src/setup.js"
@@ -33,11 +33,6 @@ const OFFICIAL = [
 ].join("\n")
 
 describe("MEMORY_FILE_PATH auto-import", () => {
-  it("expands a tilde against homedir when HOME is empty", () => {
-    expect(expandMemoryPath("~/memory.jsonl", "")).toBe(join(homedir(), "memory.jsonl"))
-    expect(expandMemoryPath("~", "")).toBe(homedir())
-  })
-
   it("imports an empty scope in one batch, writes the marker, and is a no-op on restart", async () => {
     const directory = await tempDirectory()
     const source = join(directory, "memory.jsonl")

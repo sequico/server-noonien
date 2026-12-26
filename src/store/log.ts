@@ -10,7 +10,12 @@ import {
   decodeShard,
   encodeOperation,
 } from "../graph/codec.js"
-import { foldOperations, foldState } from "../graph/fold.js"
+import {
+  findIdempotencyConflicts,
+  foldOperations,
+  foldState,
+  type IdempotencyConflict,
+} from "../graph/fold.js"
 import { Hlc, type HlcSnapshot } from "../graph/hlc.js"
 import type { IdempotencyRecord, Operation, OperationDraft } from "../graph/operations.js"
 import {
@@ -31,8 +36,6 @@ import {
 import { collectPurgeState, visibleOperations } from "../graph/purge.js"
 import {
   completeTransactionOperations,
-  idempotencyCarriers,
-  idempotencyRecordKey,
   incompleteTransactionGroups,
   reconcileTransactionTags,
 } from "../graph/transactions.js"
@@ -168,23 +171,7 @@ export interface DoctorReport {
     readonly opIds: readonly string[]
   }[]
   /** Idempotency keys written with more than one transaction; the loser is listed for revert. */
-  readonly idempotencyConflicts: readonly {
-    readonly key: string
-    readonly actor: string
-    readonly scope: string
-    readonly canonical: {
-      readonly node: string
-      readonly txId: string
-      readonly requestHash: string
-      readonly opId: string
-    }
-    readonly losing: readonly {
-      readonly node: string
-      readonly txId: string
-      readonly requestHash: string
-      readonly opIds: readonly string[]
-    }[]
-  }[]
+  readonly idempotencyConflicts: readonly IdempotencyConflict[]
 }
 
 /** How long a shard may go untouched before a verification pass mentions it. */
@@ -629,65 +616,7 @@ export class ShardLog implements OperationLog {
       opIds: group.ops.map((op) => op.id),
     }))
     const idempotencyState = foldState(ops)
-    const carriersByKey = new Map<string, ReturnType<typeof idempotencyCarriers>>()
-    for (const carrier of idempotencyCarriers(ops)) {
-      const key = idempotencyRecordKey(carrier.record)
-      const list = carriersByKey.get(key) ?? []
-      list.push(carrier)
-      carriersByKey.set(key, list)
-    }
-    const idempotencyConflicts: {
-      key: string
-      actor: string
-      scope: string
-      canonical: { node: string; txId: string; requestHash: string; opId: string }
-      losing: { node: string; txId: string; requestHash: string; opIds: string[] }[]
-    }[] = []
-    for (const [key, carriers] of carriersByKey) {
-      const byTx = new Map<string, typeof carriers>()
-      for (const carrier of carriers) {
-        const txKey = `${carrier.op.node}\u0000${carrier.record.txId}`
-        const list = byTx.get(txKey) ?? []
-        list.push(carrier)
-        byTx.set(txKey, list)
-      }
-      if (byTx.size <= 1) {
-        continue
-      }
-      const canonical = idempotencyState.idempotency.get(key)
-      if (canonical === undefined) {
-        continue
-      }
-      const first = carriers[0]
-      if (first === undefined) {
-        continue
-      }
-      const losing = [...byTx.entries()]
-        .filter(([txKey]) => txKey !== `${canonical.node}\u0000${canonical.txId}`)
-        .map(([, list]) => {
-          const firstCarrier = list[0]
-          return {
-            node: firstCarrier?.op.node ?? "",
-            txId: firstCarrier?.record.txId ?? "",
-            requestHash: firstCarrier?.record.requestHash ?? "",
-            opIds: [...new Set(list.map((carrier) => carrier.op.id))].sort(),
-          }
-        })
-      if (losing.length > 0) {
-        idempotencyConflicts.push({
-          key: first.record.key,
-          actor: first.record.actor,
-          scope: first.record.scope,
-          canonical: {
-            node: canonical.node,
-            txId: canonical.txId,
-            requestHash: canonical.requestHash,
-            opId: canonical.opId,
-          },
-          losing,
-        })
-      }
-    }
+    const idempotencyConflicts = findIdempotencyConflicts(ops, idempotencyState)
     return {
       shards: names.length,
       operations: visibleOps.length,

@@ -14,7 +14,7 @@ import {
   type MemoryGraph,
   PreconditionFailedError,
 } from "./graph/graph.js"
-import { relationKey } from "./graph/operations.js"
+import { observationContentKey, relationKey } from "./graph/operations.js"
 import type { Entity, KnowledgeGraph } from "./graph/types.js"
 import {
   CallRateLimiter,
@@ -253,22 +253,33 @@ const OFFICIAL_WRITE_TOOLS = new Set([
   "delete_relations",
 ])
 
-/** The requested names `create_entities` did not create: already present, or repeated in the batch. */
-function skippedEntityNames(requested: readonly Entity[], created: readonly Entity[]): string[] {
+/** Items of a requested batch that a created batch did not account for, preserving request order. */
+function skippedItems<T>(
+  requested: readonly T[],
+  created: readonly T[],
+  keyOf: (item: T) => string,
+): T[] {
   const remaining = new Map<string, number>()
-  for (const entity of created) {
-    remaining.set(entity.name, (remaining.get(entity.name) ?? 0) + 1)
+  for (const item of created) {
+    const key = keyOf(item)
+    remaining.set(key, (remaining.get(key) ?? 0) + 1)
   }
-  const skipped: string[] = []
-  for (const entity of requested) {
-    const count = remaining.get(entity.name) ?? 0
+  const skipped: T[] = []
+  for (const item of requested) {
+    const key = keyOf(item)
+    const count = remaining.get(key) ?? 0
     if (count > 0) {
-      remaining.set(entity.name, count - 1)
+      remaining.set(key, count - 1)
     } else {
-      skipped.push(entity.name)
+      skipped.push(item)
     }
   }
   return skipped
+}
+
+/** The requested names `create_entities` did not create: already present, or repeated in the batch. */
+function skippedEntityNames(requested: readonly Entity[], created: readonly Entity[]): string[] {
+  return skippedItems(requested, created, (entity) => entity.name).map((entity) => entity.name)
 }
 
 /** What the model is told about the entities `create_entities` skipped, as the official server does. */
@@ -296,19 +307,11 @@ function countDistinctRelations(
 function countDistinctObservations(
   deletions: readonly { readonly entityName: string; readonly observations: readonly string[] }[],
 ): number {
-  const byEntity = new Map<string, Set<string>>()
-  for (const deletion of deletions) {
-    const observations = byEntity.get(deletion.entityName) ?? new Set<string>()
-    for (const content of deletion.observations) {
-      observations.add(content)
-    }
-    byEntity.set(deletion.entityName, observations)
-  }
-  let total = 0
-  for (const observations of byEntity.values()) {
-    total += observations.size
-  }
-  return total
+  return new Set(
+    deletions.flatMap((deletion) =>
+      deletion.observations.map((content) => observationContentKey(deletion.entityName, content)),
+    ),
+  ).size
 }
 
 /** Requested relations `create_relations` did not create: already present, or repeated in the batch. */
@@ -316,22 +319,7 @@ function skippedRelations(
   requested: readonly { from: string; to: string; relationType: string }[],
   created: readonly { from: string; to: string; relationType: string }[],
 ): { from: string; to: string; relationType: string }[] {
-  const remaining = new Map<string, number>()
-  for (const relation of created) {
-    const key = relationKey(relation)
-    remaining.set(key, (remaining.get(key) ?? 0) + 1)
-  }
-  const skipped: { from: string; to: string; relationType: string }[] = []
-  for (const relation of requested) {
-    const key = relationKey(relation)
-    const count = remaining.get(key) ?? 0
-    if (count > 0) {
-      remaining.set(key, count - 1)
-    } else {
-      skipped.push(relation)
-    }
-  }
-  return skipped
+  return skippedItems(requested, created, relationKey)
 }
 
 /** What the model is told about the relations `create_relations` skipped, as the official server does. */

@@ -22,8 +22,13 @@ import {
   serializeFold,
 } from "./checkpoint.js"
 import { encodeOperation } from "./codec.js"
-import type { FoldState, MetadataView, ObservationMetadataView } from "./fold.js"
-import { foldOperations, foldOperationsAt, foldState } from "./fold.js"
+import type {
+  FoldState,
+  IdempotencyConflict,
+  MetadataView,
+  ObservationMetadataView,
+} from "./fold.js"
+import { findIdempotencyConflicts, foldOperations, foldOperationsAt, foldState } from "./fold.js"
 import type { IdempotencyRecord, Operation, OperationDraft, Stamp } from "./operations.js"
 import {
   compareOperations,
@@ -46,7 +51,7 @@ import {
   observationMatches,
   observationSnippet,
 } from "./search.js"
-import { idempotencyCarriers, idempotencyRecordKey } from "./transactions.js"
+import { idempotencyRecordKey } from "./transactions.js"
 import { compareRelation, type Entity, type KnowledgeGraph, type Relation } from "./types.js"
 
 export interface ObservationInput {
@@ -341,28 +346,10 @@ export interface ConflictEntry {
   readonly operations: number
 }
 
-export interface IdempotencyConflictEntry {
-  readonly key: string
-  readonly actor: string
-  readonly scope: string
-  readonly canonical: {
-    readonly node: string
-    readonly txId: string
-    readonly requestHash: string
-    readonly opId: string
-  }
-  readonly losing: readonly {
-    readonly node: string
-    readonly txId: string
-    readonly requestHash: string
-    readonly opIds: readonly string[]
-  }[]
-}
-
 export interface ConflictReport {
   readonly conflicts: readonly ConflictEntry[]
   /** Same-key writes from concurrent transactions; the losing effects are listed for revert. */
-  readonly idempotencyConflicts?: readonly IdempotencyConflictEntry[]
+  readonly idempotencyConflicts?: readonly IdempotencyConflict[]
 }
 
 /** What a window of changes answers: the window used, the graph, and what went. */
@@ -1491,7 +1478,7 @@ export class MemoryGraph {
       return
     }
     const shards: ShardCheckpoint[] = [...cache.shards.entries()]
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .sort(([left], [right]) => compareStrings(left, right))
       .map(([name, saved]) => ({
         name,
         token: saved.token,
@@ -2153,69 +2140,11 @@ export class MemoryGraph {
           .sort((left, right) => compareNames(left.node, right.node)),
         operations: entry.operations,
       }))
-    const idempotencyConflicts = this.idempotencyConflictsOfView(ops, state)
+    const idempotencyConflicts = findIdempotencyConflicts(ops, state)
     return {
       conflicts,
       ...(idempotencyConflicts.length === 0 ? {} : { idempotencyConflicts }),
     }
-  }
-
-  /** Same-key concurrent writes visible in one view, with the canonical winner and losers. */
-  private idempotencyConflictsOfView(
-    ops: readonly Operation[],
-    state: FoldState,
-  ): IdempotencyConflictEntry[] {
-    const byKey = new Map<string, ReturnType<typeof idempotencyCarriers>>()
-    for (const carrier of idempotencyCarriers(ops)) {
-      const key = idempotencyRecordKey(carrier.record)
-      const list = byKey.get(key) ?? []
-      list.push(carrier)
-      byKey.set(key, list)
-    }
-    const conflicts: IdempotencyConflictEntry[] = []
-    for (const [key, carriers] of byKey) {
-      const byTx = new Map<string, typeof carriers>()
-      for (const carrier of carriers) {
-        const txKey = `${carrier.op.node}\u0000${carrier.record.txId}`
-        const list = byTx.get(txKey) ?? []
-        list.push(carrier)
-        byTx.set(txKey, list)
-      }
-      if (byTx.size <= 1) {
-        continue
-      }
-      const canonical = state.idempotency.get(key)
-      const first = carriers[0]
-      if (canonical === undefined || first === undefined) {
-        continue
-      }
-      const losing = [...byTx.entries()]
-        .filter(([txKey]) => txKey !== `${canonical.node}\u0000${canonical.txId}`)
-        .map(([, list]) => {
-          const carrier = list[0]
-          return {
-            node: carrier?.op.node ?? "",
-            txId: carrier?.record.txId ?? "",
-            requestHash: carrier?.record.requestHash ?? "",
-            opIds: [...new Set(list.map((entry) => entry.op.id))].sort(),
-          }
-        })
-      if (losing.length > 0) {
-        conflicts.push({
-          key: first.record.key,
-          actor: first.record.actor,
-          scope: first.record.scope,
-          canonical: {
-            node: canonical.node,
-            txId: canonical.txId,
-            requestHash: canonical.requestHash,
-            opId: canonical.opId,
-          },
-          losing,
-        })
-      }
-    }
-    return conflicts
   }
 
   async readGraph(options: ReadGraphOptions = {}): Promise<KnowledgeGraph> {

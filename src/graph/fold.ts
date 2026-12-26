@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "../canonical.js"
 import { copyShardSequences, mergeShardSequences } from "../shard-map.js"
 import type { IdempotencyRecord, Operation, Stamp } from "./operations.js"
 import {
@@ -14,8 +15,21 @@ import {
   relationKey,
   stampOf,
 } from "./operations.js"
-import { collectPurgeState, isOperationPurged, type PurgeState } from "./purge.js"
-import { completeTransactionOperations, idempotencyRecordKey } from "./transactions.js"
+import {
+  collectPurgeState,
+  isOperationPurged,
+  type PurgeDigestTarget,
+  type PurgeState,
+  purgeAckKey,
+  purgeRedactionKey,
+} from "./purge.js"
+import {
+  completeTransactionOperations,
+  type IdempotencyCarrier,
+  idempotencyCarriers,
+  idempotencyRecordKey,
+  transactionKey,
+} from "./transactions.js"
 import {
   compareEntity,
   compareRelation,
@@ -106,11 +120,7 @@ export interface PurgeMarkerRecord extends OrderedRecord {
   readonly markerId: string
   readonly targets: {
     readonly opIds: readonly string[]
-    readonly digests: readonly {
-      readonly kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-      readonly salt: string
-      readonly sha256: string
-    }[]
+    readonly digests: readonly PurgeDigestTarget[]
   }
   readonly createdAt: string
 }
@@ -143,6 +153,25 @@ export interface IdempotencyRecordView extends OrderedRecord {
   readonly requestHash: string
   readonly result?: unknown
   readonly txId: string
+}
+
+/** Same-key concurrent writes with the canonical winner and losing transactions. */
+export interface IdempotencyConflict {
+  readonly key: string
+  readonly actor: string
+  readonly scope: string
+  readonly canonical: {
+    readonly node: string
+    readonly txId: string
+    readonly requestHash: string
+    readonly opId: string
+  }
+  readonly losing: readonly {
+    readonly node: string
+    readonly txId: string
+    readonly requestHash: string
+    readonly opIds: readonly string[]
+  }[]
 }
 
 /** One observation's visible metadata in the resource and read views. */
@@ -264,7 +293,10 @@ export class FoldState {
         return
       }
       case "observation.attachment": {
-        const key = `${observationContentKey(op.entityName, op.content)}\u0000${op.hash}`
+        const key = observationAttachmentKey(
+          observationContentKey(op.entityName, op.content),
+          op.hash,
+        )
         const record: AttachmentRecord = {
           order: stampOf(op),
           at: op.at ?? op.ts,
@@ -280,7 +312,7 @@ export class FoldState {
       }
       case "observation.metadata.clear": {
         for (const field of op.fields) {
-          const key = `${observationContentKey(op.entityName, op.content)}\u0000${field}`
+          const key = observationClearKey(observationContentKey(op.entityName, op.content), field)
           const record: ClearRecord = {
             order: stampOf(op),
             at: op.at ?? op.ts,
@@ -345,7 +377,7 @@ export class FoldState {
         return
       }
       case "purge.redacted": {
-        const key = `${op.markerId}\u0000${op.targetOpId}`
+        const key = purgeRedactionKey(op.markerId, op.targetOpId)
         const record: PurgeRedactedRecord = {
           order: stampOf(op),
           at: op.at ?? op.ts,
@@ -361,7 +393,7 @@ export class FoldState {
         return
       }
       case "purge.ack": {
-        const key = `${op.markerId}\u0000${op.ackingNode}`
+        const key = purgeAckKey(op.markerId, op.ackingNode)
         const existing = this.purgeAcks.get(key)
         if (existing === undefined) {
           this.purgeAcks.set(key, {
@@ -433,7 +465,7 @@ export class FoldState {
       return entry
     }
     const visible = (key: string, record: OrderedRecord, field: ClearRecord["field"]): boolean => {
-      const clear = this.clears.get(`${key}\u0000${field}`)
+      const clear = this.clears.get(observationClearKey(key, field))
       if (clear !== undefined && compareStamps(clear.order, record.order) > 0) {
         return false
       }
@@ -475,8 +507,7 @@ export class FoldState {
     }
     const attachmentRecords = [...this.attachments.values()].sort(
       (left, right) =>
-        compareStamps(left.order, right.order) ||
-        (left.hash < right.hash ? -1 : left.hash > right.hash ? 1 : 0),
+        compareStamps(left.order, right.order) || compareStrings(left.hash, right.hash),
     )
     for (const record of attachmentRecords) {
       const key = observationContentKey(record.entityName, record.content)
@@ -505,6 +536,73 @@ export class FoldState {
     }
     return { observations: observationMaps }
   }
+}
+
+/** Same-key concurrent writes visible in a view, with the canonical winner and losers. */
+export function findIdempotencyConflicts(
+  ops: readonly Operation[],
+  state: FoldState,
+): IdempotencyConflict[] {
+  const byKey = new Map<string, IdempotencyCarrier[]>()
+  for (const carrier of idempotencyCarriers(ops)) {
+    const key = idempotencyRecordKey(carrier.record)
+    const list = byKey.get(key) ?? []
+    list.push(carrier)
+    byKey.set(key, list)
+  }
+  const conflicts: IdempotencyConflict[] = []
+  for (const [key, carriers] of byKey) {
+    const byTx = new Map<string, IdempotencyCarrier[]>()
+    for (const carrier of carriers) {
+      const txKey = transactionKey(carrier.op.node, carrier.record.txId)
+      const list = byTx.get(txKey) ?? []
+      list.push(carrier)
+      byTx.set(txKey, list)
+    }
+    if (byTx.size <= 1) {
+      continue
+    }
+    const canonical = state.idempotency.get(key)
+    const first = carriers[0]
+    if (canonical === undefined || first === undefined) {
+      continue
+    }
+    const losing = [...byTx.entries()]
+      .filter(([txKey]) => txKey !== transactionKey(canonical.node, canonical.txId))
+      .map(([, list]) => {
+        const carrier = list[0]
+        return {
+          node: carrier?.op.node ?? "",
+          txId: carrier?.record.txId ?? "",
+          requestHash: carrier?.record.requestHash ?? "",
+          opIds: [...new Set(list.map((entry) => entry.op.id))].sort(),
+        }
+      })
+    if (losing.length > 0) {
+      conflicts.push({
+        key: first.record.key,
+        actor: first.record.actor,
+        scope: first.record.scope,
+        canonical: {
+          node: canonical.node,
+          txId: canonical.txId,
+          requestHash: canonical.requestHash,
+          opId: canonical.opId,
+        },
+        losing,
+      })
+    }
+  }
+  return conflicts
+}
+
+/** Side-map keys of observation metadata, shared with checkpoint and snapshot code. */
+export function observationAttachmentKey(observationKey: string, hash: string): string {
+  return `${observationKey}\u0000${hash}`
+}
+
+export function observationClearKey(observationKey: string, field: ClearRecord["field"]): string {
+  return `${observationKey}\u0000${field}`
 }
 
 /** Key one settle target by the element identity it addresses. */

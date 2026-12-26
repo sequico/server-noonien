@@ -4,20 +4,22 @@
 
 import type { Entity } from "./types.js"
 
+const CJK_SCRIPTS = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}"
+const CJK_RUN = new RegExp(`[${CJK_SCRIPTS}]+`, "u")
+const TOKEN_PATTERN = new RegExp(`[${CJK_SCRIPTS}]+|[\\p{L}\\p{N}]+`, "gu")
+
 /** A language-neutral search analyzer used for queries, never for stored strings. */
 export class SearchAnalyzer {
   /** Analyze a text into normalized search tokens, without touching the stored text. */
   analyze(text: string): string[] {
     const tokens: string[] = []
     const lower = text.toLowerCase()
-    const pattern =
-      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[\p{L}\p{N}]+/gu
-    for (const match of lower.matchAll(pattern)) {
+    for (const match of lower.matchAll(TOKEN_PATTERN)) {
       const run = match[0]
       if (run === undefined || run === "") {
         continue
       }
-      if (isCjk(run)) {
+      if (CJK_RUN.test(run)) {
         const chars = [...run]
         for (let index = 0; index < chars.length; index += 1) {
           tokens.push(chars[index] as string)
@@ -33,17 +35,8 @@ export class SearchAnalyzer {
   }
 }
 
-function isCjk(text: string): boolean {
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)
-}
-
 function stripAccents(word: string): string {
   return word.normalize("NFD").replace(/\p{M}+/gu, "")
-}
-
-/** One field's contribution to a BM25 score. */
-export interface Bm25Breakdown {
-  readonly bm25: number
 }
 
 const K1 = 1.2
@@ -57,7 +50,6 @@ interface IndexedDocument {
   readonly nameTokens: readonly string[]
   readonly typeTokens: readonly string[]
   readonly observationTokens: readonly (readonly string[])[]
-  readonly length: number
 }
 
 /** A pre-tokenised BM25 index over one graph view, reusable across queries. */
@@ -74,16 +66,7 @@ export function buildBm25Index(entities: readonly Entity[]): Bm25Index {
     const nameTokens = analyzer.analyze(entity.name)
     const typeTokens = analyzer.analyze(entity.entityType)
     const observationTokens = entity.observations.map((content) => analyzer.analyze(content))
-    return {
-      entity,
-      nameTokens,
-      typeTokens,
-      observationTokens,
-      length:
-        nameTokens.length +
-        typeTokens.length +
-        observationTokens.reduce((total, tokens) => total + tokens.length, 0),
-    }
+    return { entity, nameTokens, typeTokens, observationTokens }
   })
   const average = (values: readonly number[]): number =>
     values.length === 0 ? 1 : values.reduce((total, value) => total + value, 0) / values.length || 1
@@ -142,15 +125,6 @@ export function bm25ScoresFromIndex(index: Bm25Index, query: string): Map<string
   return scored
 }
 
-/**
- * Score entities with BM25 over name, type and observations, with field weights
- * and document-length normalisation. Every query token must match a token of the
- * entity (exact or word-prefix); deterministic ties are broken by the caller.
- */
-export function bm25Scores(query: string, entities: readonly Entity[]): Map<string, number> {
-  return bm25ScoresFromIndex(buildBm25Index(entities), query)
-}
-
 function countMatches(tokens: readonly string[], term: string): number {
   let count = 0
   for (const token of tokens) {
@@ -199,13 +173,10 @@ function weightedFrequency(doc: IndexedDocument, term: string, averages: FieldAv
 }
 
 /** Minimum trigram similarity for the bounded fuzzy fallback. */
-export const FUZZY_THRESHOLD = 0.6
+const FUZZY_THRESHOLD = 0.6
 
 /** How many token comparisons one fuzzy fallback may spend. */
 const FUZZY_COMPARISON_BUDGET = 200_000
-
-const FUZZY_TOKEN =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[\p{L}\p{N}]+/gu
 
 function tokenTrigrams(token: string): Set<string> {
   const chars = [...`^${token}$`]
@@ -221,7 +192,7 @@ function tokenTrigrams(token: string): Set<string> {
 }
 
 /** Dice overlap of two tokens' boundary-marked character trigrams, in 0..1. */
-export function fuzzyTokenSimilarity(left: string, right: string): number {
+function fuzzyTokenSimilarity(left: string, right: string): number {
   if (left === right) {
     return 1
   }
@@ -276,7 +247,7 @@ export function observationSnippet(
   }
   let matchStart = -1
   let matchEnd = -1
-  for (const match of content.matchAll(FUZZY_TOKEN)) {
+  for (const match of content.matchAll(TOKEN_PATTERN)) {
     const run = match[0]
     if (run === undefined || run === "") {
       continue
@@ -398,81 +369,4 @@ export function fuzzyScoresFromIndex(
     }
   }
   return { scores, truncated: budget.truncated }
-}
-
-/** A word, in any script: the unit a query term is matched against. */
-const WORD = /[\p{L}\p{N}]+/gu
-
-/**
- * The terms of a query: lowercased words, so `"port redis"` becomes two and does
- * not have to appear as one string anywhere.
- */
-export function terms(query: string): string[] {
-  return words(query)
-}
-
-/** The lowercased words of a text, the unit both search and duplicate detection compare. */
-export function words(text: string): string[] {
-  return text.toLowerCase().match(WORD) ?? []
-}
-
-/** The position of the first word `term` prefixes, preferring an exact match. */
-function position(all: readonly string[], term: string): number {
-  let first = -1
-  for (const [index, word] of all.entries()) {
-    if (word === term) {
-      return index
-    }
-    if (first < 0 && word.startsWith(term)) {
-      first = index
-    }
-  }
-  return first
-}
-
-// Field weights are far apart so a better field always outranks a better position; the
-// position only breaks ties inside one field, which is what it is for. Each position bonus
-// therefore stops one point above the next field's maximum, never at it: a name prefix at
-// any word still beats an exact type match, and a type prefix still beats an observation.
-const NAME_EXACT = 400
-const NAME_PREFIX = 300
-const TYPE = 200
-const OBSERVATION = 100
-
-/**
- * How well one entity answers a query, or `undefined` when it does not answer it at
- * all. Every term must match, a term matches the beginning of a word, and a hit in
- * the name weighs more than a hit in the type, which weighs more than a hit in an
- * observation; inside a field the earliest word wins.
- */
-export function scoreEntity(entity: Entity, queryTerms: readonly string[]): number | undefined {
-  if (queryTerms.length === 0) {
-    return 0
-  }
-  const nameWords = words(entity.name)
-  const typeWords = words(entity.entityType)
-  const observationWords = entity.observations.flatMap(words)
-  let total = 0
-  for (const term of queryTerms) {
-    const inName = position(nameWords, term)
-    if (inName >= 0) {
-      total +=
-        nameWords[inName] === term
-          ? NAME_EXACT
-          : NAME_PREFIX - Math.min(inName, NAME_PREFIX - TYPE - 1)
-      continue
-    }
-    const inType = position(typeWords, term)
-    if (inType >= 0) {
-      total += TYPE - Math.min(inType, TYPE - OBSERVATION - 1)
-      continue
-    }
-    const inObservation = position(observationWords, term)
-    if (inObservation >= 0) {
-      total += OBSERVATION - Math.min(inObservation, OBSERVATION - 1)
-      continue
-    }
-    return undefined
-  }
-  return total
 }

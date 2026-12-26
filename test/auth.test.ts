@@ -8,8 +8,9 @@ import { request as httpRequest } from "node:http"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { expandPath, loadAuthConfig } from "../src/auth.js"
+import { loadAuthConfig } from "../src/auth.js"
 import { type HttpServerHandle, startHttpServer } from "../src/http.js"
+import { expandPath } from "../src/paths.js"
 
 const directories: string[] = []
 const handles: HttpServerHandle[] = []

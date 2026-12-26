@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { sha256Hex } from "../canonical.js"
+import { compareStrings, sha256Hex } from "../canonical.js"
 import { encodeOperation } from "../graph/codec.js"
 import type { Operation } from "../graph/operations.js"
 import type { ReplicaStore } from "./replica.js"
@@ -67,7 +67,5 @@ export async function computeCoverage(replica: ReplicaStore): Promise<ShardCover
       ranges: sequenceRanges(ops.map((op) => op.seq)),
     })
   }
-  return coverage.sort((left, right) =>
-    left.node < right.node ? -1 : left.node > right.node ? 1 : 0,
-  )
+  return coverage.sort((left, right) => compareStrings(left.node, right.node))
 }

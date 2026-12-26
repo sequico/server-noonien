@@ -14,10 +14,15 @@ import type { Operation, OperationDraft } from "./graph/operations.js"
 import {
   collectPurgeState,
   isOperationPurged,
+  keyDigestValue,
   matchingPurgeDigest,
+  observationDigestValue,
   observationKeyToken,
   type PurgeDigestKind,
+  type PurgeDigestTarget,
+  purgeAckKey,
   purgeDigest,
+  relationDigestValue,
   visibleOperations,
 } from "./graph/purge.js"
 import {
@@ -253,8 +258,8 @@ function targetDigests(
   target: ForgetTarget,
   salt: string,
   ops: readonly Operation[],
-): PurgeDigestLike[] {
-  const digests: PurgeDigestLike[] = []
+): PurgeDigestTarget[] {
+  const digests: PurgeDigestTarget[] = []
   const add = (kind: PurgeDigestKind, value: string): void => {
     digests.push({ kind, salt, sha256: purgeDigest(kind, value, salt) })
   }
@@ -267,33 +272,27 @@ function targetDigests(
       }
     }
     for (const content of contents) {
-      add("observation", JSON.stringify([target.name, content]))
+      add("observation", observationDigestValue(target.name, content))
     }
   } else if (target.kind === "observation") {
-    add("observation", JSON.stringify([target.entityName, target.content]))
+    add("observation", observationDigestValue(target.entityName, target.content))
   } else if (target.kind === "content") {
     add("content", target.content)
   } else if (target.kind === "key") {
-    add("key", JSON.stringify([target.entityName, target.key]))
+    add("key", keyDigestValue(target.entityName, target.key))
     for (const op of ops) {
       if (
         op.type === "observation.add" &&
         op.entityName === target.entityName &&
         observationKeyToken(op.content) === target.key
       ) {
-        add("observation", JSON.stringify([target.entityName, op.content]))
+        add("observation", observationDigestValue(target.entityName, op.content))
       }
     }
   } else {
-    add("relationKey", JSON.stringify([target.from, target.to, target.relationType]))
+    add("relationKey", relationDigestValue(target.from, target.to, target.relationType))
   }
   return digests
-}
-
-interface PurgeDigestLike {
-  readonly kind: PurgeDigestKind
-  readonly salt: string
-  readonly sha256: string
 }
 
 /** Resolve forget targets into the marker's contentless payload. */
@@ -303,11 +302,11 @@ export function planForget(
   salt: string,
 ): {
   readonly opIds: string[]
-  readonly digests: PurgeDigestLike[]
+  readonly digests: PurgeDigestTarget[]
   readonly matched: Operation[]
 } {
   const opIds = new Set<string>()
-  const digests = new Map<string, PurgeDigestLike>()
+  const digests = new Map<string, PurgeDigestTarget>()
   const matched = new Map<string, Operation>()
   const liveOps = ops.filter((op) => !isPurgeOperation(op))
   for (const target of targets) {
@@ -515,7 +514,7 @@ export async function applyPendingPurgeMarkers(
   const ops = existingOps ?? (await readAllShardOperations(backend))
   const purge = collectPurgeState(ops)
   const pending = [...purge.markers.values()].filter(
-    (marker) => !purge.acks.has(`${marker.markerId}\u0000${config.nodeId}`),
+    (marker) => !purge.acks.has(purgeAckKey(marker.markerId, config.nodeId)),
   )
   if (pending.length === 0) {
     return { markers: 0, scrubbed: 0 }
@@ -757,7 +756,7 @@ export async function enforceRetentionForGraph(
         continue
       }
       const digestValues: { kind: PurgeDigestKind; value: string }[] = [
-        { kind: "observation", value: JSON.stringify([entityName, content]) },
+        { kind: "observation", value: observationDigestValue(entityName, content) },
         { kind: "content", value: content },
       ]
       let covered = false

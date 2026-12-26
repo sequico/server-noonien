@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "./canonical.js"
+
 /**
  * A tiny, dependency-free metrics registry. It renders the Prometheus text
  * exposition format, so a daemon can expose `/metrics` without pulling a
@@ -34,7 +36,7 @@ function renderLabels(labels: Labels | undefined): string {
   if (labels === undefined) {
     return ""
   }
-  const entries = Object.entries(labels).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const entries = Object.entries(labels).sort(([a], [b]) => compareStrings(a, b))
   if (entries.length === 0) {
     return ""
   }

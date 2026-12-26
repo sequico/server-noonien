@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
+import { compareStrings } from "../canonical.js"
 import { shardSequences } from "../shard-map.js"
 import { COUNTER_DIGITS, decodeHlc, isHlc, legacyHlc, PHYSICAL_DIGITS } from "./hlc.js"
 
@@ -119,6 +120,21 @@ const envelope = {
   tx: TransactionSchema.optional(),
   /** Additive replicated idempotency record; ignored by v1 codecs. */
   idempotency: IdempotencyRecordSchema.optional(),
+}
+
+/** The digest target kinds a purge marker may match, defined once for schema and code. */
+export const PURGE_DIGEST_KINDS = [
+  "entityName",
+  "observation",
+  "content",
+  "key",
+  "relationKey",
+] as const
+
+export type PurgeDigestKind = (typeof PURGE_DIGEST_KINDS)[number]
+
+export function isPurgeDigestKind(value: unknown): value is PurgeDigestKind {
+  return typeof value === "string" && (PURGE_DIGEST_KINDS as readonly string[]).includes(value)
 }
 
 /**
@@ -243,7 +259,7 @@ const payloads = {
       digests: z
         .array(
           z.object({
-            kind: z.enum(["entityName", "observation", "content", "key", "relationKey"]),
+            kind: z.enum(PURGE_DIGEST_KINDS),
             salt: z.string().min(1),
             sha256: z.string().min(1),
           }),
@@ -528,9 +544,7 @@ export function elementEffect(op: Operation): ElementEffect {
           "meta-purge-ack",
           op.markerId,
           op.ackingNode,
-          Object.entries(op.shards).sort(([left], [right]) =>
-            left < right ? -1 : left > right ? 1 : 0,
-          ),
+          Object.entries(op.shards).sort(([left], [right]) => compareStrings(left, right)),
           [...new Set(op.blobs ?? [])].sort(),
         ]),
         present: true,
@@ -620,13 +634,11 @@ export function stampOf(op: Pick<Operation, "hlc" | "ts" | "node" | "seq">): Sta
 
 /** Compare two stamps in the same total order the fold uses. */
 export function compareStamps(left: Stamp, right: Stamp): number {
-  if (left.hlc !== right.hlc) {
-    return left.hlc < right.hlc ? -1 : 1
-  }
-  if (left.node !== right.node) {
-    return left.node < right.node ? -1 : 1
-  }
-  return left.seq - right.seq
+  return (
+    compareStrings(left.hlc, right.hlc) ||
+    compareStrings(left.node, right.node) ||
+    left.seq - right.seq
+  )
 }
 
 /** Total last-writer-wins order: HLC (or the legacy timestamp), then node, then sequence. */

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { createHash } from "node:crypto"
-import { sha256Hex } from "../canonical.js"
+import { compareStrings, sha256Hex } from "../canonical.js"
 import { isSafeNodeId } from "../sync/backend.js"
 import { DIGEST_BUCKETS, DIGEST_CAPABILITY, type DigestDto, type PeerInfoDto } from "./protocol.js"
 import type { ShardState, ShardSummary } from "./types.js"
@@ -54,7 +54,7 @@ export function bucketEntries(
   const wanted = new Set(indexes)
   return summaries
     .filter((summary) => wanted.has(bucketOf(summary.node, buckets)))
-    .sort((a, b) => (a.node < b.node ? -1 : a.node > b.node ? 1 : 0))
+    .sort((a, b) => compareStrings(a.node, b.node))
 }
 
 /** Index shard summaries by node for reconciliation, dropping unsafe node ids. */

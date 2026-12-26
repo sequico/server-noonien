@@ -37,8 +37,13 @@ import { MemoryGraph } from "./graph/graph.js"
 import { compareOperations, namesIn, type Operation } from "./graph/operations.js"
 import {
   collectPurgeState,
+  keyDigestValue,
+  observationDigestValue,
   observationKeyToken,
+  type PurgeDigestKind,
+  type PurgeDigestTarget,
   purgeDigest,
+  relationDigestValue,
   visibleOperations,
 } from "./graph/purge.js"
 import { cliCommandHelp } from "./help.js"
@@ -496,21 +501,14 @@ async function scrubSnapshotPurged(
     (marker) =>
       marker.targets as {
         opIds: string[]
-        digests: {
-          kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-          salt: string
-          sha256: string
-        }[]
+        digests: PurgeDigestTarget[]
       },
   )
   const targets = [...liveMarkers, ...snapshotMarkers]
   if (targets.length === 0) {
     return { snapshot, removed: 0 }
   }
-  const matches = (
-    kind: "entityName" | "observation" | "content" | "key" | "relationKey",
-    value: string,
-  ): boolean =>
+  const matches = (kind: PurgeDigestKind, value: string): boolean =>
     targets.some((target) =>
       target.digests.some(
         (digest) => digest.kind === kind && purgeDigest(kind, value, digest.salt) === digest.sha256,
@@ -520,13 +518,13 @@ async function scrubSnapshotPurged(
   const entityPurged = (name: string): boolean => matches("entityName", name)
   const contentPurged = (content: string): boolean => matches("content", content)
   const observationPurged = (entityName: string, content: string): boolean =>
-    matches("observation", JSON.stringify([entityName, content])) ||
-    matches("key", JSON.stringify([entityName, observationKeyToken(content)])) ||
+    matches("observation", observationDigestValue(entityName, content)) ||
+    matches("key", keyDigestValue(entityName, observationKeyToken(content))) ||
     contentPurged(content)
   const relationPurged = (from: string, to: string, relationType: string): boolean =>
     entityPurged(from) ||
     entityPurged(to) ||
-    matches("relationKey", JSON.stringify([from, to, relationType]))
+    matches("relationKey", relationDigestValue(from, to, relationType))
   const removedEntities = new Set<string>()
   const entities = snapshot.graph.entities.flatMap((entity) => {
     if (entityPurged(entity.name)) {

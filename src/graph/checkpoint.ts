@@ -10,9 +10,15 @@ import type {
   ConfirmationRecord,
   FoldState,
 } from "./fold.js"
-import { FoldState as FoldStateClass, settleTargetKey } from "./fold.js"
+import {
+  FoldState as FoldStateClass,
+  observationAttachmentKey,
+  observationClearKey,
+  settleTargetKey,
+} from "./fold.js"
 import type { Operation, Stamp } from "./operations.js"
-import { observationContentKey, OperationSchema } from "./operations.js"
+import { isPurgeDigestKind, observationContentKey, OperationSchema } from "./operations.js"
+import { purgeAckKey, type PurgeDigestTarget, purgeRedactionKey } from "./purge.js"
 
 /**
  * Version of the checkpoint payload. Bump whenever a phase adds or changes a
@@ -195,11 +201,7 @@ function parseConflictSettleTarget(record: Record<string, unknown>): {
 
 function parsePurgeTargets(value: unknown): {
   readonly opIds: readonly string[]
-  readonly digests: readonly {
-    readonly kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-    readonly salt: string
-    readonly sha256: string
-  }[]
+  readonly digests: readonly PurgeDigestTarget[]
 } {
   if (!isObject(value)) {
     throw new Error("corrupt checkpoint: invalid purge marker")
@@ -209,11 +211,7 @@ function parsePurgeTargets(value: unknown): {
   if (!Array.isArray(rawDigests)) {
     throw new Error("corrupt checkpoint: invalid purge marker digests")
   }
-  const digests: {
-    readonly kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-    readonly salt: string
-    readonly sha256: string
-  }[] = []
+  const digests: PurgeDigestTarget[] = []
   for (const rawDigest of rawDigests) {
     if (!isObject(rawDigest)) {
       throw new Error("corrupt checkpoint: invalid purge marker digests")
@@ -222,11 +220,7 @@ function parsePurgeTargets(value: unknown): {
     const salt = optionalString(rawDigest, "salt")
     const sha256 = optionalString(rawDigest, "sha256")
     if (
-      (kind !== "entityName" &&
-        kind !== "observation" &&
-        kind !== "content" &&
-        kind !== "key" &&
-        kind !== "relationKey") ||
+      !isPurgeDigestKind(kind) ||
       salt === undefined ||
       salt === "" ||
       sha256 === undefined ||
@@ -334,7 +328,7 @@ export function deserializeFold(raw: unknown): FoldState {
         if (hash === undefined || mime === undefined) {
           throw new Error("corrupt checkpoint: invalid attachment record")
         }
-        state.attachments.set(`${obsKey}\u0000${hash}`, {
+        state.attachments.set(observationAttachmentKey(obsKey, hash), {
           ...base,
           hash,
           mime,
@@ -351,7 +345,7 @@ export function deserializeFold(raw: unknown): FoldState {
         ) {
           throw new Error("corrupt checkpoint: invalid clear field")
         }
-        state.clears.set(`${obsKey}\u0000${clearField}`, { ...base, field: clearField })
+        state.clears.set(observationClearKey(obsKey, clearField), { ...base, field: clearField })
       }
     }
   }
@@ -420,7 +414,7 @@ export function deserializeFold(raw: unknown): FoldState {
       throw new Error("corrupt checkpoint: invalid purge redaction")
     }
     const on = optionalString(record, "on")
-    state.purgeRedactions.set(`${markerId}\u0000${targetOpId}`, {
+    state.purgeRedactions.set(purgeRedactionKey(markerId, targetOpId), {
       order: base.order,
       at: base.at,
       by: base.by,
@@ -454,7 +448,7 @@ export function deserializeFold(raw: unknown): FoldState {
     }
     const blobs =
       record["blobs"] === undefined ? [] : [...parseStrings(record["blobs"], "purge ack blobs")]
-    state.purgeAcks.set(`${markerId}\u0000${ackingNode}`, {
+    state.purgeAcks.set(purgeAckKey(markerId, ackingNode), {
       order: base.order,
       at: base.at,
       by: base.by,

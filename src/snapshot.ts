@@ -6,7 +6,7 @@ import { cliActor, withAuthoringContext } from "./actor.js"
 import { canonicalJson, compareStrings, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
 import type { FoldState } from "./graph/fold.js"
-import { settleTargetKey } from "./graph/fold.js"
+import { observationAttachmentKey, observationClearKey, settleTargetKey } from "./graph/fold.js"
 import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
 import {
   compareOperations,
@@ -16,7 +16,13 @@ import {
   relationKey,
   stampOf,
 } from "./graph/operations.js"
-import { collectPurgeState, visibleOperations } from "./graph/purge.js"
+import {
+  collectPurgeState,
+  type PurgeDigestTarget,
+  purgeAckKey,
+  purgeRedactionKey,
+  visibleOperations,
+} from "./graph/purge.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
 import {
   compareEntity,
@@ -715,7 +721,7 @@ function latestClear(
   obsKey: string,
   field: SnapshotClear["field"],
 ): { at: string; by: string } | undefined {
-  const record = state.clears.get(`${obsKey}\u0000${field}`)
+  const record = state.clears.get(observationClearKey(obsKey, field))
   return record === undefined ? undefined : { at: record.at, by: record.by }
 }
 
@@ -730,7 +736,7 @@ function liveMetadataVisible(
   if (group?.lastDelete !== undefined && compareStamps(order, stampOf(group.lastDelete)) <= 0) {
     return false
   }
-  const clear = state.clears.get(`${obsKey}\u0000${field}`)
+  const clear = state.clears.get(observationClearKey(obsKey, field))
   return clear === undefined || compareStamps(clear.order, order) <= 0
 }
 
@@ -875,7 +881,7 @@ export function planRestoreDrafts(
   }
   for (const entry of metadata.attachments) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
-    const live = liveState.attachments.get(`${obsKey}\u0000${entry.hash}`)
+    const live = liveState.attachments.get(observationAttachmentKey(obsKey, entry.hash))
     if (
       live !== undefined &&
       liveMetadataVisible(liveState, obsKey, live.order, "attachment") &&
@@ -998,11 +1004,7 @@ export function planRestoreDrafts(
       markerId: entry.markerId,
       targets: entry.targets as {
         opIds: string[]
-        digests: {
-          kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-          salt: string
-          sha256: string
-        }[]
+        digests: PurgeDigestTarget[]
       },
       createdAt: entry.createdAt,
       at: entry.at,
@@ -1011,7 +1013,7 @@ export function planRestoreDrafts(
     metadataReplayed += 1
   }
   for (const entry of metadata.purgeRedactions ?? []) {
-    const key = `${entry.markerId}\u0000${entry.targetOpId}`
+    const key = purgeRedactionKey(entry.markerId, entry.targetOpId)
     if (liveState.purgeRedactions.has(key)) {
       continue
     }
@@ -1029,7 +1031,7 @@ export function planRestoreDrafts(
     metadataReplayed += 1
   }
   for (const entry of metadata.purgeAcks ?? []) {
-    const key = `${entry.markerId}\u0000${entry.ackingNode}`
+    const key = purgeAckKey(entry.markerId, entry.ackingNode)
     const live = liveState.purgeAcks.get(key)
     const needsUpdate =
       live === undefined ||
@@ -1055,8 +1057,8 @@ export function planRestoreDrafts(
     const leftOrder = restoreMetadataOrder(left)
     const rightOrder = restoreMetadataOrder(right)
     return (
-      (leftOrder.at < rightOrder.at ? -1 : leftOrder.at > rightOrder.at ? 1 : 0) ||
-      (leftOrder.by < rightOrder.by ? -1 : leftOrder.by > rightOrder.by ? 1 : 0) ||
+      compareStrings(leftOrder.at, rightOrder.at) ||
+      compareStrings(leftOrder.by, rightOrder.by) ||
       leftOrder.clearRank - rightOrder.clearRank
     )
   })
@@ -1166,11 +1168,7 @@ export function renderSnapshotMarkdown(
         markerId: marker.markerId,
         targets: marker.targets as {
           opIds: string[]
-          digests: {
-            kind: "entityName" | "observation" | "content" | "key" | "relationKey"
-            salt: string
-            sha256: string
-          }[]
+          digests: PurgeDigestTarget[]
         },
         createdAt: marker.createdAt,
       })
@@ -1178,7 +1176,7 @@ export function renderSnapshotMarkdown(
   }
   const acks = new Map(purgeFromOps.acks)
   for (const ack of snapshot.metadata.purgeAcks ?? []) {
-    const key = `${ack.markerId}\u0000${ack.ackingNode}`
+    const key = purgeAckKey(ack.markerId, ack.ackingNode)
     const existing = acks.get(key)
     acks.set(key, {
       order: existing?.order ?? { hlc: "", node: "", seq: 0 },

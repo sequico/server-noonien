@@ -541,7 +541,7 @@ export async function revertSession(
       op.type === "observation.attachment" ||
       op.type === "observation.metadata.clear"
     ) {
-      metadataContents.set(`${op.entityName}\u0000${op.content}`, {
+      metadataContents.set(observationContentKey(op.entityName, op.content), {
         entityName: op.entityName,
         content: op.content,
       })

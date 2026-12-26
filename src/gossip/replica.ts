@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { join } from "node:path"
+import { compareStrings } from "../canonical.js"
 import {
   closeTornTailText,
   decodeOperations,
@@ -191,7 +192,7 @@ export class ReplicaStore {
         generation: index.generation,
       })
     }
-    return summaries.sort((a, b) => (a.node < b.node ? -1 : a.node > b.node ? 1 : 0))
+    return summaries.sort((a, b) => compareStrings(a.node, b.node))
   }
 
   /**

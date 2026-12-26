@@ -16,12 +16,14 @@ The MCP client spawns it and speaks JSON-RPC over stdin/stdout; the process
 lives for the session.
 
 Options: none (use server-noonien --transport streamable-http for HTTP).
-Environment: the shared server variables (NOONIEN_DIR, NOONIEN_NODE_ID,
-NOONIEN_BACKEND, NOONIEN_SCOPE, S3 fields, limits, auth and the configuration
-file). Precedence: CLI flags > environment > config file > defaults.
+Configuration: one versioned JSON settings file ($NOONIEN_CONFIG_FILE or
+$XDG_CONFIG_HOME/noonien/config.json) is the single runtime source.
+Precedence: CLI operation flags > JSON settings > defaults. Recognised v1
+NOONIEN_*/NOONIEND_* environment variables are migration inputs only: on the
+first v2 start they migrate into the JSON file and are ignored afterwards.
 
 Example:
-  NOONIEN_DIR=~/.noonien noonien serve
+  noonien serve
 `,
   import: `Usage: noonien import <file>
 
@@ -197,8 +199,8 @@ findings, warnings (including the v1 settings migration hint), fold time and
 checkpoint status.
 Options:
   --json  emit one JSON object with every report and warnings
-Exit status: 1 on parse errors, torn lines or orphan relations; 0 otherwise.
-Never rewrites anything.
+Exit status: 1 on parse errors, torn lines, orphan relations, incomplete
+transactions or idempotency conflicts; 0 otherwise. Never rewrites anything.
 
 Example:
   noonien doctor --json

@@ -29,13 +29,19 @@ export interface KnowledgeGraph {
   readonly relations: readonly Relation[]
 }
 
+export interface ScoreComponents {
+  readonly bm25?: number
+  readonly fuzzy?: number
+  readonly proximity?: number
+}
+
 export interface SearchResult extends KnowledgeGraph {
   readonly entities: readonly (Entity & {
     readonly updatedAt?: string
     readonly changedBy?: string
   })[]
   readonly count: number
-  readonly scores?: Readonly<Record<string, number>>
+  readonly scores?: Readonly<Record<string, ScoreComponents>>
   readonly scoring?: Readonly<Record<string, boolean>>
   readonly truncated: boolean
 }
@@ -128,6 +134,11 @@ export class NoonienHttpClient {
       this.sessionId = session
     }
     if (!response.ok) {
+      if (response.status === 404 && this.sessionId !== undefined) {
+        // A restarted server no longer knows the session: drop it so a fresh
+        // initialize can open a new one instead of replaying the stale id forever.
+        this.sessionId = undefined
+      }
       throw new Error(`noonien HTTP ${response.status}: ${await response.text()}`)
     }
     const text = await response.text()

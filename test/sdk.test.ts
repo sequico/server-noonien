@@ -41,6 +41,7 @@ describe("F38 typed client SDK", () => {
     expect(created.isError).toBeUndefined()
     const found = await client.findNodes("Ada")
     expect(found.structuredContent?.entities.map((entity) => entity.name)).toEqual(["Ada"])
+    expect(found.structuredContent?.scores?.["Ada"]?.bm25).toBeGreaterThan(0)
     const filtered = await client.filterNodes({ entityType: "person" })
     expect(filtered.structuredContent?.entities).toHaveLength(1)
     const history = await client.readHistory(["Ada"])
@@ -87,6 +88,24 @@ describe("F38 typed client SDK", () => {
     })
     handles.push(handle)
     const client = new NoonienHttpClient({ url: `${handle.url}/mcp/` })
+    await expect(client.initialize()).resolves.toBeDefined()
+    expect((await client.quota())["scope"]).toBe("default")
+  })
+
+  it("drops a stale session id after a restarted server answers 404", async () => {
+    const env = {
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_BACKEND: "memory",
+      NOONIEN_NODE_ID: "sdk-restart",
+    }
+    const first = await startHttpServer({ env, host: "127.0.0.1", port: 0 })
+    const port = first.port
+    const client = new NoonienHttpClient({ url: first.url })
+    await client.initialize()
+    await first.close()
+    const second = await startHttpServer({ env, host: "127.0.0.1", port })
+    handles.push(second)
+    await expect(client.quota()).rejects.toThrow(/404/)
     await expect(client.initialize()).resolves.toBeDefined()
     expect((await client.quota())["scope"]).toBe("default")
   })

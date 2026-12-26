@@ -573,7 +573,8 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
     name: "health",
     uriTemplate: "memory://health",
     title: "Memory Health",
-    description: "The memory's own health: stale, conflicts, duplicates, expiry and purges",
+    description:
+      "The memory's own health: stale facts, conflicts, expiry, purges, blobs and mesh health",
     mimeType: "application/json",
     queryParameters: ["days"],
     parseQuery(raw) {

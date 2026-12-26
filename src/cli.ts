@@ -899,6 +899,11 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
   const certPath = nonEmptyTrimmed(env["NOONIEND_TLS_CERT"])
   const keyPath = nonEmptyTrimmed(env["NOONIEND_TLS_KEY"])
   let tls: ClientTls | undefined
+  if ((certPath === undefined) !== (keyPath === undefined)) {
+    throw new Error(
+      "repair --pull-replicas requires both NOONIEND_TLS_CERT and NOONIEND_TLS_KEY (or neither)",
+    )
+  }
   if (certPath !== undefined && keyPath !== undefined) {
     const caPath = nonEmptyTrimmed(env["NOONIEND_TLS_CA"])
     const credentials = await loadTlsCredentials(
@@ -1112,6 +1117,14 @@ export async function runCli(
   if (values.apply === true && values["dry-run"] === true) {
     throw new Error("--apply and --dry-run are mutually exclusive")
   }
+  if (
+    values["dry-run"] === true &&
+    !new Set(["setup", "restore", "forget", "export", "alias", "revert", "blob", "blobs"]).has(
+      command,
+    )
+  ) {
+    throw new Error(`--dry-run is not supported by ${command}`)
+  }
   migrateLegacySettings(process.env, {
     allowDefaultPath: options.allowDefaultPath === true,
   })
@@ -1323,7 +1336,9 @@ export async function runCli(
                 [{ type: "entity.alias", alias, target }],
                 cliWriteOptions(values, { command: "alias", sub: "add", alias, target }),
               )
-              process.stdout.write(`alias ${alias} -> ${target}\n`)
+              process.stdout.write(
+                `${values["dry-run"] === true ? "would add alias" : "alias"} ${alias} -> ${target}\n`,
+              )
               return
             }
             if (sub === "remove") {
@@ -1335,7 +1350,9 @@ export async function runCli(
                 [{ type: "entity.alias.remove", alias }],
                 cliWriteOptions(values, { command: "alias", sub: "remove", alias }),
               )
-              process.stdout.write(`removed alias ${alias}\n`)
+              process.stdout.write(
+                `${values["dry-run"] === true ? "would remove alias" : "removed alias"} ${alias}\n`,
+              )
               return
             }
             if (sub === "list" || sub === undefined) {

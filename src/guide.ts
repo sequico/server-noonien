@@ -121,8 +121,8 @@ an external document.
   hygiene, batch, observation, entities, observations, response, rate or
   concurrent. Page large reads with limit/offset to stay under the response limit.
 - **Hygiene**: the default permissive mode stores control/bidi/invisible characters
-  and flags them in memory://health and doctor; NOONIEN_HYGIENE=strict refuses them
-  with a named error.
+  and flags them in memory://health and doctor; hygiene: strict in the settings
+  file refuses them with a named error.
 
 ## 4. The nine drop-in tools
 
@@ -349,16 +349,21 @@ Routes: /mcp (POST JSON-RPC, GET/DELETE for Streamable HTTP sessions), /metrics
 Auth modes: off (loopback only unless explicitly allowed) and bearer (static
 token or mode-0600 tokens file with per-token subjects, scopes and optional
 expiry). Auth scopes: memory:read, memory:write, memory:admin. Profiles:
-full, read-only, custom (NOONIEN_PROFILE/NOONIEN_TOOLS or --profile/--tools),
-intersected with the token's scopes. Authenticated non-loopback binds require TLS
-or an explicit trusted proxy. SIGHUP or /admin/reload re-reads reloadable policy.
+full, read-only, custom (profile and tools in the settings file, or
+--profile/--tools on server-noonien), intersected with the token's scopes.
+Authenticated non-loopback binds require TLS or an explicit trusted proxy. SIGHUP
+or /admin/reload re-reads reloadable policy.
 
-Scopes and encryption: NOONIEN_SCOPE selects the partition (default keeps the store
-root; named scopes live under scopes/<name>/); non-default scopes require mTLS with a
-certificate URI SAN grant (urn:noonien:scope:<name> or noonien://scope/<name>), and
-NOONIEND_SCOPES lists the scopes a daemon serves. NOONIEN_KEY_FILE seals shards,
-checkpoints, state, config, blobs and daemon peer knowledge with AES-256-GCM; a wrong
-key fails loudly and noonien reseal rotates it. Per-scope quotas live in
+Settings: one versioned JSON file (version: 2, $NOONIEN_CONFIG_FILE or
+~/.config/noonien/config.json) is the single runtime source; CLI operation flags
+win. Recognised v1 NOONIEN_*/NOONIEND_* environment variables are migration inputs
+only and are ignored once the JSON file exists. Scopes and encryption: scope in the
+settings file selects the partition (default keeps the store root; named scopes live
+under scopes/<name>/); non-default scopes require mTLS with a certificate URI SAN
+grant (urn:noonien:scope:<name> or noonien://scope/<name>), and daemon.scopes lists
+the scopes a daemon serves. keyFile seals shards, checkpoints, state, config, blobs
+and daemon peer knowledge with AES-256-GCM; a wrong key fails loudly and
+noonien reseal rotates it. Per-scope quotas live in
 config/quotas.json and report in memory://quota. Back up and restore with
 noonien export --verify --with-blobs, noonien verify-backup and noonien restore;
 erase with noonien forget (purge markers and acks propagate across the mesh). The CLI

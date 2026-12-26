@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
-import { compactShard, importFile, runCli } from "../src/cli.js"
+import { compactShard, importFile, pullCorruptReplicas, runCli } from "../src/cli.js"
 import { foldOperations } from "../src/graph/fold.js"
 import { MemoryGraph } from "../src/graph/graph.js"
 import { loadSealingKey, SealedBackend } from "../src/sealing.js"
@@ -220,6 +220,30 @@ describe("noonien revert", () => {
 })
 
 describe("noonien write controls", () => {
+  it("refuses --dry-run on commands that do not support it", async () => {
+    for (const command of [
+      "import",
+      "compact",
+      "repair",
+      "upgrade",
+      "reseal",
+      "verify-backup",
+      "serve",
+    ]) {
+      await expect(runCli([command, "--dry-run"])).rejects.toThrow(
+        `--dry-run is not supported by ${command}`,
+      )
+    }
+  })
+
+  it("refuses an incomplete daemon TLS pair when re-pulling replicas", async () => {
+    const directory = await tempDirectory()
+    await writeFile(join(directory, "peer.jsonl"), "corrupt line\n")
+    await expect(
+      pullCorruptReplicas(env(directory, { NOONIEND_TLS_CERT: join(directory, "cert.pem") })),
+    ).rejects.toThrow(/both NOONIEND_TLS_CERT and NOONIEND_TLS_KEY/)
+  })
+
   it("refuses --apply together with --dry-run before writing", async () => {
     const directory = await tempDirectory()
     const log = new ShardLog(new FileBackend(directory), "n1")

@@ -22,6 +22,7 @@ import {
   type PurgeDigestTarget,
   purgeAckKey,
   purgeDigest,
+  purgeDigestMatches,
   relationDigestValue,
   visibleOperations,
 } from "./graph/purge.js"
@@ -775,7 +776,7 @@ export async function enforceRetentionForGraph(
           const candidate = digestValues.find((entry) => entry.kind === target.kind)
           if (
             candidate !== undefined &&
-            purgeDigest(candidate.kind, candidate.value, target.salt) === target.sha256
+            purgeDigestMatches(target, candidate.kind, candidate.value)
           ) {
             covered = true
             break

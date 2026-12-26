@@ -27,6 +27,15 @@ export function purgeDigest(kind: PurgeDigestKind, canonicalValue: string, salt:
   return sha256Hex(`${kind}\u0000${canonicalValue}\u0000${salt}`)
 }
 
+/** True when one digest target matches a value of the given kind under the target's salt. */
+export function purgeDigestMatches(
+  target: PurgeDigestTarget,
+  kind: PurgeDigestKind,
+  value: string,
+): boolean {
+  return target.kind === kind && purgeDigest(kind, value, target.salt) === target.sha256
+}
+
 /** The key token of an observation content: the text before the first `: `. */
 export function observationKeyToken(content: string): string {
   const index = content.indexOf(": ")
@@ -184,7 +193,7 @@ export function matchingPurgeDigest(
 ): PurgeDigestTarget | undefined {
   for (const target of digests) {
     for (const value of valuesOfType(op, target.kind)) {
-      if (purgeDigest(target.kind, value, target.salt) === target.sha256) {
+      if (purgeDigestMatches(target, target.kind, value)) {
         return target
       }
     }

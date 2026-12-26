@@ -41,7 +41,7 @@ import {
   observationDigestValue,
   observationKeyToken,
   type PurgeDigestKind,
-  purgeDigest,
+  purgeDigestMatches,
   relationDigestValue,
   visibleOperations,
 } from "./graph/purge.js"
@@ -505,9 +505,7 @@ async function scrubSnapshotPurged(
   }
   const matches = (kind: PurgeDigestKind, value: string): boolean =>
     targets.some((target) =>
-      target.digests.some(
-        (digest) => digest.kind === kind && purgeDigest(kind, value, digest.salt) === digest.sha256,
-      ),
+      target.digests.some((digest) => purgeDigestMatches(digest, kind, value)),
     )
   let removed = 0
   const entityPurged = (name: string): boolean => matches("entityName", name)

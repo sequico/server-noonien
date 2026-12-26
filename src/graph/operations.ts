@@ -529,6 +529,30 @@ export function elementKey(ref: ElementRef): string {
   }
 }
 
+/** Key one settle target by the element identity it addresses. */
+export function settleTargetKey(target: {
+  readonly entityName?: string | undefined
+  readonly content?: string | undefined
+  readonly from?: string | undefined
+  readonly to?: string | undefined
+  readonly relationType?: string | undefined
+}): string {
+  if (target.entityName !== undefined && target.content !== undefined) {
+    return observationContentKey(target.entityName, target.content)
+  }
+  if (target.entityName !== undefined) {
+    return elementKey(entityRef(target.entityName))
+  }
+  if (target.from !== undefined && target.to !== undefined && target.relationType !== undefined) {
+    return relationKey({
+      from: target.from,
+      to: target.to,
+      relationType: target.relationType,
+    })
+  }
+  return JSON.stringify(target)
+}
+
 export interface ElementEffect {
   readonly key: string
   readonly present: boolean
@@ -579,7 +603,7 @@ export function elementEffect(op: Operation): ElementEffect {
         present: true,
       }
     case "conflict.settle":
-      return { key: JSON.stringify(["meta-settle", JSON.stringify(op.target)]), present: true }
+      return { key: JSON.stringify(["meta-settle", settleTargetKey(op.target)]), present: true }
     case "entity.alias":
     case "entity.alias.remove":
       return { key: JSON.stringify(["meta-alias", op.alias]), present: true }

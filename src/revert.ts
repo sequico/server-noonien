@@ -23,6 +23,7 @@ import {
   type OperationDraft,
   observationContentKey,
   relationKey,
+  settleTargetKey,
 } from "./graph/operations.js"
 import { collectPurgeState, isOperationPurged, visibleOperations } from "./graph/purge.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
@@ -528,19 +529,13 @@ export async function revertSession(
   const seenAliases = new Set<string>()
   for (const op of revertable) {
     if (op.type === "conflict.settle") {
-      const targetKey = JSON.stringify(op.target)
+      const targetKey = settleTargetKey(op.target)
       if (seenSettleTargets.has(targetKey)) {
         continue
       }
       seenSettleTargets.add(targetKey)
-      const prior = [...targetState.conflictSettles.values()].find(
-        (record) => JSON.stringify(record.target) === targetKey,
-      )
-      const currentSettle = currentState.conflictSettles.get(
-        [...currentState.conflictSettles.entries()].find(
-          ([, record]) => JSON.stringify(record.target) === targetKey,
-        )?.[0] ?? "",
-      )
+      const prior = targetState.conflictSettles.get(targetKey)
+      const currentSettle = currentState.conflictSettles.get(targetKey)
       if (
         prior !== undefined &&
         currentSettle !== undefined &&
@@ -555,7 +550,7 @@ export async function revertSession(
         present: prior?.present ?? !op.present,
         value: prior?.value ?? "",
       })
-      elements.push(`conflict.settle ${targetKey}`)
+      elements.push(`conflict.settle ${JSON.stringify(op.target)}`)
     }
     if (op.type === "entity.alias" || op.type === "entity.alias.remove") {
       if (seenAliases.has(op.alias)) {

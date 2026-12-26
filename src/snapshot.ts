@@ -9,7 +9,6 @@ import type { FoldState } from "./graph/fold.js"
 import {
   observationAttachmentKey,
   observationClearKey,
-  settleTargetKey,
   survivingObservationSlots,
 } from "./graph/fold.js"
 import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
@@ -23,6 +22,7 @@ import {
   namesIn,
   observationContentKey,
   relationKey,
+  settleTargetKey,
   stampOf,
 } from "./graph/operations.js"
 import {

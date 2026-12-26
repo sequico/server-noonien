@@ -8,11 +8,10 @@ import type { IdempotencyRecord, Operation, Stamp } from "./operations.js"
 import {
   compareOperations,
   compareStamps,
-  elementKey,
-  entityRef,
   hlcPhysicalMs,
   observationContentKey,
   relationKey,
+  settleTargetKey,
   stampOf,
 } from "./operations.js"
 import {
@@ -621,30 +620,6 @@ export function observationAttachmentKey(observationKey: string, hash: string): 
 
 export function observationClearKey(observationKey: string, field: ClearRecord["field"]): string {
   return `${observationKey}\u0000${field}`
-}
-
-/** Key one settle target by the element identity it addresses. */
-export function settleTargetKey(target: {
-  readonly entityName?: string | undefined
-  readonly content?: string | undefined
-  readonly from?: string | undefined
-  readonly to?: string | undefined
-  readonly relationType?: string | undefined
-}): string {
-  if (target.entityName !== undefined && target.content !== undefined) {
-    return observationContentKey(target.entityName, target.content)
-  }
-  if (target.entityName !== undefined) {
-    return elementKey(entityRef(target.entityName))
-  }
-  if (target.from !== undefined && target.to !== undefined && target.relationType !== undefined) {
-    return relationKey({
-      from: target.from,
-      to: target.to,
-      relationType: target.relationType,
-    })
-  }
-  return JSON.stringify(target)
 }
 
 function keepLatest(map: Map<string, Winner>, key: string, op: Operation, present: boolean): void {

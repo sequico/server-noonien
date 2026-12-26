@@ -15,10 +15,14 @@ import {
   FoldState as FoldStateClass,
   observationAttachmentKey,
   observationClearKey,
-  settleTargetKey,
 } from "./fold.js"
 import type { Operation, Stamp } from "./operations.js"
-import { isPurgeDigestKind, OperationSchema, observationContentKey } from "./operations.js"
+import {
+  isPurgeDigestKind,
+  OperationSchema,
+  observationContentKey,
+  settleTargetKey,
+} from "./operations.js"
 import { type PurgeDigestTarget, purgeAckKey, purgeRedactionKey } from "./purge.js"
 
 /**

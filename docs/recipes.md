@@ -152,9 +152,20 @@ openssl x509 -req -in node1.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
 ```
 
 Put each node's certificate and key on that node (node1 shown; node2 uses its own
-`node2.crt`/`node2.key`). On a fresh install the `NOONIEND_TLS_*` variables are first-start
-migration inputs; on an existing v2 install stop `nooniend`, set the matching `daemon.tls` fields in
-`config.json` (merge this section into the existing file, keeping `version: 2`), and restart it:
+`node2.crt`/`node2.key`). On a fresh install supply the first-start migration inputs before
+starting the daemon:
+
+```sh
+export NOONIEN_NODE_ID=node1
+export NOONIEND_TLS_CERT=/etc/noonien/node1.crt
+export NOONIEND_TLS_KEY=/etc/noonien/node1.key
+export NOONIEND_TLS_CA=/etc/noonien/ca.crt
+# export NOONIEND_TLS_REQUIRE_CLIENT=true   # default
+nooniend
+```
+
+On an existing v2 install stop `nooniend`, set the matching `daemon.tls` fields in `config.json`
+(merge this section into the existing file, keeping `version: 2`), and restart it:
 
 ```json
 {
@@ -167,10 +178,6 @@ migration inputs; on an existing v2 install stop `nooniend`, set the matching `d
     }
   }
 }
-```
-
-```sh
-nooniend
 ```
 
 The daemon serves HTTPS and verifies peer certificates against the CA; the

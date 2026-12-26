@@ -57,6 +57,8 @@ claude-desktop, claude-code, cursor, vscode, zed, windsurf, opencode.
 Options:
   --client <id>   select a client instead of detecting the first installed one
   --dry-run       print the file that would be written and the diff; write nothing
+                  (the automatic first-start settings migration may still write
+                  config.json once)
   --force         overwrite an existing "noonien" entry
   --print         print the JSON snippet and exit (works with no detected client)
   --transport     only stdio is supported today; anything else is refused
@@ -77,7 +79,9 @@ per-element merge. Blobs bundled in the snapshot are verified and stored before
 attachment links are replayed; purge markers are applied and purged content is
 skipped. Markdown files are refused: they are a human view, not restorable.
 Options:
-  --dry-run       report the planned merge without writing
+  --dry-run       report the planned merge without writing to the store (the
+                  automatic first-start settings migration may still write
+                  config.json once)
   --idempotency-key <key>  return the stored result on a same-payload retry;
                            refuse a different payload with the same key
 Output: a summary line (entities, observations, relations, metadata records,
@@ -98,8 +102,9 @@ Plan or apply verified deletion of chosen elements across the scope. Targets:
   relation:<from>|<to>|<type>
 A bare argument containing ": " is a content target, a bare <from>|<to>|<type>
 is a relation target, and any other bare argument is an entity name.
-Without --apply the command prints what it would purge and writes nothing;
---dry-run is the explicit form of that no-write plan.
+Without --apply the command prints what it would purge and writes nothing to
+the store; --dry-run is the explicit form of that no-write plan (the automatic
+first-start settings migration may still write config.json once).
 --apply writes a contentless purge.marker, scrubs the author's shards, records
 redaction proofs and a purge.ack, and removes unreferenced blobs only where
 local collection is allowed: memory and s3, or a daemon-less file store with
@@ -143,7 +148,9 @@ Options:
   --format json|md  canonical JSON snapshot (default) or human Markdown view
   --verify          verify the JSON snapshot's fold digest and record the result
   --with-blobs      bundle referenced blobs (base64) in the snapshot
-  --dry-run         report what would be written/deleted and write nothing
+  --dry-run         report what would be written/deleted and write nothing to the
+                    store (the automatic first-start settings migration may still
+                    write config.json once)
 --verify with --format md is refused. A snapshot without bundled blobs warns
 when attachments reference blobs. Each node records its export marker under
 state/<node>/export.json (last export, retained paths, last verification).
@@ -245,14 +252,17 @@ Example:
 `,
   reseal: `Usage: noonien reseal --new-key-file <path>
 
-Re-encrypt every shard and object, including daemon peer-knowledge files, under
-the new key. Requires keyFile in the settings file naming the current key and an
-exclusive store lock on the file backend, so it is resumable and refuses a
-concurrent writer. Distribute the new key to every node before writers resume.
+Seal a plaintext store or re-encrypt every shard and object, including daemon
+peer-knowledge files, under the new key. Requires keyFile in the settings file;
+for a plaintext store set keyFile to the key and pass the same path to
+--new-key-file. Holds an exclusive store lock on the file backend, so it is
+resumable and refuses a concurrent writer. Distribute the new key to every node
+before writers resume.
 Options:
   --new-key-file <path>  key file (base64, hex or raw 32 bytes) with the new key
 
-Example:
+Examples:
+  noonien reseal --new-key-file /etc/noonien/key
   noonien reseal --new-key-file /etc/noonien/key.new
 `,
   repair: `Usage: noonien repair [--pull-replicas] [--json]

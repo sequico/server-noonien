@@ -370,7 +370,8 @@ grant (urn:noonien:scope:<name> or noonien://scope/<name>), and daemon.scopes li
 the scopes a daemon serves (a non-default daemon scope refuses startup without
 mTLS). keyFile seals shards, checkpoints, state, config, blobs and daemon peer
 knowledge with AES-256-GCM; a wrong key fails loudly and
-noonien reseal rotates it. Per-scope quotas live in
+noonien reseal seals a plaintext store or rotates it (set keyFile to the key and
+pass the same path to --new-key-file to seal plaintext). Per-scope quotas live in
 config/quotas.json and report in memory://quota. Back up and restore with
 noonien export --verify --with-blobs, noonien verify-backup and noonien restore;
 erase with noonien forget (purge markers and acks propagate across the mesh). The CLI

@@ -17,7 +17,7 @@
 - `keyFile` seals the whole store at rest with AES-256-GCM; sealed data
   is authenticated against its key and location, a wrong key or swapped value
   fails loudly and plaintext is refused (legacy v1 sealed records still decrypt).
-  `noonien reseal` rotates it and can convert a plaintext store.
+  `noonien reseal` seals a plaintext store or rotates it.
 
 Every environment variable shown in this guide is a first-start migration input
 for the matching `config.json` field (`scope`, `dir`, `nodeId`, `keyFile`,
@@ -94,19 +94,19 @@ file (base64, hex or 32 raw bytes) or from the OS keyring with `keyFile: "keyrin
 plaintext. A sealed shared area requires every writer to be v2; a node-local sealed store behind
 `nooniend` remains compatible with v1 peers because the v2 daemon transfers ordinary operations over
 mTLS. `noonien reseal --new-key-file <path>` seals a plaintext store or rotates keys under the
-exclusive lock (including daemon peer-knowledge files); stop the MCP server and `nooniend` before
-running it, then start them again afterwards. For a fresh install, the first v2 invocation migrates
-`NOONIEN_KEY_FILE` into the `keyFile` setting; on an existing v2 install edit `keyFile` in
-`config.json` instead. To seal a plaintext store, pass the configured key path; to rotate, pass a
-new key file and put that key at the configured `keyFile` path (or edit `config.json`) before
-restarting. Distribute the new key to every node before writers resume.
+exclusive lock on the `file` backend (including daemon peer-knowledge files); stop the MCP server
+and `nooniend` before running it, then start them again afterwards. For a fresh install, the first
+v2 invocation migrates `NOONIEN_KEY_FILE` into the `keyFile` setting; on an existing v2 install
+edit `keyFile` in `config.json` instead. To seal a plaintext store, pass the configured key path;
+to rotate, pass a new key file and put that key at the configured `keyFile` path (or edit
+`config.json`) before restarting. Distribute the new key to every node before writers resume.
 
 ```sh
 # Fresh install: first v2 invocation migrates keyFile into config.json
 export NOONIEN_KEY_FILE=/etc/noonien/key          # base64, hex or 32 raw bytes
 noonien upgrade --check
 
-# Stop server-noonien and nooniend before the exclusive-lock reseal
+# Stop server-noonien and nooniend before the file-backend exclusive-lock reseal
 noonien reseal --new-key-file /etc/noonien/key    # seal a plaintext store with this key
 # For rotation pass /etc/noonien/key.new, then replace the configured key file before restarting
 

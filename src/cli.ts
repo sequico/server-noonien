@@ -131,7 +131,8 @@ Commands:
   upgrade [--check]  Validate the scope layout and create the scope container when a
                      non-default scope is configured; --check reports without writing
                      (the first-start v1 settings migration still writes the config once)
-  reseal --new-key-file <path>  Re-seal every shard and object under a new key
+  reseal --new-key-file <path>  Seal a plaintext store or re-seal every shard and
+                                object under a new key
   repair             Quarantine corrupt authored-shard lines and rewrite cleanly;
                      --pull-replicas re-pulls corrupt foreign replicas (--json)
   alias add|remove|list  Manage canonical retired-name aliases
@@ -165,7 +166,9 @@ Configuration:
   env > file > defaults;
   old file backed up as config.json.v1.bak; mode 0600). Afterwards those
   variables are ignored and status/doctor report a migration hint; all names
-  are listed in docs/configuration-env.md.
+  are listed in docs/configuration-env.md. The automatic migration runs before
+  every non-help/version command, so even dry-run and read-only commands may
+  write the config file once.
   Shared/server keys: nodeId, dir, scope, backend, s3.*, profile, tools,
   limits.*, blobs.*, auth.*, http.*, keyring, keyFile, retention,
   hygiene, compactAfter, compactBytes and gc.
@@ -1656,7 +1659,9 @@ export async function runCli(
         }
         const config = loadConfig(process.env)
         if (config.keyFile === undefined) {
-          throw new Error("reseal requires keyFile in the settings file naming the current key")
+          throw new Error(
+            "reseal requires keyFile in the settings file (set it to the key when sealing a plaintext store)",
+          )
         }
         const lock =
           config.backend === "file"

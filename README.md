@@ -260,7 +260,7 @@ read-only.
 | `noonien revert`                          | dry-run or `--apply` revert an entity (`--entity --to <version\|ISO>`) or session (`--session [--node]`)                                                                                                                                                                                      |
 | `noonien status [--entity <name>]`        | show store, mesh `/sync` health and entity reachability (`--json`)                                                                                                                                                                                                                            |
 | `noonien upgrade [--check]`               | validate/upgrade the scope layout, create the scope container and write the default config file when missing (`--check` reports without writing store data, containers or a starter config; the first-start v1 settings migration still writes the config file once)                           |
-| `noonien reseal --new-key-file <path>`    | rotate the encryption key over every shard, object and daemon peer-knowledge file (resumable, exclusive lock)                                                                                                                                                                                 |
+| `noonien reseal --new-key-file <path>`    | seal a plaintext store or rotate the encryption key over every shard, object and daemon peer-knowledge file (resumable, exclusive lock on `file`)                                                                                                                                             |
 | `noonien quota` / `noonien blob`          | per-scope quota usage, and `blob get\|list\|gc` content-addressed blobs                                                                                                                                                                                                                       |
 | `noonien help [command]`                  | list the commands or print detailed help and examples for one command (`noonien <command> --help`); `noonien --version` prints the version                                                                                                                                                    |
 
@@ -1003,8 +1003,10 @@ and in full only where it is needed.
   secrets require mode `0600`.
 - **Encryption at rest.** `keyFile` enables optional AES-256-GCM sealing of shards,
   checkpoints, state, config, blobs, quarantine and daemon peer knowledge, authenticated per key
-  location and scope so plaintext, repositioned or cross-scope ciphertext is refused; `noonien reseal` rotates the key
-  under an exclusive lock. A sealed shared area requires every writer to be a current v2 node,
+  location and scope so plaintext, repositioned or cross-scope ciphertext is refused; `noonien reseal`
+  seals a plaintext store or rotates the key under an exclusive store lock on the `file` backend
+  (for plaintext, set `keyFile` to the key and pass the same path to `--new-key-file`). A sealed
+  shared area requires every writer to be a current v2 node,
   while a node-local sealed store behind `nooniend` stays compatible with v1 peers because the
   daemon transfers ordinary operations over mTLS.
 - **Reporting a vulnerability.** Do not open a public issue — see [`SECURITY.md`](SECURITY.md).

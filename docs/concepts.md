@@ -289,8 +289,9 @@ ciphertext moved to another key/location fails loudly; plaintext is refused
 while legacy v1 sealed records still decrypt. A sealed shared area requires every
 writer to be v2; a node-local sealed store behind `nooniend` stays compatible
 with v1 peers because the daemon decrypts ordinary operations for transfer over
-mTLS. `noonien reseal` re-encrypts under a new key under an exclusive lock. See
-[Scopes and deployment](scopes.md).
+mTLS. `noonien reseal` seals a plaintext store or re-encrypts under a new key under an
+exclusive lock on `file`; set `keyFile` to the key and pass the same path to seal plaintext, or
+pass a new key file to rotate. See [Scopes and deployment](scopes.md).
 
 ## Snapshots and backups
 

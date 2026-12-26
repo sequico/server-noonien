@@ -32,8 +32,10 @@ configuration file or running migration, and `noonien help <command>` or
   `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`; official tools ignore those headers.
 - **Write safety**: commands that touch the store take the store lock on `file`;
   `forget` and `revert` default to a no-write plan or dry run and require
-  `--apply` to write. `--dry-run` never writes and is mutually exclusive with
-  `--apply`.
+  `--apply` to write. `--dry-run` never writes store or client-config data and is
+  mutually exclusive with `--apply`. The automatic first-start v1 settings
+  migration runs before every non-help/version command and may write
+  `config.json` once.
 - **Sessions and actors**: CLI-authored operations use actor
   `{ kind: "cli", subject: <os user>, transport: <hostname> }` and a fresh
   `--session <id>` per invocation unless given.
@@ -104,7 +106,7 @@ Add the `"noonien"` entry to a detected MCP client configuration, keeping a
 | Option              | Meaning                                                         |
 | ------------------- | --------------------------------------------------------------- |
 | `--client <id>`     | choose a client instead of detecting the first existing config  |
-| `--dry-run`         | print the path, diff and "would write" without writing          |
+| `--dry-run`         | print the path, diff and "would write" without editing the file |
 | `--force`           | replace an existing `"noonien"` entry                           |
 | `--print`           | print the JSON snippet and exit (works with no detected client) |
 | `--transport stdio` | only `stdio` is supported; anything else is refused             |
@@ -147,7 +149,7 @@ Markdown files are refused (`restore accepts JSON snapshots only`).
 
 | Option                    | Meaning                                                                            |
 | ------------------------- | ---------------------------------------------------------------------------------- |
-| `--dry-run`               | print the planned merge report as JSON and write nothing                           |
+| `--dry-run`               | print the planned merge report as JSON and write nothing to the store              |
 | `--idempotency-key <key>` | on a same-payload retry return the stored result; a different payload is refused   |
 
 ```sh
@@ -171,7 +173,7 @@ Targets:
 A bare argument containing `": "` is a content target, a bare
 `<from>|<to>|<type>` is a relation target, and any other bare argument is an
 entity name. Without `--apply` the command only prints the plan and writes
-nothing; `--dry-run` is the explicit form of that plan. `--apply` writes a
+nothing to the store; `--dry-run` is the explicit form of that plan. `--apply` writes a
 contentless `purge.marker`, scrubs the author's shards, records
 `purge.redacted` proofs and a `purge.ack`. It removes unreferenced blobs where
 local collection is allowed: on `memory` and `s3`, or on a daemon-less `file`
@@ -216,7 +218,7 @@ clobbers), then delete the oldest matching files beyond `--keep`.
 | `--format json\|md` | `json`  | canonical JSON snapshot or human Markdown view                                     |
 | `--verify`          | off     | verify the JSON snapshot (fold digest, bundled blobs); refused with Markdown       |
 | `--with-blobs`      | off     | bundle referenced blobs as base64 in the snapshot                                  |
-| `--dry-run`         | off     | print "would delete"/"would write" lines without writing                           |
+| `--dry-run`         | off     | print "would delete"/"would write" lines without writing snapshots                 |
 
 Referenced blob hashes are always listed in `blobHashes`; `--with-blobs` adds
 their base64 payloads in `blobs`. Without `--with-blobs`, one warning on stderr
@@ -307,13 +309,15 @@ noonien upgrade
 
 ### `noonien reseal --new-key-file <path>`
 
-Re-encrypt every shard and object, including daemon peer-knowledge files, under
-a new key. Requires `keyFile` in the settings file naming the current key. Holds
-the exclusive store lock on `file`; resumable by re-running. Distribute the new
-key to every node before writers resume.
+Seal a plaintext store or re-encrypt every shard and object, including daemon
+peer-knowledge files, under a new key. Requires `keyFile` in the settings file;
+for a plaintext store set `keyFile` to the key and pass the same path to
+`--new-key-file`. Holds the exclusive store lock on `file`; resumable by
+re-running. Distribute the new key to every node before writers resume.
 
 ```sh
-noonien reseal --new-key-file /etc/noonien/new.key
+noonien reseal --new-key-file /etc/noonien/key      # seal plaintext; keyFile names this key
+noonien reseal --new-key-file /etc/noonien/new.key  # rotate
 ```
 
 ### `noonien repair [--pull-replicas] [--json]`

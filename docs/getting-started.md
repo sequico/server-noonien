@@ -53,7 +53,7 @@ The `s3` backend's `@aws-sdk/client-s3` is optional and loaded only when
 ### Automatic setup
 
 ```sh
-noonien setup --dry-run          # preview the entry and diff; writes nothing
+noonien setup --dry-run          # preview the entry and diff without editing the client config
 noonien setup                    # add the "noonien" entry (keeps a .bak)
 noonien setup --client cursor   # choose a client explicitly
 noonien setup --print            # print the JSON snippet only

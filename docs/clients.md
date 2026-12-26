@@ -2,10 +2,11 @@
 
 `server-noonien` speaks MCP over stdio, so any MCP client can spawn it. `noonien setup` detects the
 client configuration on this machine, adds the `noonien` entry, backs an existing file up as
-`<path>.bak` and prints the diff; `noonien setup --dry-run` prints the change without touching
-anything, `--force` overwrites an existing entry, `--client <id>` selects a client and `--print`
-emits a snippet without writing (the generic one when no client is detected). A configuration that
-is not a JSON object, or whose entry section is malformed, is refused instead of being overwritten.
+`<path>.bak` and prints the diff; `noonien setup --dry-run` prints the change without editing the
+client file, `--force` overwrites an existing entry, `--client <id>` selects a client and `--print`
+emits a snippet without editing the client file (the generic one when no client is detected). A
+configuration that is not a JSON object, or whose entry section is malformed, is refused instead of
+being overwritten.
 
 ## At a glance
 

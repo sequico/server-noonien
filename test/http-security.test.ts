@@ -366,7 +366,7 @@ describe("HTTP origin checks", () => {
       method: "tools/call",
       params: {
         name: "create_entities",
-        arguments: { entities: [{ name: "Ada", entityType: "person", observations: [] }] },
+        arguments: { entities: [{ name: "Ada", entityType: "person", observations: ["math"] }] },
       },
     })
     expect(seeded.status).toBe(200)
@@ -424,6 +424,64 @@ describe("HTTP origin checks", () => {
     expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual([
       "Grace",
     ])
+    const decidePreview = await call(
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "noonien_decide",
+          arguments: {
+            action: "resolve_conflict",
+            elements: [{ entityName: "Grace", content: "math", keep: false }],
+          },
+        },
+      },
+      { "x-dry-run": "true" },
+    )
+    expect(decidePreview.status).toBe(200)
+    await decidePreview.text()
+    expect(
+      (await handle.graph.readGraph()).entities.find((entity) => entity.name === "Grace")
+        ?.observations,
+    ).toEqual(["math"])
+    const decide = {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name: "resolve_conflict",
+        arguments: { elements: [{ entityName: "Grace", content: "math", keep: false }] },
+      },
+    }
+    const firstDecide = await call(decide, { "x-idempotency-key": "decide-key" })
+    expect(firstDecide.status).toBe(200)
+    const firstDecideText = await firstDecide.text()
+    expect(
+      (await handle.graph.readGraph()).entities.find((entity) => entity.name === "Grace")
+        ?.observations,
+    ).toEqual([])
+    const replayDecide = await call(decide, { "idempotency-key": "decide-key" })
+    expect(replayDecide.status).toBe(200)
+    expect(await replayDecide.text()).toBe(firstDecideText)
+    const conflictDecide = await call(
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "resolve_conflict",
+          arguments: { elements: [{ entityName: "Grace", content: "math", keep: true }] },
+        },
+      },
+      { "idempotency-key": "decide-key" },
+    )
+    expect(conflictDecide.status).toBe(200)
+    expect(await conflictDecide.text()).toContain("idempotency")
+    expect(
+      (await handle.graph.readGraph()).entities.find((entity) => entity.name === "Grace")
+        ?.observations,
+    ).toEqual([])
   })
 
   it("answers 400 for an invalid dry-run header and 405 for a non-GET /metrics request", async () => {

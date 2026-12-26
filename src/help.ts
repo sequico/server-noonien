@@ -425,6 +425,7 @@ the maintenance CLI is noonien (run noonien help).
 Examples:
   npx -y server-noonien
   npx -y server-noonien --transport streamable-http
+  # First-start migration inputs; in config.json use dir and nodeId instead:
   NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1 server-noonien
 `
 

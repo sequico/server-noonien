@@ -83,8 +83,9 @@ require the owner's approval.
   version is immutable, so any change means a new version.
 - The publish step is gated on the action output `release_created`, so it runs only in the run that
   actually creates a release.
-- The Release PR is created with `GITHUB_TOKEN`, so its own CI does not run unless a PAT is
-  configured; `main` does not require status checks, so it is still mergeable.
+- The Release PR is created with `GITHUB_TOKEN`; CI jobs skip `release-please--` branches
+  unconditionally, and the Release workflow gates the PR head itself before merging it. `main` does
+  not require status checks, so it is still mergeable.
 - Before hand-signing anything for tests/manual checks, use documented local tooling and keep private
   keys/tokens out of the repository, logs and shared memory.
 

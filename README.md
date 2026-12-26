@@ -563,7 +563,7 @@ The `gc` setting (server, default off) and the daemon's `daemon.gc` (default on)
 switches; with the `memory` backend nothing is shared, so the server collects regardless of `gc`.
 
 S3 credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_REGION`, profiles, instance roles, …).
+profiles, instance roles, …); the region comes from `s3.region` (default `us-east-1`).
 
 The local shard is compacted from a **timer**, never from a write: the server asks at startup
 (because a session may close before the timer fires) and then once a minute, and a pass runs when the
@@ -845,9 +845,9 @@ walked — and the nine are never changed. `read_graph`
 and `search_nodes` take an optional page and type filter; without them they return the complete
 result.
 
-Each tool's description keeps the official sentence and adds what the contract does not fix: when to
-reach for the tool instead of a sibling, what it does to an entity that already exists, and how a
-batch fails. Every parameter carries a description too, so a client shows the shape without guessing.
+Each tool's description states its contract and what the contract does not fix: when to reach for the
+tool instead of a sibling, what it does to an entity that already exists, and how a batch fails.
+Every parameter carries a description too, so a client shows the shape without guessing.
 The complete per-tool and per-action reference, with inputs, outputs, semantics and examples, is
 [`docs/mcp-tools.md`](docs/mcp-tools.md); an agent can also read the same surface in-band at
 `memory://guide`.

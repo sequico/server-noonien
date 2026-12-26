@@ -388,7 +388,7 @@ function limitObservations(graph: KnowledgeGraph, limit: number | undefined): Kn
  * names, inputs, outputs, messages and annotations mirror
  * `@modelcontextprotocol/server-memory` exactly; the `update_*`, `merge_entities`
  * and `read_conflicts` additions never change them. The description text is ours and
- * the drop-in contract does not cover it: each keeps the official sentence and adds
+ * the drop-in contract does not cover it: each states its contract and adds
  * what an agent needs to choose the tool and predict its effect. `onMutate`
  * runs after every successful mutation so the server can notify subscribers.
  */

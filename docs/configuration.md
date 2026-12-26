@@ -129,7 +129,7 @@ error naming the JSON field and keeps the previous settings in force. `daemon.*`
 - `forcePathStyle` (on with endpoint) — path-style S3 requests.
 
 S3 credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_REGION`, profiles, instance roles, …).
+profiles, instance roles, …); the region comes from `s3.region` (default `us-east-1`).
 
 ### `limits`
 

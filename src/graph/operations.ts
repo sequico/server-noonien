@@ -159,11 +159,10 @@ const payloads = {
     entityName: z.string(),
     content: z.string(),
     /**
-     * The occurrence ordinal of this content on the entity. `create_entities`
-     * preserves duplicate contents, as the official server does, by emitting one
-     * `observation.add` per occurrence with a distinct slot; `add_observations`
-     * writes one add per distinct content. Older operations without a slot are
-     * read as occurrence 0.
+     * The occurrence ordinal of this content on the entity, used when duplicate
+     * occurrences exist (legacy operations or operations written before 2.2.4
+     * deduplication); `add_observations` writes one add per distinct content.
+     * Older operations without a slot are read as occurrence 0.
      */
     slot: z.number().int().min(0).optional(),
   }),

@@ -188,7 +188,8 @@ const EMPTY_SHARDS: ReadonlyMap<string, number> = new Map()
  * Start the gossip daemon: serve this node's shards and membership over HTTP,
  * reconcile with peers on a timer and on local shard changes, keep the peer set up
  * to date and, when {@link GossipConfig.gc}, collect the shard it authors. It
- * writes the local node's own shard only for recovery and collection, never a peer's.
+ * never authors graph operations and writes metadata only to its own shards for
+ * recovery, compaction, retention and purge acknowledgements, never a peer's.
  */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: daemon startup wires every transport, scope and recovery path
 export async function startGossip(

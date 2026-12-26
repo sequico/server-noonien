@@ -74,8 +74,8 @@ surface, with the 1.x flat names kept as unlisted deprecated aliases.
   different payload under the same key is refused.
 - **Visible races:** concurrent cross-node writes with the same key converge to one canonical
   record, and the losing change is flagged for review and revert.
-- **One-session undo:** conflict settlements and review metadata can join the same transaction
-  and be reverted together.
+- **One-session undo:** a session's conflict settlements and review metadata can be reverted
+  together; each write tool's `batch` commits its own actions as one transaction.
 - **Additive and compatible:** through a v1 relay a transaction degrades to ordinary operations
   that still converge.
 

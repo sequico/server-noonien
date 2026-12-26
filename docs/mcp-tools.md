@@ -40,11 +40,14 @@ Shared rules in one paragraph:
   notifications. HTTP write calls also read `Idempotency-Key` or
   `X-Idempotency-Key` and `X-Dry-Run` headers. The nine official tools keep their
   exact schemas.
-- Tool calls return JSON text in `content` and the same value as
-  `structuredContent` (grouped tools add `action` to `structuredContent`).
-  Errors set `isError: true`. Limit, stale-precondition and idempotency
-  refusals return structured refusals (`refused: "limit" | "precondition" |
-  "idempotency"`) and write nothing.
+- JSON-result tools return JSON text in `content` and the same value as
+  `structuredContent` (grouped tools add `action` to `structuredContent`). The
+  official delete tools return their message string in `content` (with
+  `structuredContent: { success: true, message }`), and skipped entities or
+  relations add the official notice as a second text block. Errors set
+  `isError: true`. Limit, stale-precondition and idempotency refusals return
+  structured refusals (`refused: "limit" | "precondition" | "idempotency"`) and
+  write nothing.
 - Reads accept `limit`/`offset` where listed, and `result` carries relations
   touching the returned entities (including relations to entities outside the
   result set). `read_graph` additionally takes `entityTypes`; the three official

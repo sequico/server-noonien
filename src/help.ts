@@ -438,9 +438,11 @@ Usage:
 
 Replicates this node's shard directory peer to peer over HTTP/1.1 JSON with an
 NDJSON operations stream. It never authors graph operations: the MCP server
-writes only its own <node>.jsonl; the daemon keeps replicas of peers' shards,
-pushes only its own shards (base plus -import, -restore and -daemon variants),
-and restores its own lost shards from a peer.
+writes graph operations to its own base <node>.jsonl (first-start auto-import
+in <node>-import and purge acknowledgements in <node>-daemon) and never writes
+another node's shard; the daemon keeps replicas of peers' shards, pushes only
+its own shards (base plus -import, -restore and -daemon variants), and
+restores its own lost shards from a peer.
 Configuration is read from the one versioned JSON settings file (daemon
 section; version: 2, see docs/configuration.md); v1 NOONIEND_* environment
 variables are migration inputs only and are ignored once the v2 JSON exists.
@@ -458,9 +460,9 @@ CN is the peer node id.
 Transport and discovery:
   daemon.listen            listen host:port or bare port (default 0.0.0.0:49778)
   daemon.advertise         host:port peers dial (default listen host/hostname)
-  daemon.peers             static seeds, comma-separated node@host:port or host:port
+  daemon.peers             static seeds, string or string array of node@host:port and host:port
   daemon.dnsSrv            domain whose _nooniend._tcp SRV records are seeds
-  daemon.tailscale         on/off; derive candidates from tailscale status (false)
+  daemon.tailscale         boolean; derive candidates from tailscale status (false)
   daemon.discoverInterval  seconds between discovery refreshes (300; 0 once)
   daemon.interval          anti-entropy period seconds (30)
   daemon.push              reconcile on local shard change (true)
@@ -468,7 +470,7 @@ Transport and discovery:
                            a cap > 0 excludes daemon.gc and is refused with it)
   daemon.digestMinShards   digest threshold (32; 0 = whenever supported)
   daemon.channels          membership on its own channel (false)
-  daemon.relay             comma-separated node ids always sampled (relays)
+  daemon.relay             string array of node ids always sampled (relays)
 Liveness and membership:
   daemon.suspectAfter      failed exchanges before suspect (3)
   daemon.deadAfter         failures before dead (6; must be >= suspectAfter)
@@ -477,14 +479,14 @@ Liveness and membership:
 Collection and retention:
   daemon.gc                collect tombstones under the safety gate (true)
   daemon.forgetAfter       silence seconds before retiring a peer (15552000 = 180d; 0 never)
-  daemon.revoked           node ids refused on every route
-  daemon.departed          node ids forfeited: replica discarded, collection unblocked
+  daemon.revoked           string array of node ids refused on every route
+  daemon.departed          string array of node ids forfeited: replica discarded, collection unblocked
 Observability and delivery:
   daemon.hookUrl           http(s) URL POSTed { node, watermark, scope? } when the
                            stable watermark advances (best effort; scope included for
                            non-default scopes)
   daemon.local.listen      loopback /sync listener (127.0.0.1:0)
-  daemon.local.status      on/off; off disables the loopback /sync listener (true)
+  daemon.local.status      boolean; false disables the loopback /sync listener (true)
   daemon.local.stateFile   runtime file with the local listener URL and token
                            (a leading ~ expands)
   daemon.local.stateDir    base directory for that runtime file (a leading ~ expands)
@@ -495,9 +497,9 @@ TLS and mTLS:
   daemon.tls.minVersion            TLSv1.2 (default) or TLSv1.3
   daemon.tls.ciphers               colon-separated cipher list
 Scopes and replication routes (HTTP/JSON):
-  daemon.scopes            scopes this daemon serves and replicates
-                           (comma-separated; default: the configured scope;
-                           non-default scopes require mTLS)
+  daemon.scopes            string array of scopes this daemon serves and replicates
+                           (default: the configured scope; non-default scopes
+                           require mTLS)
   GET /health /info /sync /peers /membership /status /graph /shards
       /shards/digest /shards/coverage /shards/{node}/snapshot
       /shards/{node}/ops?after=N /blobs/{hash} /metrics /watermark

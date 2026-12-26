@@ -1046,19 +1046,32 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow and the ground rules.
 
 ## Why the name `noonien`?
 
-The name is an homage to _Star Trek: The Next Generation_: **Data** and his twin brother **Lore**
-are Soong-type androids built by Dr. **Noonien Soong**. The two names fit a shared knowledge graph:
+The name is an homage to _Star Trek: The Next Generation_. The project was first meant to be called
+**"Datalore"** — the title of the episode (Season 1, Episode 13, first aired 18 January 1988) that
+introduces **Data** and his twin brother **Lore**, the two Soong-type androids built by Dr. **Noonien
+Soong**. _Data_ is the good one; _Lore_ is the flawed, emotional, malicious prototype. Both are
+played by the same actor, Brent Spiner.
+
+The episode title is a portmanteau of the two androids, and the two names fit a knowledge graph
+almost too well:
 
 - **Data** — a _datum_: a single fact.
 - **Lore** — the body of _knowledge and tradition_ shared by a community.
 
-Together they mean facts **plus** shared lore — exactly what a shared agent memory is. Naming the
-project after their creator keeps the homage to both Data and Lore.
+So _datalore_ would have meant the facts **plus** the shared lore — exactly what a shared agent
+memory is. But "Datalore" is also the name of an unrelated commercial product in the same software
+space, so rather than carry that brand conflict the project was renamed **`noonien`**, after the
+androids' creator, Dr. Noonien Soong. Naming it after their maker keeps the homage to **both** Data
+and Lore.
 
 The twin motif maps onto this project's core problem — many copies of the same graph, on different
 machines, that must stay consistent. Data's good twin and Lore's evil twin are the two failure
 modes; in `server-noonien` the copies cannot drift apart, because the merge is conflict-free by
 construction. The graph has **no evil twin**.
+
+A small production gem: the episode was first pitched as a romance for Data with a female android.
+It was **Brent Spiner himself who suggested the evil-twin plot** instead — so the actor who played
+both twins also shaped the episode's twist.
 
 References:
 

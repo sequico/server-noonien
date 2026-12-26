@@ -246,8 +246,8 @@ export function createImportGraph(env: NodeJS.ProcessEnv = process.env): MemoryG
 }
 
 function parseBackend(value: string | undefined): BackendKind {
-  const trimmed = value?.trim().toLowerCase()
-  if (trimmed === undefined || trimmed === "" || trimmed === "file") {
+  const trimmed = nonEmptyTrimmed(value)?.toLowerCase()
+  if (trimmed === undefined || trimmed === "file") {
     return "file"
   }
   if (trimmed === "memory" || trimmed === "s3") {
@@ -276,8 +276,8 @@ function parseS3Settings(env: NodeJS.ProcessEnv): S3Settings {
 }
 
 function normalizePrefix(value: string | undefined): string {
-  const trimmed = value?.trim() ?? ""
-  if (trimmed === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return ""
   }
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`

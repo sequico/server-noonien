@@ -4,6 +4,7 @@
 
 import { isRecord } from "./canonical.js"
 import { warn } from "./diagnostics.js"
+import { nonEmptyTrimmed } from "./env.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
 import { EntitySchema, RelationSchema } from "./graph/types.js"
 
@@ -21,8 +22,8 @@ function skip(skips: Skips, kind: string): undefined {
 }
 
 function parseRecord(line: string, skips: Skips): ParsedRecord | undefined {
-  const trimmed = line.trim()
-  if (trimmed === "") {
+  const trimmed = nonEmptyTrimmed(line)
+  if (trimmed === undefined) {
     return undefined
   }
   let parsed: unknown

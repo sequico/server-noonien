@@ -5,6 +5,7 @@
 import { StringDecoder } from "node:string_decoder"
 import { sha256Hex } from "../canonical.js"
 import { warn } from "../diagnostics.js"
+import { nonEmptyTrimmed } from "../env.js"
 import type { Operation } from "./operations.js"
 import { OperationSchema } from "./operations.js"
 
@@ -88,8 +89,8 @@ interface LineState {
 
 /** Parse one JSONL line; return true when it was malformed (not a valid JSON value). */
 function consumeLine(raw: string, line: number, state: LineState): boolean {
-  const trimmed = raw.trim()
-  if (trimmed === "") {
+  const trimmed = nonEmptyTrimmed(raw)
+  if (trimmed === undefined) {
     return false
   }
   let parsed: unknown

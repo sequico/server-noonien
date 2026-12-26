@@ -4,6 +4,7 @@
 
 import { readFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { nonEmptyTrimmed } from "./env.js"
 import { resolvePath } from "./paths.js"
 
 /** True when a bind host is one of the local loopback names or addresses. */
@@ -21,10 +22,8 @@ export async function loadTlsCredentials(
 ): Promise<{ readonly cert: Buffer; readonly key: Buffer; readonly ca?: Buffer }> {
   const cert = await readFile(resolvePath(paths.cert, env))
   const key = await readFile(resolvePath(paths.key, env))
-  const ca =
-    paths.ca === undefined || paths.ca === ""
-      ? undefined
-      : await readFile(resolvePath(paths.ca, env))
+  const caPath = nonEmptyTrimmed(paths.ca)
+  const ca = caPath === undefined ? undefined : await readFile(resolvePath(caPath, env))
   return { cert, key, ...(ca === undefined ? {} : { ca }) }
 }
 

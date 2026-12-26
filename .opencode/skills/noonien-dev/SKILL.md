@@ -135,12 +135,19 @@ route around the permission prompt. A passing gate is 0/0/0.
    editing again. If an edit fails twice, re-read exact content and use `write`.
 3. Never edit files with shell `sed -i`, heredocs, `tee`, Python or redirection. Shell is for
    commands, inspection and data computation (`jq`, `rg`, `sort`, `comm`, `diff`).
+4. **Format Markdown after editing it.** Biome formats Markdown tables as well as code, and
+   `npm run check` (CI) fails on misaligned table columns. After editing any Markdown file — docs,
+   README, changelog or skills — run `npx biome format --write <touched-paths>` before committing.
+   This is a formatter pass, not a gate, and is required even on a documentation-only push that
+   skips the gate; never push hand-formatted Markdown tables without it.
 
 ## Rules
 
 - SSOT and no duplication within code/config and within docs; no workarounds; fix the root cause.
 - English repository content. Clean tree. Commit finished work locally as the standard operation; push
   only when the owner asks.
+- Markdown is Biome-formatted too: a docs-only push skips the gate but must still pass
+  `npx biome format <touched-paths>`; otherwise CI's `npm run check` fails on table alignment.
 - Releases are automated with release-please and bounded by `.github/workflows/` approval rules: see
   the `server-noonien releases` skill before touching versioning, release configuration or CI
   workflows.

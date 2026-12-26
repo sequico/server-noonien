@@ -434,8 +434,9 @@ the v2 JSON with mode 0600; an existing v1 config file is backed up as .v1.bak, 
 environment-only migration has no config backup. Afterwards those variables are
 ignored and status/doctor report a migration hint. Common keys: dir (default ~/.noonien),
 nodeId (default hostname; unique writer per shard), backend (file, memory or
-s3), scope (default default), memoryFilePath, profile, tools, auth, keyFile, gc,
-retention, hygiene, log and the S3/limits/auth/HTTP/daemon sections.
+s3), scope (default default), memoryFilePath, profile, tools, keyFile, gc,
+retention, hygiene, compactAfter, compactBytes, keyring, log and the
+S3/blobs/limits/auth/HTTP/daemon sections.
 Every v2 write that produces more than one operation is one transaction (tx
 metadata; all-or-nothing on v2 peers); a single operation stays plain. Extension
 writes accept dryRun, idempotencyKey and batch; HTTP extension write calls also

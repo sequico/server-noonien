@@ -23,8 +23,9 @@
 
 Every environment variable shown in this guide is a first-start migration input
 for the matching `config.json` field (`scope`, `dir`, `nodeId`, `keyFile`,
-`daemon.scopes`, `daemon.tls.*`); once `config.json` exists, edit those fields
-instead (see [Configuration](configuration.md)).
+`daemon.scopes`, `daemon.tls.*`, `daemon.tailscale`, `daemon.peers`); once
+`config.json` exists, edit those fields instead (see
+[Configuration](configuration.md)).
 
 ```sh
 # Client/server in the "team" scope, daemon serving both scopes over mTLS.

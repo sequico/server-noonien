@@ -170,9 +170,9 @@ Configuration:
   are listed in docs/configuration-env.md. The automatic migration runs before
   every non-help/version command, so even dry-run and read-only commands may
   write the config file once.
-  Shared/server keys: nodeId, dir, scope, backend, s3.*, profile, tools,
-  limits.*, blobs.*, auth.*, http.*, keyring, keyFile, retention,
-  hygiene, compactAfter, compactBytes and gc.
+  Shared/server keys: nodeId, dir, scope, backend, memoryFilePath, s3.*, profile,
+  tools, limits.*, blobs.*, auth.*, http.*, keyring, keyFile, retention, hygiene,
+  compactAfter, compactBytes, gc and log.
   Daemon keys: daemon.* (run \`nooniend --help\`).
 
 Transactions and idempotency:

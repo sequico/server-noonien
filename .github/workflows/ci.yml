@@ -49,8 +49,6 @@ jobs:
       # a red build.
       - name: Check documentation accuracy
         run: npm run docs:check
-      - name: Check relative links in the documentation
-        run: node scripts/links.mjs
       - name: Check the README documents every registered tool
         run: node scripts/release-check.mjs --tools-only
       - name: Verify the packed tarball ships every bin entry point

@@ -907,6 +907,12 @@ export class ShardLog implements OperationLog {
       this.sequence === undefined || !cacheCurrent || cached?.torn === true
         ? await this.stabilizeShardStat(before)
         : before
+    if (current === undefined) {
+      // A shard deleted and recreated must not reuse sequences an old purge ack
+      // already covers; continue above every acknowledged frontier for this shard.
+      const floor = (await this.purgeAckFrontierForOwnShard()) + 1
+      this.sequence = Math.max(this.sequence ?? 0, floor)
+    }
     this.stagedTransaction = {
       id: txId,
       startSequence: this.sequence ?? 0,
@@ -962,6 +968,44 @@ export class ShardLog implements OperationLog {
     this.signature = undefined
   }
 
+  /** The base node id behind an authored, import, restore or daemon shard. */
+  private baseNodeId(): string {
+    if (this.nodeId.endsWith(DAEMON_SHARD_SUFFIX)) {
+      return this.nodeId.slice(0, -DAEMON_SHARD_SUFFIX.length)
+    }
+    if (this.nodeId.endsWith(IMPORT_SHARD_SUFFIX)) {
+      return this.nodeId.slice(0, -IMPORT_SHARD_SUFFIX.length)
+    }
+    if (this.nodeId.endsWith(RESTORE_SHARD_SUFFIX)) {
+      return this.nodeId.slice(0, -RESTORE_SHARD_SUFFIX.length)
+    }
+    return this.nodeId
+  }
+
+  /** Decode every operation the store currently holds, without filtering. */
+  private async rawStoreOperations(): Promise<Operation[]> {
+    const allOps: Operation[] = []
+    for (const file of await this.backend.list()) {
+      const text = await this.backend.read(file)
+      if (text !== undefined && text !== "") {
+        allOps.push(...decodeOperations(text, file))
+      }
+    }
+    return allOps
+  }
+
+  /** The highest purge-ack frontier already recorded for this shard. */
+  private async purgeAckFrontierForOwnShard(): Promise<number> {
+    const purge = collectPurgeState(await this.rawStoreOperations())
+    let highest = -1
+    for (const ack of purge.acks.values()) {
+      if (Object.hasOwn(ack.shards, this.nodeId)) {
+        highest = Math.max(highest, ack.shards[this.nodeId] ?? -1)
+      }
+    }
+    return highest
+  }
+
   /**
    * F18: a node that creates a new authored shard after acking a purge marker
    * writes a fresh purge.ack for that shard with baseline -1 before any
@@ -975,19 +1019,8 @@ export class ShardLog implements OperationLog {
     if ((await this.backend.stat(this.shardName)) !== undefined) {
       return
     }
-    const baseNode = this.nodeId.endsWith(IMPORT_SHARD_SUFFIX)
-      ? this.nodeId.slice(0, -IMPORT_SHARD_SUFFIX.length)
-      : this.nodeId.endsWith(RESTORE_SHARD_SUFFIX)
-        ? this.nodeId.slice(0, -RESTORE_SHARD_SUFFIX.length)
-        : this.nodeId
-    const allOps: Operation[] = []
-    for (const file of await this.backend.list()) {
-      const text = await this.backend.read(file)
-      if (text !== undefined && text !== "") {
-        allOps.push(...decodeOperations(text, file))
-      }
-    }
-    const purge = collectPurgeState(allOps)
+    const baseNode = this.baseNodeId()
+    const purge = collectPurgeState(await this.rawStoreOperations())
     const markerIds = new Set<string>()
     for (const ack of purge.acks.values()) {
       if (

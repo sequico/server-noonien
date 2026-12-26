@@ -386,7 +386,7 @@ async function withLock<T>(directory: string, name: string, task: () => Promise<
       try {
         return await task()
       } finally {
-        clearInterval(heartbeat)
+        heartbeat.stop()
         await removeOwnHolderFile(lockPath, token)
       }
     }

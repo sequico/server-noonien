@@ -3,11 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { stealStaleHolderFile } from "../../src/file-lock.js"
+import {
+  createHolderFile,
+  removeOwnHolderFile,
+  startHolderHeartbeat,
+  stealStaleHolderFile,
+} from "../../src/file-lock.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
 import { ShardLog } from "../../src/store/log.js"
 import { NO_SHARD } from "../../src/sync/backend.js"
@@ -112,6 +117,24 @@ describe("FileBackend", () => {
     expect(existsSync(lockPath)).toBe(true)
     expect(await backend.read("n1.jsonl")).toBe("after a stale lock\n")
     await rm(lockPath)
+  })
+
+  it("keeps a holder heartbeat pinned to its inode and leaves a replacement file alone", async () => {
+    const lockPath = join(directory, "holder.lock")
+    expect(await createHolderFile(lockPath, "ours")).toBe(true)
+    const heartbeat = startHolderHeartbeat(lockPath, 10)
+    try {
+      await rm(lockPath)
+      await writeFile(lockPath, "replacement")
+      const stale = new Date(Date.now() - 60_000)
+      await utimes(lockPath, stale, stale)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect((await stat(lockPath)).mtimeMs).toBeLessThan(Date.now() - 30_000)
+      await removeOwnHolderFile(lockPath, "ours")
+      expect(await readFile(lockPath, "utf8")).toBe("replacement")
+    } finally {
+      heartbeat.stop()
+    }
   })
 
   it("does not take a lock a live holder is refreshing", async () => {

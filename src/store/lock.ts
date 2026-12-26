@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { readFileSync, unlinkSync } from "node:fs"
+import { closeSync, fstatSync, openSync, readFileSync, statSync, unlinkSync } from "node:fs"
 import { mkdir, open, readdir, rmdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import {
   createHolderFile,
   holderToken,
   removeOwnHolderFile,
+  sameHolderFile,
   startHolderHeartbeat,
   stealStaleHolderFile,
 } from "../file-lock.js"
@@ -50,12 +51,26 @@ let exitHookInstalled = false
 /** Remove only the lock files still carrying this process's token; a stolen lock is left alone. */
 export function releaseHeldLocksSync(): void {
   for (const [path, token] of held) {
+    let fd: number | undefined
     try {
-      if (readFileSync(path, "utf8") === token) {
+      fd = openSync(path, "r")
+      if (readFileSync(fd, "utf8") !== token) {
+        continue
+      }
+      const info = fstatSync(fd)
+      if (sameHolderFile(info, statSync(path))) {
         unlinkSync(path)
       }
     } catch {
       // already gone
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd)
+        } catch {
+          // already closed
+        }
+      }
     }
   }
   held.clear()
@@ -231,7 +246,7 @@ export async function acquireStoreLock(
             )
           }
           released = true
-          clearInterval(heartbeat)
+          heartbeat.stop()
           held.delete(path)
           try {
             await removeOwnHolderFile(path, token)

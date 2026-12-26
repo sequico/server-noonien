@@ -535,6 +535,41 @@ describe("F18 verified deletion and retention", () => {
     expect(await new FileBackend(directory).read("n1.jsonl")).toBeUndefined()
   })
 
+  it("continues shard sequences above an old ack frontier after shard deletion", async () => {
+    const backend = new MemoryBackend()
+    await new ShardLog(backend, "n1").append([
+      { type: "entity.create", name: "Old", entityType: "t" },
+    ])
+    const token = (await backend.stat("n1.jsonl"))?.token
+    expect(token).toBeDefined()
+    await backend.deleteObject("n1.jsonl", token ?? "")
+    const at = "2026-01-01T00:00:00.000Z"
+    await new ShardLog(backend, "n1-daemon").append([
+      {
+        type: "purge.marker",
+        markerId: "m-old",
+        targets: { opIds: [], digests: [] },
+        createdAt: at,
+      },
+      {
+        type: "purge.ack",
+        markerId: "m-old",
+        ackingNode: "n1",
+        shards: { ["n1"]: 0 },
+        blobs: [],
+        at,
+        by: "n1",
+      },
+    ])
+    const fresh = new ShardLog(backend, "n1")
+    await fresh.read()
+    await fresh.append([{ type: "entity.create", name: "New", entityType: "t" }])
+    const created = (await fresh.read()).find(
+      (operation) => operation.type === "entity.create" && operation.name === "New",
+    )
+    expect(created?.seq).toBe(1)
+  })
+
   it("writes a baseline ack before creating a new authored shard after a purge ack", async () => {
     const directory = await tempDirectory()
     const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }

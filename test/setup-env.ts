@@ -21,6 +21,21 @@ process.env["HOME"] = home
 process.env["USERPROFILE"] = home
 process.env["XDG_CONFIG_HOME"] = join(home, ".config")
 process.env["XDG_RUNTIME_DIR"] = join(home, "run")
-process.once("exit", () => {
-  rmSync(home, { recursive: true, force: true })
-})
+interface TestSetupState {
+  readonly homes: string[]
+  hookInstalled: boolean
+}
+
+const SETUP_STATE = Symbol.for("server-noonien.test-setup-state")
+const processWithState = process as unknown as Record<symbol, TestSetupState | undefined>
+const setupState = processWithState[SETUP_STATE] ?? { homes: [], hookInstalled: false }
+processWithState[SETUP_STATE] = setupState
+setupState.homes.push(home)
+if (!setupState.hookInstalled) {
+  setupState.hookInstalled = true
+  process.once("exit", () => {
+    for (const directory of setupState.homes) {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+}

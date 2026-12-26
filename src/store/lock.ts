@@ -44,13 +44,29 @@ export interface StoreLock {
   release(): Promise<void>
 }
 
-/** Paths and holder tokens this process currently holds, cleaned up synchronously on `exit`. */
-const held = new Map<string, string>()
-let exitHookInstalled = false
+interface LockExitState {
+  readonly held: Map<string, string>
+  installed: boolean
+}
+
+const LOCK_EXIT_STATE = Symbol.for("server-noonien.store-lock-state")
+
+/** Shared across module instances (tests isolate modules per file) so one exit hook suffices. */
+function lockExitState(): LockExitState {
+  const container = process as unknown as Record<symbol, LockExitState | undefined>
+  let state = container[LOCK_EXIT_STATE]
+  if (state === undefined) {
+    state = { held: new Map(), installed: false }
+    container[LOCK_EXIT_STATE] = state
+  }
+  return state
+}
+
+const exitState = lockExitState()
 
 /** Remove only the lock files still carrying this process's token; a stolen lock is left alone. */
 export function releaseHeldLocksSync(): void {
-  for (const [path, token] of held) {
+  for (const [path, token] of exitState.held) {
     let fd: number | undefined
     try {
       fd = openSync(path, "r")
@@ -73,14 +89,14 @@ export function releaseHeldLocksSync(): void {
       }
     }
   }
-  held.clear()
+  exitState.held.clear()
 }
 
 function installExitHook(): void {
-  if (exitHookInstalled) {
+  if (exitState.installed) {
     return
   }
-  exitHookInstalled = true
+  exitState.installed = true
   process.on("exit", releaseHeldLocksSync)
 }
 
@@ -223,7 +239,7 @@ export async function acquireStoreLock(
     if (!acquired) {
       throw new StoreLockedError(`store ${directory} could not be locked`)
     }
-    held.set(path, token)
+    exitState.held.set(path, token)
     installExitHook()
     let released = false
     let releasing: Promise<void> | undefined
@@ -247,7 +263,7 @@ export async function acquireStoreLock(
           }
           released = true
           heartbeat.stop()
-          held.delete(path)
+          exitState.held.delete(path)
           try {
             await removeOwnHolderFile(path, token)
           } finally {

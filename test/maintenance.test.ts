@@ -10,6 +10,7 @@ import { pullCorruptReplicas, runCli } from "../src/cli.js"
 import { ReplicaStore } from "../src/gossip/replica.js"
 import { type GossipServer, startGossipServer } from "../src/gossip/server.js"
 import { repairShards } from "../src/repair.js"
+import { loadSealingKey, SealedBackend, sealShardText } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { testMembership } from "./support/gossip.js"
@@ -42,13 +43,14 @@ describe("F12 repair workflows", () => {
       NOONIEN_NODE_ID: "n1",
       NOONIEN_KEY_FILE: keyPath,
     }
-    const log = new ShardLog(new FileBackend(directory), "n1")
-    await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
-    const rawBefore = readFileSync(join(directory, "n1.jsonl"), "utf8")
-    writeFileSync(join(directory, "n1.jsonl"), `${rawBefore}corrupt own line\n`)
-    const daemon = new ShardLog(new FileBackend(directory), "n1-daemon")
-    await daemon.append([{ type: "entity.create", name: "Daemon", entityType: "note" }])
-    writeFileSync(join(directory, "n1-daemon.jsonl"), "corrupt daemon line\n", { flag: "a" })
+    const key = loadSealingKey(keyPath)
+    const plain = `${JSON.stringify(op({ type: "entity.create", name: "Ada", entityType: "person" }, { node: "n1", seq: 0 }))}\ncorrupt own line\n`
+    writeFileSync(join(directory, "n1.jsonl"), sealShardText(key, plain, "n1.jsonl"))
+    const plainDaemon = `${JSON.stringify(op({ type: "entity.create", name: "Daemon", entityType: "note" }, { node: "n1-daemon", seq: 0 }))}\ncorrupt daemon line\n`
+    writeFileSync(
+      join(directory, "n1-daemon.jsonl"),
+      sealShardText(key, plainDaemon, "n1-daemon.jsonl"),
+    )
     writeFileSync(
       join(directory, "peer.jsonl"),
       `${JSON.stringify(op({ type: "entity.create", name: "Peer", entityType: "person" }, { node: "peer", seq: 0 }))}\ncorrupt peer line\n`,
@@ -73,14 +75,7 @@ describe("F12 repair workflows", () => {
       expect(text).toMatch(/^NOONIEN-SEALED-OBJECT-1/)
       expect(text).not.toContain("corrupt")
     }
-    const sealed = new ShardLog(
-      new (await import("../src/sealing.js")).SealedBackend(
-        new FileBackend(directory),
-        (await import("../src/sealing.js")).loadSealingKey(keyPath),
-        { allowUnsealed: true },
-      ),
-      "n1",
-    )
+    const sealed = new ShardLog(new SealedBackend(new FileBackend(directory), key), "n1")
     const operations = await sealed.read()
     expect(operations.some((operation) => operation.type === "shard.compact")).toBe(true)
     expect(
@@ -90,6 +85,22 @@ describe("F12 repair workflows", () => {
     ).toBe(true)
     const cleanAgain = await repairShards(env)
     expect(cleanAgain.shards.filter((entry) => entry.rewritten)).toEqual([])
+  })
+
+  it("refuses a plaintext authored shard while a sealing key is configured", async () => {
+    const directory = tempDirectory()
+    const keyPath = join(directory, "key.txt")
+    writeFileSync(keyPath, `${Buffer.alloc(32, "k").toString("hex")}\n`)
+    const log = new ShardLog(new FileBackend(directory), "n1")
+    await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    await expect(
+      repairShards({
+        NOONIEN_BACKEND: "file",
+        NOONIEN_DIR: directory,
+        NOONIEN_NODE_ID: "n1",
+        NOONIEN_KEY_FILE: keyPath,
+      }),
+    ).rejects.toThrow(/refusing unsealed shard data/)
   })
 
   it("detects a corrupt foreign replica with intact max seq and re-pulls it from its owner", async () => {

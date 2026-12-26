@@ -62,6 +62,26 @@ describe("HTTP origin checks", () => {
     }
   })
 
+  it("validates the HTTP TLS policy even when certificates are not configured", async () => {
+    for (const [name, value, message] of [
+      ["NOONIEN_HTTP_TLS_MIN_VERSION", "TLSv1.1", /http\.tls\.minVersion must be TLSv1\.2/],
+      ["NOONIEN_HTTP_TLS_CIPHERS", "NOT_A_CIPHER", /http\.tls\.ciphers contains unsupported/],
+    ] as const) {
+      await expect(
+        startHttpServer({
+          env: {
+            NOONIEN_CONFIG_FILE: "",
+            NOONIEN_BACKEND: "memory",
+            NOONIEN_NODE_ID: "tls-policy-node",
+            [name]: value,
+          },
+          host: "127.0.0.1",
+          port: 0,
+        }),
+      ).rejects.toThrow(message)
+    }
+  })
+
   it("accepts the https same-origin browser origin behind a TLS-terminating proxy", async () => {
     const handle = await startHttpServer({
       env: {

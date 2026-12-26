@@ -224,6 +224,7 @@ function isRequestBodyTooLarge(error: unknown): boolean {
 }
 
 async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["tls"]> {
+  const policy = tlsPolicyFromEnv(env, "NOONIEN_HTTP_TLS", "http.tls")
   const certPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"])
   const keyPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_KEY"])
   if (certPath === undefined && keyPath === undefined) {
@@ -241,7 +242,6 @@ async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["t
     },
     env,
   )
-  const policy = tlsPolicyFromEnv(env, "NOONIEN_HTTP_TLS", "http.tls")
   return {
     ...credentials,
     minVersion: policy.minVersion,
@@ -754,8 +754,27 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       extraOrigins = nextOrigins
       allowedHostnames = hostnameAllowlist(host, nextOrigins)
       sharedLimiter.updateLimits(nextLimits)
-      for (const session of legacySessions.values()) {
-        refreshSessionPolicy(session, session.authInfo, { force: true })
+      for (const [sessionId, session] of legacySessions) {
+        let nextSessionAuth: AuthInfo
+        if (nextAuth.mode === "off") {
+          nextSessionAuth = anonymousAuthInfo()
+        } else {
+          try {
+            nextSessionAuth = nextAuth.verifySync?.(session.authInfo.token) ?? session.authInfo
+          } catch {
+            sharedSubscriptions.clearLegacy(sessionId)
+            legacySessions.delete(sessionId)
+            void session.transport.close().catch(() => undefined)
+            continue
+          }
+          if (subjectOf(nextSessionAuth) !== subjectOf(session.authInfo)) {
+            sharedSubscriptions.clearLegacy(sessionId)
+            legacySessions.delete(sessionId)
+            void session.transport.close().catch(() => undefined)
+            continue
+          }
+        }
+        refreshSessionPolicy(session, nextSessionAuth, { force: true })
         updateMemoryServerLimits(session.server, nextLimits)
       }
       modernHandler?.notify.toolsChanged()

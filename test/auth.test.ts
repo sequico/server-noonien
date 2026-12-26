@@ -392,6 +392,27 @@ describe("HTTP authentication modes", () => {
       { jsonrpc: "2.0", method: "notifications/initialized" },
       sessionA,
     )
+    const initSecond = await post(
+      `${handle.url}/mcp`,
+      {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "auth-test-second", version: "0" },
+        },
+      },
+      authA,
+    )
+    const secondSessionId = String(initSecond.headers["mcp-session-id"])
+    const secondSession = { "mcp-session-id": secondSessionId, ...authA }
+    await post(
+      `${handle.url}/mcp`,
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      secondSession,
+    )
     const subscribed = await post(
       `${handle.url}/mcp`,
       {
@@ -458,21 +479,15 @@ describe("HTTP authentication modes", () => {
         JSON.stringify([
           {
             id: "write-only",
-            tokenHash: sha256Hex("token-b"),
+            tokenHash: sha256Hex("token-a"),
             subject: "alice",
             scopes: ["memory:write"],
           },
         ]),
         { mode: 0o600 },
       )
-      const sessionB = { "mcp-session-id": sessionId, authorization: "Bearer token-b" }
-      const listed = await post(
-        `${handle.url}/mcp`,
-        { jsonrpc: "2.0", id: 4, method: "tools/list" },
-        sessionB,
-      )
-      expect(listed.status).toBe(200)
-      const second = await create(5, "Grace", sessionB)
+      expect(handle.reload().auth).toBe("bearer")
+      const second = await create(4, "Grace", secondSession)
       expect(second.status).toBe(200)
       const next = await Promise.race([
         reader.read(),

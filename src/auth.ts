@@ -36,6 +36,8 @@ export interface BearerEntry {
 export interface AuthConfig {
   readonly mode: AuthMode
   readonly verifier?: OAuthTokenVerifier | undefined
+  /** Synchronous bearer check for existing session refresh on configuration reload. */
+  readonly verifySync?: ((token: string) => AuthInfo) | undefined
   readonly scopesSupported: readonly string[]
 }
 
@@ -166,7 +168,10 @@ function readBearerSource(env: NodeJS.ProcessEnv): BearerSource {
   }
 }
 
-function bearerVerifier(source: BearerSource): OAuthTokenVerifier {
+function bearerVerifier(source: BearerSource): {
+  readonly verifier: OAuthTokenVerifier
+  readonly verifySync: (token: string) => AuthInfo
+} {
   let fileCache:
     | { readonly fingerprint: string; readonly entries: readonly BearerEntry[] }
     | undefined
@@ -185,42 +190,46 @@ function bearerVerifier(source: BearerSource): OAuthTokenVerifier {
     }
     return source.single === undefined ? fileEntries : [...fileEntries, source.single]
   }
+  const verifySync = (token: string): AuthInfo => {
+    const entries = entriesFor()
+    const hash = Buffer.from(sha256Hex(token), "utf8")
+    let matched: BearerEntry | undefined
+    // Compare every entry rather than stopping early, so timing does not reveal
+    // which entry matched or how many entries precede it.
+    for (const entry of entries) {
+      const expected = Buffer.from(entry.tokenHash, "utf8")
+      if (
+        expected.length === hash.length &&
+        timingSafeEqual(expected, hash) &&
+        matched === undefined
+      ) {
+        matched = entry
+      }
+    }
+    if (matched === undefined) {
+      throw new OAuthError(OAuthErrorCode.InvalidToken, "Invalid bearer token")
+    }
+    const expiresAtMs = matched.expiresAt === undefined ? undefined : Date.parse(matched.expiresAt)
+    if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+      throw new OAuthError(OAuthErrorCode.InvalidToken, "Token has expired")
+    }
+    return {
+      token,
+      clientId: matched.id,
+      scopes: [...matched.scopes],
+      expiresAt: expiresAtMs === undefined ? NON_EXPIRING_SECONDS : Math.floor(expiresAtMs / 1000),
+      extra: {
+        subject: matched.subject,
+      },
+    }
+  }
   return {
-    async verifyAccessToken(token: string): Promise<AuthInfo> {
-      const entries = entriesFor()
-      const hash = Buffer.from(sha256Hex(token), "utf8")
-      let matched: BearerEntry | undefined
-      // Compare every entry rather than stopping early, so timing does not reveal
-      // which entry matched or how many entries precede it.
-      for (const entry of entries) {
-        const expected = Buffer.from(entry.tokenHash, "utf8")
-        if (
-          expected.length === hash.length &&
-          timingSafeEqual(expected, hash) &&
-          matched === undefined
-        ) {
-          matched = entry
-        }
-      }
-      if (matched === undefined) {
-        throw new OAuthError(OAuthErrorCode.InvalidToken, "Invalid bearer token")
-      }
-      const expiresAtMs =
-        matched.expiresAt === undefined ? undefined : Date.parse(matched.expiresAt)
-      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
-        throw new OAuthError(OAuthErrorCode.InvalidToken, "Token has expired")
-      }
-      return {
-        token,
-        clientId: matched.id,
-        scopes: [...matched.scopes],
-        expiresAt:
-          expiresAtMs === undefined ? NON_EXPIRING_SECONDS : Math.floor(expiresAtMs / 1000),
-        extra: {
-          subject: matched.subject,
-        },
-      }
+    verifier: {
+      async verifyAccessToken(token: string): Promise<AuthInfo> {
+        return verifySync(token)
+      },
     },
+    verifySync,
   }
 }
 
@@ -240,9 +249,11 @@ export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthCon
   if (bearerSource.single === undefined && bearerSource.filePath === undefined) {
     throw new Error("auth.mode=bearer requires auth.token or auth.tokensFile")
   }
+  const bearer = bearerVerifier(bearerSource)
   return {
     mode: "bearer",
-    verifier: bearerVerifier(bearerSource),
+    verifier: bearer.verifier,
+    verifySync: bearer.verifySync,
     scopesSupported: [...AUTH_SCOPES],
   }
 }

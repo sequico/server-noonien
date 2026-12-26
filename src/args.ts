@@ -85,11 +85,20 @@ export function parseDaemonArgs(argv: readonly string[]): DaemonInvocation {
   if (arg === undefined) {
     return "start"
   }
+  let invocation: DaemonInvocation | undefined
   if (arg === "help" || arg === "--help" || arg === "-h") {
-    return "help"
+    invocation = "help"
+  } else if (arg === "version" || arg === "--version" || arg === "-v") {
+    invocation = "version"
   }
-  if (arg === "version" || arg === "--version" || arg === "-v") {
-    return "version"
+  if (invocation !== undefined) {
+    const extra = argv[1]
+    if (extra !== undefined) {
+      throw new Error(
+        `unexpected extra argument ${JSON.stringify(extra)}; nooniend takes no arguments or a single help or version argument`,
+      )
+    }
+    return invocation
   }
   throw new Error(
     `unknown argument ${JSON.stringify(arg)}; nooniend reads configuration from the v2 JSON settings file (try \`nooniend --help\`)`,

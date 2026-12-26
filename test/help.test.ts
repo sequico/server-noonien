@@ -100,8 +100,13 @@ describe("self-documenting commands", () => {
     expect(parseDaemonArgs([])).toBe("start")
     expect(parseDaemonArgs(["help"])).toBe("help")
     expect(parseDaemonArgs(["--help"])).toBe("help")
+    expect(parseDaemonArgs(["-h"])).toBe("help")
+    expect(parseDaemonArgs(["version"])).toBe("version")
     expect(parseDaemonArgs(["--version"])).toBe("version")
+    expect(parseDaemonArgs(["-v"])).toBe("version")
     expect(() => parseDaemonArgs(["--bogus"])).toThrow(/unknown argument/)
+    expect(() => parseDaemonArgs(["--help", "--bogus"])).toThrow(/unexpected extra argument/)
+    expect(() => parseDaemonArgs(["version", "extra"])).toThrow(/unexpected extra argument/)
     for (const name of [
       "dir",
       "nodeId",

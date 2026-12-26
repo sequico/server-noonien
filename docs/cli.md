@@ -47,8 +47,8 @@ configuration file or running migration, and `noonien help <command>` or
 server-noonien [serve] [--transport stdio|streamable-http]
                [--profile full|read-only|custom] [--tools a,b]
                [--config <path>]
-server-noonien --help | -h
-server-noonien --version | -v
+server-noonien help | --help | -h
+server-noonien version | --version | -v
 ```
 
 | Option                              | Meaning                                                                              |
@@ -416,8 +416,8 @@ noonien export --help
 
 ```text
 nooniend            start the long-lived daemon
-nooniend --help | -h
-nooniend --version | -v
+nooniend help | --help | -h
+nooniend version | --version | -v
 ```
 
 No arguments start the daemon; only the help and version forms shown above are

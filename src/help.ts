@@ -380,8 +380,8 @@ Usage:
   server-noonien [serve] [--transport stdio|streamable-http]
                  [--profile full|read-only|custom] [--tools a,b]
                  [--config <path>]
-  server-noonien --help | -h
-  server-noonien --version | -v
+  server-noonien help | --help | -h
+  server-noonien version | --version | -v
 
 --config <path> selects the settings file, like NOONIEN_CONFIG_FILE.
 
@@ -441,8 +441,8 @@ export const DAEMON_HELP = `nooniend — peer-to-peer shard replication daemon (
 
 Usage:
   nooniend            start the long-lived daemon (systemd, one per machine)
-  nooniend --help | -h
-  nooniend --version | -v
+  nooniend help | --help | -h
+  nooniend version | --version | -v
 
 Replicates this node's shard directory peer to peer over HTTP/1.1 JSON with an
 NDJSON operations stream. It never authors graph operations: the MCP server

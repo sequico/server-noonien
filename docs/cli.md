@@ -38,7 +38,9 @@ configuration file or running migration, and `noonien help <command>` or
   `config.json` once.
 - **Sessions and actors**: CLI-authored operations use actor
   `{ kind: "cli", subject: <os user>, transport: <hostname> }` and a fresh
-  `--session <id>` per invocation unless given.
+  `--session <id>` per invocation unless given. On `audit` the flag filters the
+  trail, and on `revert` it selects the target session (the inverse operations
+  get a fresh CLI session).
 - **Exit status**: `0` on success, `1` on a fatal error; specific commands add
   exit-1 failures noted below. Errors are printed to stderr with the command
   prefix.
@@ -367,7 +369,8 @@ Entity revert restores observations, type, relations, metadata and aliases;
 session revert inverts graph and metadata operations, rewrites aliases, reports
 purges as non-invertible and never resurrects purged content. A session revert
 stamps its inverse operations with a fresh CLI session, never the selected
-target session. A dry-run with a non-empty plan exits `1` so scripts detect
+target session; it cannot be combined with `--entity`/`--to`, and `--node`
+requires `--session`. A dry-run with a non-empty plan exits `1` so scripts detect
 pending changes.
 
 ```sh

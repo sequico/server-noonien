@@ -376,7 +376,7 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
 ## Documentation
 
 `README.md` and the guides under `docs/` are the project's snapshot documentation: they describe
-how things are now, without history or before/after diffs, and are revised alongside the code.
+how things are, without history or before/after diffs, and are revised alongside the code.
 `CHANGELOG.md` is the one historical log, kept concise by hand with grouped bullets of user-visible
 changes per release; release
 highlights ([`whats-new-2.0.md`](whats-new-2.0.md)), upgrade guides

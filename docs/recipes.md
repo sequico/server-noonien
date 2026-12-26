@@ -138,7 +138,10 @@ journalctl --user -u nooniend -f
 ### Enabling mTLS on the mesh
 
 Each node has a certificate whose **common name is its node id**; the
-certificate also needs a SAN for the address peers dial and any scope grants:
+certificate also needs a SAN for the address peers dial and any scope grants. URI
+scope grants are an exact allowlist: no URI grant serves `default` only, while
+any URI grant serves only the listed scopes, so list `default` when it is also
+needed.
 
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
@@ -146,17 +149,19 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
   -addext "basicConstraints=critical,CA:TRUE"
 
 openssl req -newkey rsa:2048 -nodes -keyout node1.key -out node1.csr -subj "/CN=node1"
-printf 'subjectAltName=DNS:node1,URI=urn:noonien:scope:team\n' > node1.ext
+# Add this node's dial address (example Tailscale IPv4); default scope needs no URI grant.
+printf 'subjectAltName=DNS:node1,IP:100.64.0.10\n' > node1.ext
 openssl x509 -req -in node1.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
   -days 365 -extfile node1.ext -out node1.crt
 ```
 
 Put each node's certificate and key on that node (node1 shown; node2 uses its own
-`node2.crt`/`node2.key`). On a fresh install supply the first-start migration inputs before
-starting the daemon:
+`node2.crt`/`node2.key`). On a fresh install, before any first v2 start, supply the
+first-start migration inputs before starting the daemon:
 
 ```sh
 export NOONIEN_NODE_ID=node1
+export NOONIEND_TAILSCALE=true   # or NOONIEND_PEERS=... for a static seed
 export NOONIEND_TLS_CERT=/etc/noonien/node1.crt
 export NOONIEND_TLS_KEY=/etc/noonien/node1.key
 export NOONIEND_TLS_CA=/etc/noonien/ca.crt
@@ -337,10 +342,11 @@ facts are flagged only.
 
 ```sh
 # On every node that needs the "team" scope (mTLS required; node1 is this
-# node — use each node's own unique id). On a fresh install the first v2
-# invocation migrates these settings into config.json:
+# node — use each node's own unique id). On a fresh install, before any first v2
+# start, the first v2 invocation migrates these settings into config.json:
 export NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1
 export NOONIEND_SCOPES=default,team
+export NOONIEND_TAILSCALE=true   # or NOONIEND_PEERS=... for a static seed
 export NOONIEND_TLS_CERT=/etc/noonien/daemon.crt
 export NOONIEND_TLS_KEY=/etc/noonien/daemon.key
 export NOONIEND_TLS_CA=/etc/noonien/ca.crt
@@ -348,14 +354,17 @@ noonien upgrade --check
 noonien upgrade           # exclusive lock: stop running services before this step
 ```
 
-Certificate grant for scope `team`:
+Certificate grant for the scopes this daemon serves (`default` and `team`):
 
 ```text
-subjectAltName=DNS:node1,URI:urn:noonien:scope:team
+subjectAltName=DNS:node1,IP:100.64.0.10,URI:urn:noonien:scope:default,URI:urn:noonien:scope:team
 ```
 
+Add each node's own dial address to the SAN; URI grants are the exact set of
+scopes the certificate may access, so `default` stays listed alongside `team`.
+
 ```sh
-# config.json is now the single runtime source; start both services.
+# config.json is the single runtime source; start both services.
 server-noonien
 nooniend
 ```

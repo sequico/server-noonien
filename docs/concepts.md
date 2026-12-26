@@ -279,8 +279,9 @@ snapshots.
 `default` keeps shards at the store root; other scopes live under
 `scopes/<name>/` with their own shards, state, config, blobs, quarantine and
 daemon knowledge. Non-default scopes require mTLS and certificate URI SAN grants
-(`urn:noonien:scope:<name>` or `noonien://scope/<name>`); a certificate with no
-grant serves `default` only.
+(`urn:noonien:scope:<name>` or `noonien://scope/<name>`). URI grants are an exact
+allowlist: no grant serves `default` only, while any grant serves only the listed
+scopes, so include `default` alongside a non-default scope when both are needed.
 
 `keyFile` (a key file: base64, hex or raw 32 bytes, or `keyring:<name>`)
 enables AES-256-GCM sealing of shards, objects, checkpoints,

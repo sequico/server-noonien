@@ -31,6 +31,8 @@ migration guide.
    shared `file`/`s3` areas require v2 on both sides.
 
 ```sh
+# First v2 invocation: keep the v1 deployment's settings exported so they migrate
+export NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1
 npm install -g server-noonien@latest
 # stop the MCP server and nooniend before the exclusive-lock upgrade
 noonien upgrade --check
@@ -43,12 +45,13 @@ noonien doctor
 
 1. **Node 24 or later** is accepted (`engines.node >= 24`); Sequi Company develops and runs CI
    on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
-2. **Your store needs no shard move.** After updating the package and stopping the MCP server and
-   `nooniend`, the default scope still lives at the store root; run `noonien upgrade --check` to
-   validate the layout, then `noonien upgrade` (which takes the exclusive store lock and refuses
-   while a live server or daemon holds the shared lock) to create the `scopes/` container when you
-   use a non-default `scope` setting, and start the MCP server and `nooniend` again
-   afterwards.
+2. **Your store needs no shard move.** After updating the package, stopping the MCP server and
+   `nooniend`, and exporting the v1 deployment's setting environment variables (at least
+   `NOONIEN_DIR` and `NOONIEN_NODE_ID`) for the first v2 invocation, the default scope still lives
+   at the store root; run `noonien upgrade --check` to validate the layout, then `noonien upgrade`
+   (which takes the exclusive store lock and refuses while a live server or daemon holds the shared
+   lock) to create the `scopes/` container when you use a non-default `scope` setting, and start the
+   MCP server and `nooniend` again afterwards.
 3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
    v1 peers ignore the new metadata operations and continue converging graph content. Metadata
    (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is replicated

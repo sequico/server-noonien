@@ -264,9 +264,9 @@ cannot know whether an absent peer holds unsynced writes. See
 
 The `scope` setting selects an isolated partition (`default` keeps the legacy root
 layout; other scopes live under `scopes/<name>/`). The daemon serves
-`daemon.scopes`; non-default scopes require mTLS certificate URI SAN grants and
-refuse startup without daemon mTLS. Use scopes to isolate projects or teams
-without running separate meshes.
+`daemon.scopes`; non-default scopes require mTLS certificate URI SAN grants (an
+exact scope allowlist) and refuse startup without daemon mTLS. Use scopes to
+isolate projects or teams without running separate meshes.
 See [Scopes and deployment](scopes.md).
 
 ## Migrating from the official memory server or 1.x
@@ -281,12 +281,13 @@ See [Scopes and deployment](scopes.md).
   online; `noonien restore snapshot.json` restores a versioned snapshot.
 - **Upgrade from 1.x**: update the package first
   (`npm install -g server-noonien@latest`), stop the MCP server and `nooniend`,
-  run `noonien upgrade --check` and `noonien upgrade` (which takes the exclusive
+  and keep the v1 deployment's setting environment variables (at least
+  `NOONIEN_DIR` and `NOONIEN_NODE_ID`) exported for the first v2 invocation; run
+  `noonien upgrade --check` and `noonien upgrade` (which takes the exclusive
   store lock), then start the MCP server and `nooniend` again; no shard move is
-  needed. Surviving
-  deprecated flat extension names still work but new clients should call the
-  grouped tools; see [Migration](migration.md) for the ordered procedure and the
-  removed 1.x additions.
+  needed. Surviving deprecated flat extension names still work but new clients
+  should call the grouped tools; see [Migration](migration.md) for the ordered
+  procedure and the removed 1.x additions.
 
 ## Everyday checks
 

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { isRecord } from "./canonical.js"
-import { parseInteger } from "./env.js"
+import { nonEmptyTrimmed, parseInteger } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
 /** F19 per-call limits and content hygiene configuration. */
@@ -53,13 +53,8 @@ export function escapeUnsafeCharacters(text: string, allControls = false): strin
 
 export function serverLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): ServerLimits {
   const env = effectiveEnv(source)
-  const hygieneRaw = env["NOONIEN_HYGIENE"]?.trim()
-  if (
-    hygieneRaw !== undefined &&
-    hygieneRaw !== "" &&
-    hygieneRaw !== "strict" &&
-    hygieneRaw !== "permissive"
-  ) {
+  const hygieneRaw = nonEmptyTrimmed(env["NOONIEN_HYGIENE"])
+  if (hygieneRaw !== undefined && hygieneRaw !== "strict" && hygieneRaw !== "permissive") {
     throw new Error(
       `NOONIEN_HYGIENE must be strict or permissive, got ${JSON.stringify(hygieneRaw)}`,
     )

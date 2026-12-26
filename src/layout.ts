@@ -4,6 +4,7 @@
 
 import { sha256Hex } from "./canonical.js"
 import { describe } from "./diagnostics.js"
+import { nonEmptyTrimmed } from "./env.js"
 import type { SyncBackend } from "./sync/backend.js"
 import { assertObjectKey, isSafeNodeId, SHARD_EXTENSION } from "./sync/backend.js"
 
@@ -17,8 +18,8 @@ export const DAEMON_SHARD_SUFFIX = "-daemon"
 
 /** Parse and validate NOONIEN_SCOPE: safe and bounded like a node id. */
 export function parseScopeName(value: string | undefined): string {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return DEFAULT_SCOPE
   }
   if (!isSafeNodeId(trimmed)) {

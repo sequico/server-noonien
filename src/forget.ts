@@ -6,6 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { cliActor, currentAuthoringContext, withAuthoringContext } from "./actor.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "./blobs.js"
 import { createBackend, loadConfig } from "./config.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { readAllExportMarkers } from "./export-store.js"
 import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.js"
 import { foldState } from "./graph/fold.js"
@@ -753,7 +754,7 @@ export async function enforceRetentionForGraph(
   now: Date = new Date(),
 ): Promise<{ readonly markers: number; readonly facts: number }> {
   const env = effectiveEnv(source)
-  if (env["NOONIEN_RETENTION"]?.trim() !== "enforce") {
+  if (nonEmptyTrimmed(env["NOONIEN_RETENTION"]) !== "enforce") {
     return { markers: 0, facts: 0 }
   }
   const ops = await graph.readOperations()

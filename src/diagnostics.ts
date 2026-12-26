@@ -10,6 +10,7 @@
  */
 
 import { currentAuthoringContext } from "./actor.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { describe } from "./errors.js"
 import { effectiveEnv } from "./settings.js"
 
@@ -69,7 +70,7 @@ export function logStructured(
   fields: Readonly<Record<string, unknown>> = {},
   level: "info" | "warn" | "error" = "info",
 ): void {
-  if (effectiveEnv(process.env)["NOONIEN_LOG"]?.trim().toLowerCase() === "json") {
+  if (nonEmptyTrimmed(effectiveEnv(process.env)["NOONIEN_LOG"])?.toLowerCase() === "json") {
     process.stderr.write(
       `${JSON.stringify({ ts: new Date().toISOString(), level, event, ...fields })}\n`,
     )

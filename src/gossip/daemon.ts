@@ -827,8 +827,8 @@ function parseLocalListen(raw: string | undefined): {
   readonly host: string
   readonly port: number
 } {
-  const value = raw?.trim()
-  if (value === undefined || value === "") {
+  const value = nonEmptyTrimmed(raw)
+  if (value === undefined) {
     return { host: "127.0.0.1", port: 0 }
   }
   const index = value.lastIndexOf(":")

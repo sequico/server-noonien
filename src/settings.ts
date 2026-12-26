@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node
 import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
 import { isRecord } from "./canonical.js"
-import { parseBooleanToken } from "./env.js"
+import { nonEmptyTrimmed, parseBooleanToken } from "./env.js"
 import { describe } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
 import { expandPath, homeDirectory } from "./paths.js"
@@ -571,13 +571,10 @@ function legacySettingEnvEntries(source: NodeJS.ProcessEnv): Map<string, string>
 export function configFilePath(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const explicit = env["NOONIEN_CONFIG_FILE"]
   if (explicit !== undefined) {
-    const trimmed = explicit.trim()
-    if (trimmed === "") {
-      return undefined
-    }
-    return expandPath(trimmed, env)
+    const trimmed = nonEmptyTrimmed(explicit)
+    return trimmed === undefined ? undefined : expandPath(trimmed, env)
   }
-  const base = env["XDG_CONFIG_HOME"]?.trim() || join(homeDirectory(env), ".config")
+  const base = nonEmptyTrimmed(env["XDG_CONFIG_HOME"]) ?? join(homeDirectory(env), ".config")
   return join(base, "noonien", "config.json")
 }
 

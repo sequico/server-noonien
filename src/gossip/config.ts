@@ -250,11 +250,12 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
 
 /** Parse NOONIEND_SCOPES: comma-separated scope names; absent means NOONIEN_SCOPE only. */
 function parseDaemonScopes(value: string | undefined, fallback: string): readonly string[] {
-  if (value === undefined || value.trim() === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return [fallback]
   }
   const scopes: string[] = []
-  for (const name of parseCommaList(value).map(parseScopeName)) {
+  for (const name of parseCommaList(trimmed).map(parseScopeName)) {
     if (!scopes.includes(name)) {
       scopes.push(name)
     }
@@ -276,7 +277,7 @@ function parseDaemonScopes(value: string | undefined, fallback: string): readonl
 function resolveAdvertise(env: NodeJS.ProcessEnv, listenHost: string, listenPort: number): string {
   const wildcard = listenHost === "0.0.0.0" || listenHost === "::" || listenHost === ""
   const advertise =
-    env["NOONIEND_ADVERTISE"]?.trim() ||
+    nonEmptyTrimmed(env["NOONIEND_ADVERTISE"]) ??
     formatHostPort(wildcard ? hostname() : listenHost, listenPort)
   if (!isPeerAddress(advertise)) {
     throw new Error(

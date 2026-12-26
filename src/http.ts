@@ -440,12 +440,9 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   const sourceEnv = options.env ?? process.env
   migrateLegacySettings(sourceEnv, { allowDefaultPath: sourceEnv["XDG_CONFIG_HOME"] !== undefined })
   let env = effectiveEnv(sourceEnv)
-  const host = options.host ?? (env["NOONIEN_HTTP_HOST"]?.trim() || HTTP_DEFAULT_HOST)
-  const port =
-    options.port ??
-    (env["NOONIEN_HTTP_PORT"] === undefined || env["NOONIEN_HTTP_PORT"].trim() === ""
-      ? HTTP_DEFAULT_PORT
-      : Number(env["NOONIEN_HTTP_PORT"]))
+  const host = options.host ?? nonEmptyTrimmed(env["NOONIEN_HTTP_HOST"]) ?? HTTP_DEFAULT_HOST
+  const rawPort = nonEmptyTrimmed(env["NOONIEN_HTTP_PORT"])
+  const port = options.port ?? (rawPort === undefined ? HTTP_DEFAULT_PORT : Number(rawPort))
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`NOONIEN_HTTP_PORT must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
   }

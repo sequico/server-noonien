@@ -7,6 +7,7 @@ import { currentAuthoringContext, type OperationActor } from "../actor.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
 import { canonicalDigest, compareStrings } from "../canonical.js"
 import { describe, warn } from "../diagnostics.js"
+import { nonEmptyTrimmed } from "../env.js"
 import { isIsoTimestamp, parseIsoTimestamp } from "../iso.js"
 import type { Metrics } from "../metrics.js"
 import { assertQuotaForDrafts } from "../quota.js"
@@ -1249,7 +1250,7 @@ export class MemoryGraph {
     // so they run outside `this.run` to avoid waiting on the pass that called them.
     const { applyPendingPurgeMarkers, enforceRetentionForGraph } = await import("../forget.js")
     await applyPendingPurgeMarkers(this.env).catch(() => undefined)
-    if (this.env["NOONIEN_RETENTION"]?.trim() === "enforce") {
+    if (nonEmptyTrimmed(this.env["NOONIEN_RETENTION"]) === "enforce") {
       await enforceRetentionForGraph(this, this.env).catch(() => undefined)
     }
     return this.run(async () => {

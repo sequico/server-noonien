@@ -152,7 +152,7 @@ function readBearerSource(env: NodeJS.ProcessEnv): BearerSource {
     parseBearerFile(filePath)
   }
   const single = resolveConfiguredSecret(env["NOONIEN_AUTH_TOKEN"], env, "NOONIEN_AUTH_TOKEN")
-  if (single === undefined || single === "") {
+  if (single === undefined) {
     return filePath === undefined ? {} : { filePath }
   }
   return {
@@ -227,8 +227,7 @@ function bearerVerifier(source: BearerSource): OAuthTokenVerifier {
 /** Resolve the HTTP authentication configuration from the environment at startup. */
 export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthConfig {
   const env = effectiveEnv(source)
-  const trimmedMode = env["NOONIEN_AUTH"]?.trim().toLowerCase()
-  const rawMode = trimmedMode === undefined || trimmedMode === "" ? "off" : trimmedMode
+  const rawMode = nonEmptyTrimmed(env["NOONIEN_AUTH"])?.toLowerCase() ?? "off"
   if (rawMode !== "off" && rawMode !== "bearer") {
     throw new Error(
       `unknown NOONIEN_AUTH ${JSON.stringify(env["NOONIEN_AUTH"])}: expected off or bearer`,

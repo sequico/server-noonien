@@ -8,12 +8,9 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
-## 2.0.1 (2026-12-26)
-
-- **Tool descriptions**: sharpened the listed MCP tool and grouped-extension descriptions — purpose, sibling routing, parameter interactions and failure/transaction behavior — without changing any tool names, schemas or results.
-
 ## 2.0.0 (2026-12-26)
 
+- **Tool descriptions**: sharpened the listed MCP tool and grouped-extension descriptions — purpose, sibling routing, parameter interactions and failure/transaction behavior — without changing any tool names, schemas or results.
 - **Structured JSON settings and migration**: one `version: 2` JSON settings file (`$NOONIEN_CONFIG_FILE`, `$XDG_CONFIG_HOME/noonien/config.json` or `~/.config/noonien/config.json`) is the single runtime source; v1 config and `NOONIEN_*`/`NOONIEND_*`/`MEMORY_FILE_PATH` environment settings migrate automatically on first start with mode `0600` (an existing v1 config file is backed up as `.v1.bak`; an environment-only migration has no config backup), then v1 variables are ignored and reported by `status`/`doctor`. `SIGHUP` or `POST /admin/reload` reapplies the reloadable profile, limits/hygiene, HTTP policy and runtime policy, while storage, identity, compaction/collection, HTTP bind/TLS, `keyFile` and daemon settings need a restart (and `nooniend` has no reload).
 - **Agent-facing embedded help**: complete resource templates with query forms in the server help and field guide, a refusals and troubleshooting section in `memory://guide`, an explicit statement that live tool schemas are the per-field contract, and parity tests over CLI commands, tools/actions, resources and settings. Strict hygiene is documented as a structured limit refusal, and the `set_observations` example no longer suggests `confirm` applies to a new value.
 - **Documentation accuracy**: corrected security, migration, backup/restore, tool/result, protocol, CLI and operations guidance across `README.md` and `docs/`, standardized client snippet entry names and config paths, verified Cursor deeplink and VS Code CLI snippets in tests, and aligned `noonien doctor` wording with its optional derived-checkpoint refresh.

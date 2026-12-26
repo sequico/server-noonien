@@ -31,8 +31,11 @@ import type {
 import { findIdempotencyConflicts, foldOperations, foldOperationsAt, foldState } from "./fold.js"
 import type { IdempotencyRecord, Operation, OperationDraft, Stamp } from "./operations.js"
 import {
+  annotationDraft,
+  attachmentDraft,
   compareOperations,
   compareStamps,
+  confirmationDraft,
   describeElement,
   elementGroup,
   hlcPhysicalMs,
@@ -3181,16 +3184,7 @@ export class MemoryGraph {
             `Observation ${JSON.stringify(input.content)} not found on entity ${JSON.stringify(input.entityName)}`,
           )
         }
-        await this.commit([
-          {
-            type: "observation.attachment",
-            entityName: input.entityName,
-            content: input.content,
-            hash: input.hash,
-            mime: input.mime,
-            ...(input.name === undefined ? {} : { name: input.name }),
-          },
-        ])
+        await this.commit([attachmentDraft(input.entityName, input.content, input)])
       },
     )
   }
@@ -4295,26 +4289,18 @@ function metadataCopyDrafts(
     return
   }
   if (entry.source !== undefined || entry.expiresAt !== undefined) {
-    drafts.push({
-      type: "observation.annotate",
-      entityName: toEntity,
-      content: toContent,
-      ...(entry.source === undefined ? {} : { source: entry.source }),
-      ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }),
-    })
+    drafts.push(
+      annotationDraft(toEntity, toContent, {
+        source: entry.source,
+        expiresAt: entry.expiresAt,
+      }),
+    )
   }
   if (entry.confirmedAt !== undefined) {
-    drafts.push({ type: "observation.confirm", entityName: toEntity, content: toContent })
+    drafts.push(confirmationDraft(toEntity, toContent))
   }
   for (const attachment of entry.attachments ?? []) {
-    drafts.push({
-      type: "observation.attachment",
-      entityName: toEntity,
-      content: toContent,
-      hash: attachment.hash,
-      mime: attachment.mime,
-      ...(attachment.name === undefined ? {} : { name: attachment.name }),
-    })
+    drafts.push(attachmentDraft(toEntity, toContent, attachment))
   }
   const byContent = metadata.get(toEntity) ?? new Map<string, ObservationMetadataView>()
   byContent.set(toContent, {
@@ -4365,22 +4351,20 @@ function planObservationSet(
   ])
   const action = owned.length === 0 ? "added" : drafts.length > opening ? "replaced" : "unchanged"
   const hasAnnotation = entry.source !== undefined || entry.expiresAt !== undefined
-  const annotationDraft = (): OperationDraft => ({
-    type: "observation.annotate",
-    entityName: entry.entityName,
-    content,
-    ...(entry.source === undefined ? {} : { source: entry.source }),
-    ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }),
-  })
+  const metadataDraft = (): OperationDraft =>
+    annotationDraft(entry.entityName, content, {
+      source: entry.source,
+      expiresAt: entry.expiresAt,
+    })
   if (action === "unchanged") {
     let confirmed = false
     let metadataUpdated = false
     if (entry.confirm === true) {
-      drafts.push({ type: "observation.confirm", entityName: entry.entityName, content })
+      drafts.push(confirmationDraft(entry.entityName, content))
       confirmed = true
     }
     if (hasAnnotation) {
-      drafts.push(annotationDraft())
+      drafts.push(metadataDraft())
       metadataUpdated = true
     }
     return {
@@ -4393,7 +4377,7 @@ function planObservationSet(
     }
   }
   if (hasAnnotation) {
-    drafts.push(annotationDraft())
+    drafts.push(metadataDraft())
   }
   return {
     entityName: entry.entityName,

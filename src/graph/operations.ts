@@ -380,6 +380,91 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 /** An operation targeting one element before the local node stamps the envelope. */
 export type OperationDraft = DistributiveOmit<Operation, EnvelopeKey>
 
+export type ObservationMetadataField = "annotation" | "confirmation" | "attachment"
+
+export interface LogicalStampFields {
+  readonly at?: string | undefined
+  readonly by?: string | undefined
+}
+
+export interface AnnotationFields extends LogicalStampFields {
+  readonly source?: string | undefined
+  readonly expiresAt?: string | undefined
+}
+
+export interface AttachmentFields extends LogicalStampFields {
+  readonly hash: string
+  readonly mime: string
+  readonly name?: string | undefined
+}
+
+/** Build one observation annotation draft with the optional logical stamp fields. */
+export function annotationDraft(
+  entityName: string,
+  content: string,
+  fields: AnnotationFields = {},
+): OperationDraft {
+  return {
+    type: "observation.annotate",
+    entityName,
+    content,
+    ...(fields.source === undefined ? {} : { source: fields.source }),
+    ...(fields.expiresAt === undefined ? {} : { expiresAt: fields.expiresAt }),
+    ...(fields.at === undefined ? {} : { at: fields.at }),
+    ...(fields.by === undefined ? {} : { by: fields.by }),
+  }
+}
+
+/** Build one observation confirmation draft with the optional logical stamp fields. */
+export function confirmationDraft(
+  entityName: string,
+  content: string,
+  fields: LogicalStampFields = {},
+): OperationDraft {
+  return {
+    type: "observation.confirm",
+    entityName,
+    content,
+    ...(fields.at === undefined ? {} : { at: fields.at }),
+    ...(fields.by === undefined ? {} : { by: fields.by }),
+  }
+}
+
+/** Build one observation attachment draft with the optional logical stamp fields. */
+export function attachmentDraft(
+  entityName: string,
+  content: string,
+  fields: AttachmentFields,
+): OperationDraft {
+  return {
+    type: "observation.attachment",
+    entityName,
+    content,
+    hash: fields.hash,
+    mime: fields.mime,
+    ...(fields.name === undefined ? {} : { name: fields.name }),
+    ...(fields.at === undefined ? {} : { at: fields.at }),
+    ...(fields.by === undefined ? {} : { by: fields.by }),
+  }
+}
+
+/** Build one per-field observation metadata clear draft. */
+export function metadataClearDraft(
+  entityName: string,
+  content: string,
+  field: ObservationMetadataField,
+  fields: LogicalStampFields = {},
+): OperationDraft {
+  return {
+    type: "observation.metadata.clear",
+    entityName,
+    content,
+    fields: [field],
+    ...(fields.at === undefined ? {} : { at: fields.at }),
+    ...(fields.by === undefined ? {} : { by: fields.by }),
+  }
+}
+
 /**
  * The occurrence ordinal used for an `observation.delete` element key.
  * An observation delete is content-level — it removes every occurrence, like the

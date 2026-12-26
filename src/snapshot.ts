@@ -14,8 +14,12 @@ import {
 } from "./graph/fold.js"
 import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
 import {
+  annotationDraft,
+  attachmentDraft,
   compareStamps,
+  confirmationDraft,
   isPurgeDigestKind,
+  metadataClearDraft,
   namesIn,
   observationContentKey,
   relationKey,
@@ -835,15 +839,14 @@ export function planRestoreDrafts(
     if (!shouldReplayMetadata(obsKey, "annotation", live, entry.at, entry.by)) {
       continue
     }
-    drafts.push({
-      type: "observation.annotate",
-      entityName: entry.entityName,
-      content: entry.content,
-      ...(entry.source === undefined ? {} : { source: entry.source }),
-      ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }),
-      at: entry.at,
-      by: entry.by,
-    })
+    drafts.push(
+      annotationDraft(entry.entityName, entry.content, {
+        source: entry.source,
+        expiresAt: entry.expiresAt,
+        at: entry.at,
+        by: entry.by,
+      }),
+    )
     metadataReplayed += 1
   }
   for (const entry of metadata.confirmations) {
@@ -852,13 +855,7 @@ export function planRestoreDrafts(
     if (!shouldReplayMetadata(obsKey, "confirmation", live, entry.at, entry.by)) {
       continue
     }
-    drafts.push({
-      type: "observation.confirm",
-      entityName: entry.entityName,
-      content: entry.content,
-      at: entry.at,
-      by: entry.by,
-    })
+    drafts.push(confirmationDraft(entry.entityName, entry.content, { at: entry.at, by: entry.by }))
     metadataReplayed += 1
   }
   for (const entry of metadata.attachments) {
@@ -867,16 +864,15 @@ export function planRestoreDrafts(
     if (!shouldReplayMetadata(obsKey, "attachment", live, entry.at, entry.by)) {
       continue
     }
-    drafts.push({
-      type: "observation.attachment",
-      entityName: entry.entityName,
-      content: entry.content,
-      hash: entry.hash,
-      mime: entry.mime,
-      ...(entry.name === undefined ? {} : { name: entry.name }),
-      at: entry.at,
-      by: entry.by,
-    })
+    drafts.push(
+      attachmentDraft(entry.entityName, entry.content, {
+        hash: entry.hash,
+        mime: entry.mime,
+        ...(entry.name === undefined ? {} : { name: entry.name }),
+        at: entry.at,
+        by: entry.by,
+      }),
+    )
     metadataReplayed += 1
   }
   for (const entry of metadata.clears) {
@@ -917,14 +913,12 @@ export function planRestoreDrafts(
     if (liveValue !== undefined && !logicalNewer(entry.at, entry.by, liveValue.at, liveValue.by)) {
       continue
     }
-    drafts.push({
-      type: "observation.metadata.clear",
-      entityName: entry.entityName,
-      content: entry.content,
-      fields: [entry.field],
-      at: entry.at,
-      by: entry.by,
-    })
+    drafts.push(
+      metadataClearDraft(entry.entityName, entry.content, entry.field, {
+        at: entry.at,
+        by: entry.by,
+      }),
+    )
     metadataReplayed += 1
   }
   // F12 conflict settles, F28 aliases, F18 purge.

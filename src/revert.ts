@@ -11,9 +11,13 @@ import {
 } from "./graph/fold.js"
 import { type MemoryGraph, PreconditionFailedError, type PreconditionSpec } from "./graph/graph.js"
 import {
+  annotationDraft,
+  attachmentDraft,
   compareOperations,
+  confirmationDraft,
   hlcPhysicalMs,
   isGraphOperation,
+  metadataClearDraft,
   namesIn,
   type Operation,
   type OperationDraft,
@@ -80,13 +84,12 @@ function emitAnnotation(
   entry: ObservationMetadataView | undefined,
 ): void {
   if (hasAnnotation(entry)) {
-    drafts.push({
-      type: "observation.annotate",
-      entityName,
-      content,
-      ...(entry?.source === undefined ? {} : { source: entry.source }),
-      ...(entry?.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }),
-    })
+    drafts.push(
+      annotationDraft(entityName, content, {
+        source: entry?.source,
+        expiresAt: entry?.expiresAt,
+      }),
+    )
   }
 }
 
@@ -97,7 +100,7 @@ function emitConfirmation(
   entry: ObservationMetadataView | undefined,
 ): void {
   if (entry?.confirmedAt !== undefined) {
-    drafts.push({ type: "observation.confirm", entityName, content })
+    drafts.push(confirmationDraft(entityName, content))
   }
 }
 
@@ -108,14 +111,7 @@ function emitAttachments(
   entry: ObservationMetadataView | undefined,
 ): void {
   for (const attachment of entry?.attachments ?? []) {
-    drafts.push({
-      type: "observation.attachment",
-      entityName,
-      content,
-      hash: attachment.hash,
-      mime: attachment.mime,
-      ...(attachment.name === undefined ? {} : { name: attachment.name }),
-    })
+    drafts.push(attachmentDraft(entityName, content, attachment))
   }
 }
 
@@ -128,34 +124,19 @@ function emitMetadataDiff(
 ): void {
   if (annotationOf(currentEntry) !== annotationOf(targetEntry)) {
     if (hasAnnotation(currentEntry)) {
-      drafts.push({
-        type: "observation.metadata.clear",
-        entityName,
-        content,
-        fields: ["annotation"],
-      })
+      drafts.push(metadataClearDraft(entityName, content, "annotation"))
     }
     emitAnnotation(drafts, entityName, content, targetEntry)
   }
   if (confirmationOf(currentEntry) !== confirmationOf(targetEntry)) {
     if (currentEntry?.confirmedAt !== undefined) {
-      drafts.push({
-        type: "observation.metadata.clear",
-        entityName,
-        content,
-        fields: ["confirmation"],
-      })
+      drafts.push(metadataClearDraft(entityName, content, "confirmation"))
     }
     emitConfirmation(drafts, entityName, content, targetEntry)
   }
   if (attachmentsOf(currentEntry) !== attachmentsOf(targetEntry)) {
     if ((currentEntry?.attachments ?? []).length > 0) {
-      drafts.push({
-        type: "observation.metadata.clear",
-        entityName,
-        content,
-        fields: ["attachment"],
-      })
+      drafts.push(metadataClearDraft(entityName, content, "attachment"))
     }
     emitAttachments(drafts, entityName, content, targetEntry)
   }

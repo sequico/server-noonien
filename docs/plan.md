@@ -185,10 +185,10 @@ on a specific provider.
   than a single-round one.
 - **Digest at or above a threshold, with the full list below it** — at or above
   `daemon.digestMinShards` the daemon exchanges a fixed-size digest (a Merkle root over 16
-  buckets of `node → (maxSeq, generation)`) and fetches only the differing buckets, so per-round
-  metadata is O(buckets) rather than one summary per shard; below it the plain list is cheaper and
-  is used. The `digest` capability in `/info` is additive, so a peer without it keeps the plain list
-  and a mixed mesh never breaks. `daemon.channels` can move membership onto its own channel, so
+  buckets of `node → (count, maxSeq, generation)`) and fetches only the differing buckets, so
+  per-round metadata is O(buckets) rather than one summary per shard; below it the plain list is
+  cheaper and is used. The `digest` capability in `/info` is additive, so a peer without it keeps
+  the plain list and a mixed mesh never breaks. `daemon.channels` can move membership onto its own channel, so
   the full peer list is not piggybacked on every data exchange.
 - **Membership as a gossiped CRDT; no SWIM, Consul, etcd or mDNS** — the live peer set is an LWW-set
   propagated over the same channel with suspect/timeout liveness and an inbound rule — a caller whose
@@ -304,8 +304,10 @@ legacy result shape. `read_graph` and
 Two decisions shape this surface:
 
 - **A better search is an action beside the nine, never a change to them.** `noonien_find` action
-  `find_nodes` matches every word as a prefix and ranks the results; `search_nodes` stays the
-  literal substring, and neither contains the other.
+  `find_nodes` ranks BM25 matches over analyzed words and word prefixes (Unicode tokenization,
+  accent stripping and CJK segmentation) with a bounded language-neutral trigram fallback when BM25
+  finds no eligible entity; `search_nodes` stays the literal substring, and neither contains the
+  other.
 - **A conflict is settled by a fresh stamp, not by re-creating.** A create of what already exists is
   skipped and a delete already in the log changes nothing, so `noonien_decide` action
   `resolve_conflict` writes the operation drafts directly and reports `changed: false` where the
@@ -368,8 +370,8 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
   HTTP service — health, info, digest, coverage, ops, snapshots, blobs, sync, peers, status, graph,
   metrics and watermark routes — and over TLS with per-peer certificates.
 - `npm run docs:check` keeps every registered tool, resource template, CLI command, capability,
-  route, environment variable and client id aligned with the code and checks relative links and
-  anchors; `npm run test` verifies that the client snippets equal the shipped setup snippets.
+  route, setting environment variable and client id aligned with the code and checks relative links
+  and anchors; `npm run test` verifies that the client snippets equal the shipped setup snippets.
 
 ## Documentation
 

@@ -107,8 +107,10 @@ cleanup operations are allowed. `memory://quota` and `noonien quota [--json]` sh
   rewriting them locally.
 - `noonien doctor [--json]` is read-only on store data and reports corrupt locations, orphan
   relations, incomplete transactions, idempotency conflicts, unmoved shards, checkpoint status,
-  hygiene findings and warnings; it exits `1` on any defect. On the first v2 invocation with
-  legacy settings, automatic v1 settings migration still writes the config file once.
+  hygiene findings and warnings; it exits `1` on parse errors, torn lines, orphan relations,
+  incomplete transactions or idempotency conflicts (unmoved shards, hygiene findings and warnings
+  do not change the exit status). On the first v2 invocation with legacy settings, automatic v1
+  settings migration still writes the config file once.
 
 ## Revert, sessions and audit
 

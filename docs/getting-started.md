@@ -278,10 +278,12 @@ See [Scopes and deployment](scopes.md).
   restart with the unchanged file is a no-op.
 - **Manual import**: `noonien import ./memory.jsonl` imports the same format
   online; `noonien restore snapshot.json` restores a versioned snapshot.
-- **Upgrade from 1.x**: no shard move is needed; run `noonien upgrade --check`
-  then `noonien upgrade`. Surviving deprecated flat extension names still work
-  but new clients should call the grouped tools; see [Migration](migration.md)
-  for the removed 1.x additions.
+- **Upgrade from 1.x**: update the package first
+  (`npm install -g server-noonien@latest`), restart the server, then run
+  `noonien upgrade --check` and `noonien upgrade`; no shard move is needed.
+  Surviving deprecated flat extension names still work but new clients should
+  call the grouped tools; see [Migration](migration.md) for the ordered
+  procedure and the removed 1.x additions.
 
 ## Everyday checks
 

@@ -865,8 +865,6 @@ export const TOOL_SCHEMAS = {
   },
 } as const
 
-export type ToolSchemaName = keyof typeof TOOL_SCHEMAS
-
 export function toolSchemaFor(name: string): {
   readonly inputSchema: unknown
   readonly outputSchema: unknown

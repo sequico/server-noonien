@@ -97,7 +97,6 @@ export const IdempotencyRecordSchema = z.object({
   createdAt: canonicalTimestamp().optional(),
 })
 
-export type TransactionTag = z.infer<typeof TransactionSchema>
 export type IdempotencyRecord = z.infer<typeof IdempotencyRecordSchema>
 
 const envelope = {

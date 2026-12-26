@@ -155,7 +155,6 @@ export const ReceiveResultSchema = z.object({
   maxSeq: z.number().int(),
 })
 
-export type PeerEntryDto = z.infer<typeof PeerEntrySchema>
 export type PeerInfoDto = z.infer<typeof PeerInfoSchema>
 export type ShardSummaryDto = z.infer<typeof ShardSummarySchema>
 export type DigestDto = z.infer<typeof DigestSchema>

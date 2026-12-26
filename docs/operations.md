@@ -115,9 +115,11 @@ cleanup operations are allowed. `memory://quota` and `noonien quota [--json]` sh
 ## Revert, sessions and audit
 
 Every operation may carry an `actor` and a `session` envelope. Stdio/stateful HTTP/CLI use
-their transport or invocation session (CLI `--session <id>` overrides); stateless 2026 HTTP takes
-`x-noonien-session` or `_meta["io.noonien/session"]`, defaulting to a fresh id per request
-(a hint longer than 256 characters or containing control characters is ignored).
+their transport or invocation session (CLI invocations get a fresh session); stateless 2026 HTTP
+takes `x-noonien-session` or `_meta["io.noonien/session"]`, defaulting to a fresh id per request
+(a hint longer than 256 characters or containing control characters is ignored). On the CLI,
+`--session <id>` filters `audit` and selects the target of a session `revert`; the inverse
+operations of a session revert get a fresh CLI session.
 `noonien_find` action `read_history` accepts `session`, `noonien audit --session <id>` shows the same operations, and
 `noonien revert --entity <name> --to <version|ISO>` or `--session <id> [--node <id>]` plans the
 inverse batch (dry-run by default; `--apply` writes it). Entity revert restores observations,

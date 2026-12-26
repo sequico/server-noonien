@@ -456,10 +456,12 @@ noonien revert --session <id> --apply
 ```
 
 Operations carry actor and session envelopes: CLI invocations get a fresh
-session (override `--session`), stdio captures clientInfo as an advisory actor,
-HTTP records the authenticated subject, and stateless modern HTTP takes
-`x-noonien-session` or `_meta["io.noonien/session"]`. Revert plans an inverse
-batch under an atomic precondition; dry-run exits 1 when changes are pending.
+session; on `audit`, `--session` filters the trail, and on `revert` it selects
+the target session while the inverse operations get a fresh CLI session. Stdio
+captures clientInfo as an advisory actor, HTTP records the authenticated
+subject, and stateless modern HTTP takes `x-noonien-session` or
+`_meta["io.noonien/session"]`. Revert plans an inverse batch under an atomic
+precondition; dry-run exits 1 when changes are pending.
 
 ## Monitoring
 

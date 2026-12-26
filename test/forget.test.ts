@@ -458,7 +458,7 @@ describe("F18 verified deletion and retention", () => {
 
   it("defers unreferenced blob collection to the daemon when it owns the directory", async () => {
     const directory = await tempDirectory()
-    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1", NOONIEN_GC: "true" }
     const graph = createMemoryGraph(env)
     await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["secret: y"] }])
     const store = graph.blobStore()
@@ -477,6 +477,35 @@ describe("F18 verified deletion and retention", () => {
       JSON.stringify({ nb: { lastSeen: Date.now(), shards: {} } }),
     )
     const report = await applyForget(env, [{ kind: "content", content: "secret: y" }])
+    expect(await store.get(blob.hash)).toBeDefined()
+    const ack = collectPurgeState(
+      await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
+    ).acks.get(purgeAckKey(report.markerId, "n1"))
+    expect(ack?.blobs).toEqual([])
+  })
+
+  it("leaves blobs uncollected when gc is contradicted by a peer's shard", async () => {
+    const directory = await tempDirectory()
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1", NOONIEN_GC: "true" }
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["secret: z"] }])
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(
+      new TextEncoder().encode("contradicted blob"),
+      "text/plain",
+      "z.txt",
+    )
+    await graph.attachBlob({
+      entityName: "Ada",
+      content: "secret: z",
+      hash: blob.hash,
+      mime: blob.mime,
+    })
+    await new FileBackend(directory).append("peer.jsonl", "")
+    const report = await applyForget(env, [{ kind: "content", content: "secret: z" }])
     expect(await store.get(blob.hash)).toBeDefined()
     const ack = collectPurgeState(
       await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
@@ -561,6 +590,8 @@ describe("F18 verified deletion and retention", () => {
         (operation) => operation.type === "purge.marker" || operation.type === "purge.ack",
       ),
     ).toBe(false)
+    const baseText = await readFile(join(directory, "n1.jsonl"), "utf8")
+    expect(baseText).not.toContain("ttl: old")
   })
 
   it("keeps purge status pending when the daemon knowledge file is unreadable", async () => {

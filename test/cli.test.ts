@@ -404,6 +404,26 @@ describe("noonien repair", () => {
   })
 })
 
+describe("noonien blob gc", () => {
+  it("refuses file collection in a daemon-owned or peer-contradicted directory", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("orphan"), "text/plain", "x.txt")
+    const gcEnv = env(directory, { NOONIEN_GC: "true", NOONIEN_BLOB_GRACE: "0" })
+    await writeFile(join(directory, ".nooniend-peers.json"), "{}")
+    await expect(runCliCaptured(["blob", "gc"], gcEnv)).rejects.toThrow(/daemon/)
+    expect(await store.get(blob.hash)).toBeDefined()
+    await rm(join(directory, ".nooniend-peers.json"))
+    await writeFile(join(directory, "peer.jsonl"), "")
+    await expect(runCliCaptured(["blob", "gc"], gcEnv)).rejects.toThrow(/another node's shard/)
+    expect(await store.get(blob.hash)).toBeDefined()
+  })
+})
+
 describe("noonien compact", () => {
   it("stamps the compaction marker with the CLI actor and session", async () => {
     const directory = await tempDirectory()

@@ -1614,10 +1614,16 @@ export async function runCli(
           if (sub === "gc") {
             const graph = createMemoryGraph()
             const referenced = new Set(await graph.referencedBlobs())
-            if (config.backend === "file" && config.collect !== true) {
-              throw new Error(
-                "blob gc refuses orphan collection on a file store unless gc: true in the settings file declares this node the sole writer",
+            if (config.backend === "file") {
+              const decision = await collectionDecision(
+                config,
+                new ShardLog(backend, config.nodeId),
               )
+              if (!decision.allowed) {
+                throw new Error(
+                  `blob gc refuses orphan collection on a file store: ${decision.reason}`,
+                )
+              }
             }
             const removed = await store.collect(referenced, { dryRun: values["dry-run"] === true })
             process.stdout.write(

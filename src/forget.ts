@@ -5,7 +5,7 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { cliActor, currentAuthoringContext, withAuthoringContext } from "./actor.js"
 import { BlobStore, blobLimitsFromEnv, isBlobHash, referencedBlobHashes } from "./blobs.js"
-import { createBackend, loadConfig } from "./config.js"
+import { collectionDecision, createBackend, loadConfig } from "./config.js"
 import { nonEmptyTrimmed } from "./env.js"
 import { readAllExportMarkers } from "./export-store.js"
 import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.js"
@@ -462,16 +462,11 @@ export async function applyForget(
     const remaining = foldState(remainingOps)
     const referenced = new Set(referencedBlobHashes(remaining))
     const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
-    const scopeDirectory = resolveScopeDirectory(config.directory, config.scope)
-    const daemonOwnsStore = config.backend === "file" && (await hasPeerKnowledge(scopeDirectory))
-    const localBlobCollection =
-      config.backend === "memory" ||
-      (config.backend === "file" && !daemonOwnsStore && config.collect)
-    const erasedBlobs = localBlobCollection
+    const blobCollectionAllowed =
+      config.backend !== "file" || (await collectionDecision(config, log)).allowed
+    const erasedBlobs = blobCollectionAllowed
       ? await blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
-      : config.backend === "s3"
-        ? await blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
-        : []
+      : []
     const ackDraft: OperationDraft = {
       type: "purge.ack",
       markerId,

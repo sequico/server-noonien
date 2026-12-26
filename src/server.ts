@@ -1329,12 +1329,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     if (target === undefined) {
       return next(request, ctx)
     }
-    const args =
-      typeof params.arguments === "object" &&
-      params.arguments !== null &&
-      !Array.isArray(params.arguments)
-        ? (params.arguments as Record<string, unknown>)
-        : {}
+    const args = isRecord(params.arguments) ? params.arguments : {}
     const rewritten = {
       ...request,
       params: {
@@ -1344,15 +1339,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
       },
     } as typeof request
     const result = await next(rewritten, ctx)
-    if (typeof result === "object" && result !== null && "structuredContent" in result) {
-      const structured = (result as { structuredContent?: unknown }).structuredContent
-      if (
-        typeof structured === "object" &&
-        structured !== null &&
-        !Array.isArray(structured) &&
-        (structured as { action?: unknown }).action === target.action
-      ) {
-        const { action: _drop, ...rest } = structured as Record<string, unknown>
+    if (isRecord(result) && "structuredContent" in result) {
+      const structured = result["structuredContent"]
+      if (isRecord(structured) && structured["action"] === target.action) {
+        const { action: _drop, ...rest } = structured
         return { ...result, structuredContent: rest } as typeof result
       }
     }

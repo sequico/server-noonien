@@ -85,7 +85,7 @@ The package is designed to be usable without these files:
 `npm run docs:check` verifies that the README tables and `noonien help` list
 the registered tools and CLI commands, the README lists the registered resource
 templates, the protocol document covers the wire routes, the configuration
-documents cover every environment variable read by the code, the client ids
-from the single clients table agree with `docs/clients.md`, and every relative
-Markdown link and anchor resolves. `npm run test` verifies that the client
-snippets equal the shipped setup snippets. The same checks run in CI.
+documents cover every setting environment variable read by the code, the client
+ids from the single clients table agree with `docs/clients.md`, and every
+relative Markdown link and anchor resolves. `npm run test` verifies that the
+client snippets equal the shipped setup snippets. The same checks run in CI.

@@ -105,11 +105,17 @@ for (const template of resourceTemplates) {
 }
 
 // 3. Environment variables: code (including dynamic TLS prefixes) vs configuration.md.
+const settingsSource = readFileSync(join(root, "src", "settings.ts"), "utf8")
 const codeVars = new Set(
-  [...allSource.matchAll(/["']((?:NOONIEN|NOONIEND)_[A-Z0-9_]+)["']/g)]
+  [...allSource.matchAll(/["']((?:NOONIEN|NOONIEND)_[A-Z0-9_]+|MEMORY_FILE_PATH)["']/g)]
     .map((match) => match[1])
     .filter((name) => !name.endsWith("_")),
 )
+for (const match of settingsSource.matchAll(/\benv:\s*"([A-Z0-9_]+)"/g)) {
+  if (match[1] !== undefined) {
+    codeVars.add(match[1])
+  }
+}
 for (const match of allSource.matchAll(/tlsPolicyFromEnv\([^,]+,\s*"([A-Z0-9_]+)"\)/g)) {
   if (match[1] !== undefined) {
     codeVars.add(`${match[1]}_MIN_VERSION`)
@@ -117,12 +123,14 @@ for (const match of allSource.matchAll(/tlsPolicyFromEnv\([^,]+,\s*"([A-Z0-9_]+)
   }
 }
 const docVars = new Set(
-  [...configDocs.matchAll(/`((?:NOONIEN|NOONIEND)_[A-Z0-9_]+)`/g)].map((m) => m[1]),
+  [...configDocs.matchAll(/`((?:NOONIEN|NOONIEND)_[A-Z0-9_]+|MEMORY_FILE_PATH)`/g)].map(
+    (m) => m[1],
+  ),
 )
 for (const name of codeVars) {
   if (!configDocs.includes(name)) {
     fail(
-      `environment variable ${name} is read by the code but not documented in docs/configuration.md or docs/configuration-env.md`,
+      `setting environment variable ${name} is read by the code but not documented in docs/configuration.md or docs/configuration-env.md`,
     )
   }
 }
@@ -139,7 +147,9 @@ for (const name of docVars) {
 // README configuration variables must not drift away from the reference.
 const readmeConfig = section(readme, "## Configuration", "## How it works")
 const readmeVars = new Set(
-  [...readmeConfig.matchAll(/`((?:NOONIEN|NOONIEND)_[A-Z0-9_]+)`/g)].map((m) => m[1]),
+  [...readmeConfig.matchAll(/`((?:NOONIEN|NOONIEND)_[A-Z0-9_]+|MEMORY_FILE_PATH)`/g)].map(
+    (m) => m[1],
+  ),
 )
 for (const name of readmeVars) {
   if (!docVars.has(name) && !configDocs.includes(name)) {

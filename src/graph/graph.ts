@@ -1163,6 +1163,7 @@ export class MemoryGraph {
       }
       const active = { id: txId, dryRun, canTransaction, draftCount: 0 }
       this.activeWrite = active
+      const rollbackActions = currentAuthoringContext()?.rollbackActions ?? []
       try {
         const context = currentAuthoringContext()
         const result = await withAuthoringContext(
@@ -1175,6 +1176,13 @@ export class MemoryGraph {
         if (dryRun) {
           if (canTransaction) {
             this.log.abortTransaction?.()
+          }
+          for (const rollback of rollbackActions.splice(0).reverse()) {
+            try {
+              await rollback()
+            } catch (rollbackError) {
+              warn(`rollback failed: ${describe(rollbackError)}`)
+            }
           }
           return result
         }
@@ -1194,10 +1202,18 @@ export class MemoryGraph {
           })
         }
         await this.noteAppended(active.draftCount)
+        rollbackActions.length = 0
         return result
       } catch (error) {
         if (canTransaction) {
           this.log.abortTransaction?.()
+        }
+        for (const rollback of rollbackActions.splice(0).reverse()) {
+          try {
+            await rollback()
+          } catch (rollbackError) {
+            warn(`rollback failed: ${describe(rollbackError)}`)
+          }
         }
         throw error
       } finally {
@@ -3286,6 +3302,20 @@ export class MemoryGraph {
     return new BlobStore(backend, blobLimitsFromEnv(this.env))
   }
 
+  /** Fail unless the entity exists and carries the exact observation content. */
+  async requireObservation(entityName: string, content: string): Promise<void> {
+    const graph = await this.currentGraph()
+    const entity = graph.entities.find((candidate) => candidate.name === entityName)
+    if (entity === undefined) {
+      throw new Error(`Entity with name ${entityName} not found`)
+    }
+    if (!entity.observations.includes(content)) {
+      throw new Error(
+        `Observation ${JSON.stringify(content)} not found on entity ${JSON.stringify(entityName)}`,
+      )
+    }
+  }
+
   /** F32: link a stored blob to an existing observation. */
   async attachBlob(
     input: {
@@ -3300,16 +3330,7 @@ export class MemoryGraph {
     return this.writeTransaction(
       { ...options, request: options.request ?? { action: "attach_blob", ...input } },
       async () => {
-        const graph = await this.currentGraph()
-        const entity = graph.entities.find((candidate) => candidate.name === input.entityName)
-        if (entity === undefined) {
-          throw new Error(`Entity with name ${input.entityName} not found`)
-        }
-        if (!entity.observations.includes(input.content)) {
-          throw new Error(
-            `Observation ${JSON.stringify(input.content)} not found on entity ${JSON.stringify(input.entityName)}`,
-          )
-        }
+        await this.requireObservation(input.entityName, input.content)
         await this.commit([attachmentDraft(input.entityName, input.content, input)])
       },
     )

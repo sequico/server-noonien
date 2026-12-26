@@ -783,7 +783,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   }
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: maps HTTP write headers onto one or many JSON-RPC tool calls
-  const applyWriteHeaders = async (web: Request, request: IncomingMessage): Promise<Request> => {
+  const applyWriteHeaders = async (
+    web: Request,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<Request | undefined> => {
     if (web.method !== "POST") {
       return web
     }
@@ -794,7 +798,15 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     )
     const dryHeader = request.headers["x-dry-run"] ?? request.headers["dry-run"]
     const dryValue = Array.isArray(dryHeader) ? dryHeader[0] : dryHeader
-    const dryRun = dryValue !== undefined && parseFlag(dryValue, false, "dry-run")
+    let dryRun = false
+    if (dryValue !== undefined) {
+      try {
+        dryRun = parseFlag(dryValue, false, "dry-run")
+      } catch (error) {
+        sendJsonError(response, 400, describe(error))
+        return undefined
+      }
+    }
     if (idempotencyKey === undefined && !dryRun) {
       return web
     }
@@ -879,6 +891,10 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     }
     const authInfo = auth.authInfo
     if (url.pathname === "/metrics") {
+      if (method !== "GET" && method !== "HEAD") {
+        sendJsonError(response, 405, "method not allowed")
+        return
+      }
       if (!authInfo.scopes.includes("memory:read")) {
         sendJsonError(response, 403, "memory:read scope required")
         return
@@ -946,7 +962,10 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       }
       throw error
     }
-    const web = await applyWriteHeaders(rawWeb, request)
+    const web = await applyWriteHeaders(rawWeb, request, response)
+    if (web === undefined) {
+      return
+    }
     const legacy = await isLegacyRequest(web, undefined, {
       maxRequestBodySize: SDK_BODY_LIMIT,
     })

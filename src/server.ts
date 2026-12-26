@@ -940,20 +940,48 @@ function registerMemoryToolDefinitions(
       if (data === undefined && hash === undefined) {
         throw new Error("attach_blob requires either data or hash")
       }
+      // Validate the target before storing any bytes, so a refused attachment leaves no
+      // unreferenced blob behind.
+      await graph.requireObservation(entityName, content)
       let meta: BlobMeta
       if (data !== undefined) {
         if (mime === undefined || mime.trim() === "") {
           throw new Error("attach_blob with data requires a mime type")
         }
         const bytes = decodeBlobBase64(data, blobLimitsFromEnv(graph.env).maxBytes)
-        meta =
-          dryRun === true ? store.prepare(bytes, mime, name) : await store.put(bytes, mime, name)
+        const prepared = store.prepare(bytes, mime, name)
+        if (dryRun === true) {
+          meta = prepared
+        } else {
+          const existed = (await store.stat(prepared.hash)) !== undefined
+          try {
+            meta = await store.put(bytes, mime, name)
+          } catch (error) {
+            if (!existed) {
+              await store.delete(prepared.hash).catch(() => false)
+            }
+            throw error
+          }
+          if (!existed) {
+            const hashToDelete = meta.hash
+            currentAuthoringContext()?.rollbackActions?.push(() =>
+              store.delete(hashToDelete).then(() => undefined),
+            )
+          }
+        }
       } else {
-        const existing = await store.stat(hash as string)
+        // Verify the content hash before linking: stat alone trusts the stored name.
+        const existing = await store.get(hash as string)
         if (existing === undefined) {
           throw new Error(`blob ${hash} not found`)
         }
-        meta = name === undefined ? existing : { ...existing, name }
+        const base: BlobMeta = {
+          hash: existing.hash,
+          mime: existing.mime,
+          size: existing.size,
+          ...(existing.name === undefined ? {} : { name: existing.name }),
+        }
+        meta = name === undefined ? base : { ...base, name }
       }
       await graph.attachBlob(
         {
@@ -1675,7 +1703,12 @@ export function createMemoryServer(
     options.subscriptionOwner,
   )
   const guardedNotify: Notifier = (hint) => {
-    if (currentAuthoringContext()?.dryRun === true) {
+    const context = currentAuthoringContext()
+    if (context?.dryRun === true) {
+      return
+    }
+    if (context?.deferredNotifications !== undefined) {
+      context.deferredNotifications.push(hint ?? {})
       return
     }
     notify(hint)
@@ -1723,9 +1756,9 @@ export function createMemoryServer(
     const started = performance.now()
     let outcome = "ok"
     let release: (() => void) | undefined
-    const rawWriteArguments = (
-      effectiveRequest.params as { arguments?: Record<string, unknown> } | undefined
-    )?.arguments
+    const rawArgumentsValue = (effectiveRequest.params as { arguments?: unknown } | undefined)
+      ?.arguments
+    const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
     const officialWrite = OFFICIAL_WRITE_TOOLS.has(tool)
     const requestedDryRun = rawWriteArguments?.["dryRun"] === true
     const writeDryRun = officialWrite && requestedDryRun
@@ -1764,9 +1797,50 @@ export function createMemoryServer(
         release = rateLimiter.acquire(
           `${scope}:${actor.subject ?? actor.client?.name ?? "anonymous"}`,
         )
-        effectiveArguments = (
-          effectiveRequest.params as { arguments?: Record<string, unknown> } | undefined
+        const effectiveArgumentsValue = (
+          effectiveRequest.params as { arguments?: unknown } | undefined
         )?.arguments
+        effectiveArguments = isRecord(effectiveArgumentsValue) ? effectiveArgumentsValue : undefined
+        if (officialWrite && writeIdempotencyKey !== undefined) {
+          const registered = (
+            server as unknown as {
+              _registeredTools?: Record<string, { enabled?: boolean }>
+            }
+          )._registeredTools
+          const handle = registered?.[tool]
+          if (handle === undefined) {
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${tool} not found`)
+          }
+          if (handle.enabled === false) {
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${tool} disabled`)
+          }
+          const schema = (
+            TOOL_SCHEMAS as Record<
+              string,
+              {
+                inputSchema?: {
+                  safeParse(
+                    value: unknown,
+                  ):
+                    | { readonly success: true }
+                    | { readonly success: false; readonly error: { readonly message: string } }
+                }
+              }
+            >
+          )[tool]?.inputSchema
+          const parsed = schema?.safeParse(effectiveArguments ?? {})
+          if (parsed !== undefined && !parsed.success) {
+            outcome = "error"
+            return {
+              content: [
+                textResult(
+                  `Input validation error: Invalid arguments for tool ${tool}: ${parsed.error.message}`,
+                ),
+              ],
+              isError: true,
+            }
+          }
+        }
         let usage:
           | {
               readonly entities: number
@@ -1827,6 +1901,8 @@ export function createMemoryServer(
         throw error
       }
       const signal = (ctx as { mcpReq?: { signal?: AbortSignal } }).mcpReq?.signal
+      const deferredNotifications: MutationHint[] = []
+      const rollbackActions: (() => Promise<void> | void)[] = []
       const result = await withTimeoutAndSignal(
         activeLimits.requestTimeoutMs,
         signal,
@@ -1837,6 +1913,8 @@ export function createMemoryServer(
               ...(options.session === undefined ? {} : { session: options.session }),
               signal: callSignal,
               ...(requestedDryRun ? { dryRun: true } : {}),
+              deferredNotifications,
+              rollbackActions,
               notice: (level, message) => {
                 const log = (
                   ctx as { mcpReq?: { log?: (level: string, data: unknown) => Promise<void> } }
@@ -1869,7 +1947,13 @@ export function createMemoryServer(
       if ((result as { isError?: unknown } | undefined)?.isError === true) {
         outcome = "error"
         logStructured("tool_call_refused", { scope, tool, outcome }, "info", graph.env)
+      } else if (requestedDryRun !== true) {
+        for (const hint of deferredNotifications.splice(0)) {
+          notify(hint)
+        }
       }
+      deferredNotifications.length = 0
+      rollbackActions.length = 0
       const content = (result as { content?: unknown } | undefined)?.content
       if (isReadTool(tool) && Array.isArray(content)) {
         const responseBytes = content.reduce<number>((total, block) => {

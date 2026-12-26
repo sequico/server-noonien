@@ -27,6 +27,10 @@ export interface AuthoringContext {
   readonly stagedWrite?: { readonly log: object; readonly id: string }
   /** Internal: this MCP call is a dry-run, so side effects and notifications stay silent. */
   readonly dryRun?: boolean
+  /** Internal: mutation notifications collected until the enclosing write commits. */
+  readonly deferredNotifications?: unknown[]
+  /** Internal: cleanup actions run when the enclosing write fails or is a dry-run. */
+  readonly rollbackActions?: (() => Promise<void> | void)[]
 }
 
 const storage = new AsyncLocalStorage<AuthoringContext>()

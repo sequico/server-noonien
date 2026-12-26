@@ -97,6 +97,84 @@ describe("explicit configuration reload", () => {
     expect(() => handle.reload()).toThrow(/NOONIEN_PROFILE/)
   })
 
+  it("refuses an idempotent replay of a tool disabled by a profile reload", async () => {
+    const directory = await createTempDirectory("noonien-reload-replay-")
+    directories.push(directory)
+    const file = join(directory, "config.json")
+    const writeConfig = (profile: string, tools?: string[]): Promise<void> =>
+      writeFile(
+        file,
+        JSON.stringify({
+          version: 2,
+          profile,
+          ...(tools === undefined ? {} : { tools }),
+        }),
+        "utf8",
+      )
+    await writeConfig("custom", ["create_entities"])
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: file,
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "reload-replay-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const post = (body: unknown, headers: Record<string, string> = {}): Promise<Response> =>
+      fetch(`${handle.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      })
+    const init = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "reload-replay", version: "0" },
+      },
+    })
+    expect(init.status).toBe(200)
+    await init.text()
+    const session = String(init.headers.get("mcp-session-id"))
+    const sessionHeaders = { "mcp-session-id": session }
+    await post({ jsonrpc: "2.0", method: "notifications/initialized" }, sessionHeaders)
+    const call = {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "create_entities",
+        arguments: {
+          entities: [{ name: "Ada", entityType: "person", observations: [] }],
+          idempotencyKey: "replay-key",
+        },
+      },
+    }
+    const first = await post(call, sessionHeaders)
+    expect(first.status).toBe(200)
+    expect(await first.text()).toContain("Ada")
+    const replay = await post(call, sessionHeaders)
+    expect(replay.status).toBe(200)
+    expect(await replay.text()).toContain("Ada")
+
+    await writeConfig("read-only")
+    expect(handle.reload().profile).toBe("read-only")
+    const disabled = await post(call, sessionHeaders)
+    expect(disabled.status).toBe(200)
+    const disabledText = await disabled.text()
+    expect(disabledText).toContain("disabled")
+    expect(disabledText).not.toContain("Ada")
+  })
+
   it("refuses reload changes to bind host, port and TLS settings", async () => {
     const directory = await createTempDirectory("noonien-reload-bind-")
     directories.push(directory)

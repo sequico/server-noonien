@@ -4,7 +4,9 @@
 
 import { describe, expect, it } from "vitest"
 import { BlobStore, blobLimitsFromEnv, decodeBlobBase64 } from "../src/blobs.js"
+import { sha256Hex } from "../src/canonical.js"
 import { MemoryGraph } from "../src/graph/graph.js"
+import { blobKey } from "../src/layout.js"
 import { ShardLog } from "../src/store/log.js"
 import { MemoryBackend } from "../src/sync/memory.js"
 import { connect } from "./support/rpc.js"
@@ -119,6 +121,69 @@ describe("F32 attachments and blobs", () => {
     ) as { metadata: Record<string, Record<string, { attachments?: unknown[] }>> }
     expect(body.metadata["Ada"]?.["doc: report"]?.attachments).toHaveLength(1)
     await client.close()
+  })
+
+  it("leaves no blob behind when attach_blob is refused or rolled back", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["doc: report"] },
+    ])
+    const client = connect(graph)
+    try {
+      await client.initialize()
+      const missing = await client.callTool("noonien_edit", {
+        action: "attach_blob",
+        entityName: "Ghost",
+        content: "doc: report",
+        data: Buffer.from("bytes").toString("base64"),
+        mime: "text/plain",
+      })
+      expect(missing.isError).toBe(true)
+      expect(await graph.blobStore()?.list()).toEqual([])
+
+      const rolledBack = await client.callTool("noonien_edit", {
+        action: "attach_blob",
+        batch: [
+          {
+            action: "attach_blob",
+            entityName: "Ada",
+            content: "doc: report",
+            data: Buffer.from("batch-bytes").toString("base64"),
+            mime: "text/plain",
+          },
+          {
+            action: "update_entities",
+            entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+          },
+        ],
+      })
+      expect(rolledBack.isError).toBe(true)
+      expect(await graph.blobStore()?.list()).toEqual([])
+      expect(
+        (await graph.metadata()).observations.get("Ada")?.get("doc: report")?.attachments ?? [],
+      ).toEqual([])
+
+      const backend = graph.storeBackend
+      if (backend === undefined) {
+        throw new Error("expected a store backend")
+      }
+      const realHash = sha256Hex(new TextEncoder().encode("real"))
+      await backend.putObject(blobKey(realHash), new TextEncoder().encode("tampered"), undefined)
+      const corrupt = await client.callTool("noonien_edit", {
+        action: "attach_blob",
+        entityName: "Ada",
+        content: "doc: report",
+        hash: realHash,
+        mime: "text/plain",
+      })
+      expect(corrupt.isError).toBe(true)
+      expect(corrupt.content?.[0]?.text).toContain("integrity")
+      expect(
+        (await graph.metadata()).observations.get("Ada")?.get("doc: report")?.attachments ?? [],
+      ).toEqual([])
+    } finally {
+      await client.close()
+    }
   })
 
   it("stops counting cleared attachment metadata as a blob reference", async () => {

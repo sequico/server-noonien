@@ -218,6 +218,32 @@ describe("HTTP origin checks", () => {
     await response.text()
   })
 
+  it("answers 400 for an invalid dry-run header and 405 for a non-GET /metrics request", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "header-and-method-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const invalidHeader = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-dry-run": "maybe",
+      },
+      body: "{}",
+    })
+    expect(invalidHeader.status).toBe(400)
+    expect(await invalidHeader.text()).toContain("dry-run")
+    const metricsPost = await fetch(`${handle.url}/metrics`, { method: "POST" })
+    expect(metricsPost.status).toBe(405)
+    await metricsPost.text()
+  })
+
   it("answers 403 for a malformed Host header instead of failing with 500", async () => {
     const handle = await startHttpServer({
       env: {

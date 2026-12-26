@@ -851,6 +851,7 @@ describe("memory MCP server", () => {
     })
     expect((await graph.readGraph()).entities[0]?.entityType).toBe("person")
 
+    await client.request("resources/subscribe", { uri: "memory://changes" })
     const refused = await client.callTool("noonien_edit", {
       action: "update_entities",
       batch: [
@@ -872,6 +873,18 @@ describe("memory MCP server", () => {
       entityType: "person",
       observations: ["role: analyst"],
     })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(client.notificationCount("notifications/resources/updated")).toBe(0)
+  })
+
+  it("reports a tool error for a null official-write arguments object", async () => {
+    const client = start()
+    await client.initialize()
+    const response = await client.request("tools/call", {
+      name: "create_entities",
+      arguments: null,
+    })
+    expect((response.result as { isError?: boolean } | undefined)?.isError).toBe(true)
   })
 
   it("notifies a legacy subscriber of a concrete changes-template URI", async () => {

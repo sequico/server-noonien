@@ -122,7 +122,7 @@ Properties required and tested:
 
 ### Sync backends
 
-`NOONIEN_BACKEND` selects one of three built-in backends — `file`, `s3` or `memory`. The `file` and `s3`
+`backend` selects one of three built-in backends — `file`, `s3` or `memory`. The `file` and `s3`
 backends converge through a **shared area** — a replicated directory or a shared bucket; noonien
 merges the shards, it does not move them. The `gossip` transport is **not** a backend: it is the
 companion daemon **`nooniend`**, which removes the shared-area requirement by replicating the
@@ -175,19 +175,19 @@ on a specific provider.
   into bounded requests and a served delta is written in few buffered chunks; the MCP server always
   reads locally, so no tool call touches the network.
 - **Adaptive topology, gated by size** — a small mesh keeps the full mesh: the daemon contacts every
-  peer by default. Above `NOONIEND_FANOUT` it samples a random subset each round (the RNG is seeded
+  peer by default. Above `daemon.fanout` it samples a random subset each round (the RNG is seeded
   from the node id, so it is deterministic when the mesh is within the fanout), which holds links
-  and metadata at O(N·k) while convergence stays epidemic; a node in `NOONIEND_RELAY` is always
+  and metadata at O(N·k) while convergence stays epidemic; a node in `daemon.relay` is always
   sampled, so an operator can pin a super-peer. Liveness and the stable watermark stay correct under
   a cap: liveness comes from the exchanges actually made, and a per-shard watermark keeps each
   peer's last observed high-water mark across rounds, so it is a conservative lower bound rather
   than a single-round one.
 - **Digest at or above a threshold, with the full list below it** — at or above
-  `NOONIEND_DIGEST_MIN_SHARDS` the daemon exchanges a fixed-size digest (a Merkle root over 16
+  `daemon.digestMinShards` the daemon exchanges a fixed-size digest (a Merkle root over 16
   buckets of `node → (maxSeq, generation)`) and fetches only the differing buckets, so per-round
   metadata is O(buckets) rather than one summary per shard; below it the plain list is cheaper and
   is used. The `digest` capability in `/info` is additive, so a peer without it keeps the plain list
-  and a mixed mesh never breaks. `NOONIEND_CHANNELS` can move membership onto its own channel, so
+  and a mixed mesh never breaks. `daemon.channels` can move membership onto its own channel, so
   the full peer list is not piggybacked on every data exchange.
 - **Membership as a gossiped CRDT; no SWIM, Consul, etcd or mDNS** — the live peer set is an LWW-set
   propagated over the same channel with suspect/timeout liveness and an inbound rule — a caller whose
@@ -219,9 +219,9 @@ on a specific provider.
   element a retained off-mesh peer's frontier covers. A peer still reachable but not exchanged with
   suspends collection, and a suspended round drops nothing at all — neither a tombstone nor the
   operation that proves a peer knew the element; forgetting a peer (the membership TTL) does not
-  unblock it, but `NOONIEND_REVOKED` and `NOONIEND_DEPARTED` do. Single-node needs no gate, so it
+  unblock it, but `daemon.revoked` and `daemon.departed` do. Single-node needs no gate, so it
   collects immediately — the official server's physical deletion, without giving up convergence in a
-  mesh. Without the daemon collection needs the operator's promise (`NOONIEN_GC`: this directory is
+  mesh. Without the daemon collection needs the operator's promise (`gc`: this directory is
   written by this node alone) and a directory that proves it — a peer that is absent or not yet
   synced leaves no trace — so the server's maintenance and `noonien compact` prune only
   until it is declared, and refuse when the declaration is contradicted by another node's shard.
@@ -234,7 +234,7 @@ on a specific provider.
   Where a daemon owns the directory it holds the peer knowledge and collects, so it is the only
   writer that maintains the shard: the server and `noonien compact` keep their whole view there,
   because a shadowed operation is the evidence the daemon's gate reads. The daemon replicates a
-  **directory**, so a non-`file` `NOONIEN_BACKEND` is refused. How long each peer has been away and
+  **directory**, so a non-`file` `backend` is refused. How long each peer has been away and
   how many elements stay frozen are exposed as metrics.
 - **Bootstrap adapters: static seed, DNS SRV and Tailscale** — a static list always works; DNS SRV
   is the most provider-neutral discovery where a zone exists; Tailscale needs no configuration on
@@ -243,7 +243,7 @@ on a specific provider.
   Netbird, ZeroTier or Kubernetes later is local.
 - **Bounded retention: retire a silent peer without weakening the gate** — the durable metadata a
   collection depends on grows with the peers that vanish, and the peers gone the longest are exactly
-  the ones that must be remembered. After `NOONIEND_FORGET_AFTER` (default 180 days) a peer is
+  the ones that must be remembered. After `daemon.forgetAfter` (default 180 days) a peer is
   **retired**, which moves _where_ the protection lives and never _which_ elements are guarded: an
   **accounted** peer (its frontier is a subset of what this node holds) is merged into a durable
   **retired frontier**, one elementwise maximum per author, which is exactly the union of the
@@ -253,7 +253,7 @@ on a specific provider.
   daemon cannot parse leaves a blanket too: the protection is unknown, and reading it as "this peer
   holds nothing" would unblock instead of conservatively blocking — the durable record is also
   synced before it is renamed and an unreadable one stops the daemon, empty included. Nothing is
-  forfeited by retiring, so the window can be on by default and `NOONIEND_REVOKED`/`_DEPARTED` stay
+  forfeited by retiring, so the window can be on by default and `daemon.revoked`/`daemon.departed` stay
   the only forfeiture (a maximum cannot be un-merged, so a node must be departed before its window
   expires). Two details make it sound: the _comparison_ is kept rather than the elements it once
   covered — a per-element pin computed at expiry would miss a tombstone created **after** the expiry
@@ -264,7 +264,7 @@ on a specific provider.
   liveness is stated too: collection needs a **stable
   round over the live set** — every still-reachable retained peer exchanged with, none holding
   anything this node lacks — while over the peer history it needs no barrier, which is exactly what
-  the durable frontier buys. A `NOONIEND_FANOUT` cap excludes `NOONIEND_GC` for that reason. And
+  the durable frontier buys. A `daemon.fanout` cap excludes `daemon.gc` for that reason. And
   the one place a human decision remains is stated too: a peer that is both unreachable and
   unverifiable — one holding operations this node cannot read — blocks collection until the operator
   departs it, so the window bounds metadata
@@ -431,11 +431,11 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   failure) and by hand via `noonien compact`, preserving the merged graph.
 - **Collection without a daemon** — the server's maintenance and `noonien compact` share one
   decision: keep the tombstones and prune the shadowed operations, unless the operator declares the
-  directory written by this node alone (`NOONIEN_GC`, default off) and no other node's shard
+  directory written by this node alone (`gc`, default off) and no other node's shard
   contradicts it; where a daemon owns the directory it is the only writer that maintains the shard,
   and they keep their whole view instead, because a shadowed operation is the evidence the daemon's
-  gate reads. The daemon's `NOONIEND_GC` (default on) is the gated collection, and `nooniend`
-  refuses a non-`file` `NOONIEN_BACKEND`.
+  gate reads. The daemon's `daemon.gc` (default on) is the gated collection, and `nooniend`
+  refuses a non-`file` `backend`.
 - **Peer-to-peer sync** (`nooniend`) — the daemon replicates the shards directly between nodes over
   any IP-reachable underlay, with no shared area, over HTTP/JSON with optional mTLS, static/DNS-SRV/
   Tailscale bootstrap and a gossiped peer set; mixed v1/v2 meshes keep converging default-scope graph

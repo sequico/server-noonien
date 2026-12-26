@@ -44,7 +44,7 @@ any skipped relations or pruned shadowed operations.
 Exit status: 0 on success; 1 on an unreadable or invalid input.
 
 Example:
-  NOONIEN_DIR=~/.noonien noonien import ./memory.jsonl
+  noonien import ./memory.jsonl
 `,
   setup: `Usage: noonien setup [--client <id>] [--dry-run] [--force] [--print]
                            [--transport stdio]
@@ -148,8 +148,8 @@ Maintain this node's shard now and every *-import shard in the directory.
 It prunes operations a later operation shadows and, only where sound, drops
 surviving tombstones:
 - on the memory backend, tombstones are collected immediately;
-- with NOONIEN_GC=true and no other node's shard in the directory, tombstones
-  may be physically collected;
+- with gc: true in the settings file and no other node's shard in the
+  directory, tombstones may be physically collected;
 - where a daemon owns the directory (.nooniend-peers.json present), the shard
   is left whole because the daemon's collection gate reads that evidence;
 - otherwise the shard is pruned only and tombstones are kept.
@@ -163,7 +163,7 @@ per import shard.
 Exit status: 0 on success; 1 on failure.
 
 Example:
-  NOONIEN_GC=true noonien compact
+  noonien compact
 `,
   stats: `Usage: noonien stats [--health] [--json]
 
@@ -207,8 +207,9 @@ Example:
 `,
   upgrade: `Usage: noonien upgrade [--check] [--json]
 
-Validate the scope layout (shards, state/ and config/ objects, safe names) and
-create the scope container when a non-default NOONIEN_SCOPE is configured.
+Validate the scope layout (shards, state/, config/, blobs/ and quarantine/
+objects, safe names) and create the scope container (sealing its marker when a
+key is configured) when a non-default scope is configured.
 On startup an unversioned v1 config file and recognised v1 setting environment
 variables are migrated automatically into the versioned v2 JSON settings file
 (version: 2, $XDG_CONFIG_HOME/noonien/config.json, fallback
@@ -228,14 +229,14 @@ Example:
   reseal: `Usage: noonien reseal --new-key-file <path>
 
 Re-encrypt every shard and object, including daemon peer-knowledge files, under
-the new key. Requires NOONIEN_KEY_FILE naming the current key and an exclusive
-store lock on the file backend, so it is resumable and refuses a concurrent
-writer. Distribute the new key to every node before writers resume.
+the new key. Requires keyFile in the settings file naming the current key and an
+exclusive store lock on the file backend, so it is resumable and refuses a
+concurrent writer. Distribute the new key to every node before writers resume.
 Options:
   --new-key-file <path>  key file (base64, hex or raw 32 bytes) with the new key
 
 Example:
-  NOONIEN_KEY_FILE=/etc/noonien/key.old noonien reseal --new-key-file /etc/noonien/key.new
+  noonien reseal --new-key-file /etc/noonien/key.new
 `,
   repair: `Usage: noonien repair [--pull-replicas] [--json]
 
@@ -245,7 +246,7 @@ cleanly with a new compaction generation. Foreign replicas are never rewritten
 locally.
 Options:
   --pull-replicas  re-pull corrupt foreign replicas from their owner using
-                   NOONIEND_PEERS and the daemon TLS variables
+                   daemon.peers and the daemon.tls settings
   --json           emit the report and replica outcome as JSON
 
 Example:
@@ -333,9 +334,8 @@ Alias: noonien blobs ...
 Manage content-addressed binary blobs (SHA-256); attachments are created by
 the noonien_edit action attach_blob. get writes bytes to --out or prints
 base64; list prints metadata; gc collects unreferenced blobs older than the
-grace window (config blobs.graceMs or NOONIEN_BLOB_GRACE). On a daemon-less
-file store, gc refuses unless NOONIEN_GC=true declares this node the sole
-writer.
+grace window (blobs.graceMs). On a daemon-less file store, gc refuses unless
+gc: true in the settings file declares this node the sole writer.
 
 Examples:
   noonien blob get <hash> --out restored.png

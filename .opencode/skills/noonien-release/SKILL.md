@@ -14,19 +14,23 @@ require the owner's approval.
 
 1. Land feature work on `main` with **Conventional Commits** (`fix:`, `feat:`, `feat!:` / `BREAKING
    CHANGE`). A v2 release ships the complete v2 tree; do not ship a partial release.
-2. Trigger the **Release** workflow manually (`workflow_dispatch`, the "Run workflow" button). It
+2. Before triggering the Release workflow, cut the top heading of `CHANGELOG.md` by hand to the
+   version release-please will compute, formatted `## X.Y.Z (YYYY-MM-DD)`. release-please has
+   `skip-changelog: true` and never edits this file; the preflight rejects `## Unreleased`.
+3. Trigger the **Release** workflow manually (`workflow_dispatch`, the "Run workflow" button). It
    does everything else itself: release-please opens or refreshes the Release PR, the workflow gates
    its head (`npm run gate`) and runs the **release preflight** (`npm run release:check`: every
    versioned artifact and packed tarball agrees, every `bin` is in the tarball, the changelog's top
-   heading is `Unreleased` or exactly the version going out), then merges it, then release-please tags
-   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien`,
-   `@sequico/noonien-htclient` and `@sequico/noonien-connectors` to npm with provenance.
-   Ordinary pushes to `main` run CI only and never release.
-3. Nothing else to do: the `npm` environment has no required reviewers, so the publish runs
-   automatically. The standalone packages' Trusted Publishers must be bound to this workflow and the
-   `npm` environment before the first release; npm only allows that after their one-time bootstrap
-   publish (see `CONTRIBUTING.md`, "One-time npm setup for the standalone packages").
-4. After the npm publish has succeeded, **deprecate only older minor and patch versions within the
+   heading is exactly the version going out with its date), then merges it, then release-please tags
+   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien` and
+   `@sequico/noonien-htclient` to npm with provenance. Ordinary pushes to `main` run CI only and
+   never release.
+4. Nothing else to do: the `npm` environment has no required reviewers, so the publish runs
+   automatically. The standalone client package's Trusted Publisher must be bound to this workflow
+   and the `npm` environment before the first release; npm only allows that after its one-time
+   bootstrap publish (see `CONTRIBUTING.md`, "One-time npm setup for the standalone client
+   package").
+5. After the npm publish has succeeded, **deprecate only older minor and patch versions within the
    same major line** as the release just published, never an older major line: releasing `2.3.0`
    deprecates older `2.x`, while every `1.x` stays installable and undeprecated (its last patch
    remains available); releasing `3.0.0` likewise leaves `2.x` undeprecated. Use an upgrade message
@@ -44,32 +48,33 @@ require the owner's approval.
 - Tags are `vX.Y.Z` (`include-component-in-tag: false`).
 - The Release PR bumps **every versioned artifact**: `package.json` and
   `.release-please-manifest.json` by the strategy, plus `server.json` (both version fields),
-  `mcpb/manifest.json`, `packages/client/package.json` and `packages/connectors/package.json` through
-  `extra-files`. Those files join `package.json` in being excluded from Biome's formatter, because
-  release-please owns their formatting — a hand-edit must match what its JSON updater writes (arrays
-  expanded, two-space indent).
+  `mcpb/manifest.json` and `packages/client/package.json` through `extra-files`. Those files join
+  `package.json` in being excluded from Biome's formatter, because release-please owns their
+  formatting — a hand-edit must match what its JSON updater writes (arrays expanded, two-space
+  indent).
 - `skip-changelog: true`: release-please does not write `CHANGELOG.md`. That file is the one
-  historical artifact, kept concise by hand — one line per release, with the pending change under
-  `Unreleased` until the release turns it into the version and its date. `README.md`/`docs/plan.md`
-  stay snapshot-only, and in-binary help/guide/descriptions ship the same contract.
+  historical artifact, kept concise by hand — one line per release, pending changes under
+  `Unreleased` between releases, then hand-cut to `## X.Y.Z (YYYY-MM-DD)` before the Release
+  workflow runs. `README.md`/`docs/plan.md` stay snapshot-only, and in-binary
+  help/guide/descriptions ship the same contract.
 
 ## Files
 
-- `release-please-config.json` — release-please configuration.
+- `release-please-config.json` — release-please configuration (no leading dot).
 - `.release-please-manifest.json` — the last released version; release-please maintains it.
 - `CHANGELOG.md` — the release history, one line per release, maintained by hand.
 - `.github/workflows/release.yml` — release-please and npm publish.
 - `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including standalone
   package metadata and tarballs.
 - `docs/wayforward/v3.md` — the forward-looking plan after shipped v2.
-- `packages/client` and `packages/connectors` — the `@sequico/noonien-htclient` and
-  `@sequico/noonien-connectors` packages, published in lockstep with the root release.
+- `packages/client` — the `@sequico/noonien-htclient` package, published in lockstep with the root
+  release.
 
 ## Rules
 
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
-  The single exception is the owner's one-time bootstrap publish of the two standalone packages before
-  their Trusted Publishers exist, documented in `CONTRIBUTING.md`.
+  The single exception is the owner's one-time bootstrap publish of the standalone client package
+  before its Trusted Publisher exists, documented in `CONTRIBUTING.md`.
 - **Always deprecate the older minor/patch versions of the same major line after a successful
   publish** (the release step above); never deprecate an older major line — prior majors stay
   available and undeprecated. A release is finished only when the registry metadata shows the new
@@ -85,9 +90,9 @@ require the owner's approval.
 
 ## Verification
 
-- After a release: `gh release view vX.Y.Z` and `npm view server-noonien@X.Y.Z`,
-  `npm view @sequico/noonien-htclient@X.Y.Z` and `npm view @sequico/noonien-connectors@X.Y.Z` (with
-  their Provenance badges), plus the `.mcpb` asset on the GitHub Release.
+- After a release: `gh release view vX.Y.Z`, `npm view server-noonien@X.Y.Z` and
+  `npm view @sequico/noonien-htclient@X.Y.Z` (with their Provenance badges), plus the `.mcpb` asset
+  on the GitHub Release.
 - Deprecations: `curl -s https://registry.npmjs.org/server-noonien | jq '[.versions|to_entries[]|select(.value.deprecated)|.key]'`
   — every older version of the same major as `X.Y.Z` (when any exist) must be listed, while `X.Y.Z`
   and every older major line must not.

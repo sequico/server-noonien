@@ -11,12 +11,12 @@ configuration is listed in
 | Concern                 | Protocol choice                                                                                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                          |
-| Default port            | `49778` (`NOONIEND_LISTEN`, `0.0.0.0:49778`); every peer must use the same port                                                                                                |
+| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                         |
 | Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                            |
-| Discovery               | Static seeds (`NOONIEND_PEERS`), DNS SRV (`_nooniend._tcp`), Tailscale; every candidate must answer `GET /info` before joining                                                 |
+| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); every candidate must answer `GET /info` before joining                              |
 | Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                  |
-| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`NOONIEND_INTERVAL`)             |
-| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `NOONIEND_DIGEST_MIN_SHARDS`, snapshots with byte-range resume, blob routes                            |
+| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)               |
+| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                |
 | Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                 |
 | Errors                  | `{"error":"<message>"}`; `400` malformed, `403` unauthorized/revoked, `404` unknown path, `405` method, `413` too large, `429` rate limit, `500` internal, `507` shard ceiling |
 
@@ -49,8 +49,8 @@ completeness.
 - **HTTP/1.1.** Requests and responses use the Node.js `http`/`https` stack; a client uses one request
   per message (no persistent application session, no WebSocket, no multiplexing).
 - **Optional TLS.** When a certificate and key are configured the service speaks **HTTPS**; with
-  `NOONIEND_TLS_REQUIRE_CLIENT` (on by default) it also requires a **client certificate** and
-  verifies it against `NOONIEND_TLS_CA`, or the system trust store when no CA is set (mTLS). Plain
+  `daemon.tls.requireClient` (on by default) it also requires a **client certificate** and
+  verifies it against `daemon.tls.ca`, or the system trust store when no CA is set (mTLS). Plain
   HTTP is intended only on a trusted underlay — a VPN (WireGuard, Tailscale, …) or a LAN.
 - **No broadcast or multicast.** Peers are reached by unicast at a known `host:port`; discovery
   produces candidate addresses that are then contacted directly.
@@ -171,7 +171,7 @@ last sequence received, so a shard larger than one response is pulled page by pa
 - **Cursor.** Reconciliation compares the per-shard high-water `seq`. A node pushes the delta of the
   shards it owns and pulls the delta of the shards it replicates, in whichever direction is behind.
 - **Push on change + anti-entropy.** A local change triggers a reconciliation, and a periodic round
-  (`NOONIEND_INTERVAL`) reconciles every reachable peer. Operations are idempotent, so a lost or
+  (`daemon.interval`) reconciles every reachable peer. Operations are idempotent, so a lost or
   duplicated delivery is harmless — completeness, not exactly-once, is the contract.
 - **Batching.** A push is split into bounded requests of about 8 MiB so a large delta transfers as
   several requests rather than one that exceeds the server's body cap; a single operation larger than
@@ -231,12 +231,12 @@ single response cannot force unbounded state out of a peer.
 ## Security
 
 - **Optional mTLS.** With a certificate and key the service speaks HTTPS; with a CA and
-  `NOONIEND_TLS_REQUIRE_CLIENT` (default on) every route requires a client certificate whose
+  `daemon.tls.requireClient` (default on) every route requires a client certificate whose
   **common name is the peer's node id**. A peer may therefore only push the shards it owns (the
   base shard and its one-off variants), while reads stay open to any authenticated peer — which is
   what lets a node relay the shards it holds.
-- **Membership controls.** `NOONIEND_REVOKED` refuses specific node ids on every route;
-  `NOONIEND_DEPARTED` additionally discards a departed node's replica and unblocks collection.
+- **Membership controls.** `daemon.revoked` refuses specific node ids on every route;
+  `daemon.departed` additionally discards a departed node's replica and unblocks collection.
 - **Deployment.** The service is designed to run behind a VPN or firewall; without TLS its routes are
   unauthenticated and must not be exposed to an untrusted network.
 - **Peer limits and TLS policy.** Requests are rate limited per peer (certificate CN under mTLS,

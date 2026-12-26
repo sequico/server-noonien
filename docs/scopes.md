@@ -83,8 +83,8 @@ state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). Authe
 binds ciphertext to the key, its location and its scope, so moving sealed data between scopes is
 refused. The key comes from that
 file (base64, hex or 32 raw bytes) or from the OS keyring with `keyFile: "keyring:<name>"`
-(resolved through `secret-tool` under service `noonien`, account `<name>`, or the
-`NOONIEN_KEYRING_<name>` environment override). A wrong key fails loudly and never falls back to
+(resolved through `secret-tool` under service `noonien`, account `<name>`, or the matching
+`keyring` setting entry). A wrong key fails loudly and never falls back to
 plaintext. A sealed shared area requires every writer to be v2; a node-local sealed store behind
 `nooniend` remains compatible with v1 peers because the v2 daemon transfers ordinary operations over
 mTLS. `noonien reseal --new-key-file <path>` rotates keys under the exclusive lock (including
@@ -101,8 +101,8 @@ noonien reseal --new-key-file /etc/noonien/key.new
 Each peer's certificate CN is its node id and must be a safe node id; the daemon refuses to start
 with a certificate whose CN is not. Scope grants come from URI SANs
 (`urn:noonien:scope:<name>` or `noonien://scope/<name>`); a certificate with no grant serves
-`default` only. TLS 1.2 is the minimum unless `NOONIEND_TLS_MIN_VERSION=TLSv1.3`;
-`NOONIEND_TLS_CIPHERS` and the HTTP equivalents are validated at load. A certificate expiring within
+`default` only. TLS 1.2 is the minimum unless `daemon.tls.minVersion` is `TLSv1.3`;
+`daemon.tls.ciphers` and the HTTP equivalents are validated at load. A certificate expiring within
 30 days logs a warning and the `noonien_gossip_cert_expiry_seconds` gauge reports the remaining time.
 
 `noonien upgrade` is idempotent: it validates safe shard names (including one-off shards),

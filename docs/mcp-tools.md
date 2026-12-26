@@ -642,8 +642,8 @@ Subscriptions:
 ## Streamable HTTP surface
 
 `server-noonien --transport streamable-http` serves MCP at `/mcp` and the
-operational routes below on `NOONIEN_HTTP_HOST:NOONIEN_HTTP_PORT` (default
-`127.0.0.1:3001`). Foreign browser origins are refused with `403`; no CORS
+operational routes below on `http.host:http.port` (default `127.0.0.1:3001`).
+Foreign browser origins are refused with `403`; no CORS
 headers are sent. See [Authentication and tool profiles](authentication.md) for
 auth modes, scopes, TLS and profiles.
 
@@ -662,24 +662,24 @@ and request timeouts apply to MCP calls.
 
 ## Limits and defaults
 
-| Limit                        | Default            | Configuration                                                    |
-| ---------------------------- | ------------------ | ---------------------------------------------------------------- |
-| Tool-call payload            | 4 MiB (4194304)    | `limits.payloadBytes` / `NOONIEN_LIMIT_PAYLOAD_BYTES`            |
-| Batch entries                | 10000              | `limits.batch` / `NOONIEN_LIMIT_BATCH`                           |
-| Observation length           | 1,000,000 chars    | `limits.observation` / `NOONIEN_LIMIT_OBSERVATION`               |
-| Soft entity cap              | 1,000,000          | `limits.entities` / `NOONIEN_LIMIT_ENTITIES`                     |
-| Soft observation cap         | 10,000,000         | `limits.observations` / `NOONIEN_LIMIT_OBSERVATIONS`             |
-| Unpaged response             | 16 MiB (16777216)  | `limits.responseBytes` / `NOONIEN_LIMIT_RESPONSE_BYTES`          |
-| Combined input elements      | 100,000            | `limits.toolInputElements` / `NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS` |
-| Calls per second per subject | 1000               | `limits.callsPerSecond` / `NOONIEN_LIMIT_CALLS_PER_SECOND`       |
-| Concurrent calls per subject | 64                 | `limits.concurrent` / `NOONIEN_LIMIT_CONCURRENT`                 |
-| Request timeout              | 120000 ms          | `limits.requestTimeoutMs` / `NOONIEN_REQUEST_TIMEOUT_MS`         |
-| Blob size                    | 10 MiB (10485760)  | `blobs.maxBytes` / `NOONIEN_BLOB_MAX_BYTES`                      |
-| Blob MIME allow-list         | all unless set     | `blobs.mime` / `NOONIEN_BLOB_MIME`                               |
-| Blob GC grace                | 24 h (86400000 ms) | `blobs.graceMs` / `NOONIEN_BLOB_GRACE`                           |
+| Limit                        | Default            | Configuration                |
+| ---------------------------- | ------------------ | ---------------------------- |
+| Tool-call payload            | 4 MiB (4194304)    | `limits.payloadBytes`        |
+| Batch entries                | 10000              | `limits.batch`               |
+| Observation length           | 1,000,000 chars    | `limits.observation`         |
+| Soft entity cap              | 1,000,000          | `limits.entities`            |
+| Soft observation cap         | 10,000,000         | `limits.observations`        |
+| Unpaged response             | 16 MiB (16777216)  | `limits.responseBytes`       |
+| Combined input elements      | 100,000            | `limits.toolInputElements`   |
+| Calls per second per subject | 1000               | `limits.callsPerSecond`      |
+| Concurrent calls per subject | 64                 | `limits.concurrent`          |
+| Request timeout              | 120000 ms          | `limits.requestTimeoutMs`    |
+| Blob size                    | 10 MiB (10485760)  | `blobs.maxBytes`             |
+| Blob MIME allow-list         | all unless set     | `blobs.mime`                 |
+| Blob GC grace                | 24 h (86400000 ms) | `blobs.graceMs`              |
 
 Cancellation aborts a write batch before commit and writes nothing. The response
 cap applies to read calls; a write response is never refused after its commit.
-`NOONIEN_HYGIENE=strict` refuses control, NUL, bidi and
-invisible format characters with a named error; the default `permissive` mode
-stores them byte-for-byte and reports them in `memory://health` and `doctor`.
+`hygiene: "strict"` refuses control, NUL, bidi and invisible format characters
+with a named error; the default `permissive` mode stores them byte-for-byte and
+reports them in `memory://health` and `doctor`.

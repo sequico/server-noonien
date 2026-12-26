@@ -21,8 +21,8 @@
   bundled or not.
 - `blobHashes` always lists every referenced content-addressed blob; `--with-blobs`
   adds their base64 payloads in `blobs`. Without it, one warning names all
-  referenced blobs that are not bundled; with it, one warning lists every missing
-  hash.
+  referenced blobs that are not bundled; with it, each missing hash warns
+  separately.
 - Each real export (not `--dry-run`) records last export, retained paths and
   last verification in `state/<node>/export.json`; `memory://health` reads the
   union over nodes, reports last verification and warns when purge markers
@@ -75,7 +75,7 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --dry-r
 - **Blobs.** `blobHashes` always lists every referenced content-addressed blob; `--with-blobs`
   bundles those blobs in `blobs` (base64 data, MIME, optional name) and restore verifies each hash
   and stores blobs before replaying attachment links. Without `--with-blobs`, one warning lists the
-  referenced blobs that are not bundled; with it, one warning lists every missing hash.
+  referenced blobs that are not bundled; with it, each missing hash warns separately.
 - **Fold digest.** `foldDigest` is SHA-256 over the normalized logical state (canonical graph plus
   sorted metadata maps with logical fields and cleared-field tombstones, plus the sorted blob hash
   list). Replay envelope identity, node and time are excluded, so a snapshot restored on another

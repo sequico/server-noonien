@@ -162,7 +162,7 @@ npm install -g server-noonien
 ```
 
 The `s3` backend's `@aws-sdk/client-s3` is an **optional** dependency, loaded only when
-`NOONIEN_BACKEND=s3` selects it. `npm install -g server-noonien --omit=optional` skips it when you
+`backend: "s3"` selects it. `npm install -g server-noonien --omit=optional` skips it when you
 never use `s3`.
 
 | Command              | Role                                | How it runs                                                              |
@@ -248,7 +248,7 @@ read-only.
 | `noonien import <file>`                   | import an official `server-memory` JSONL file (writes its own `<node>-import` shard, so it runs online)                                                                                                                                                                                       |
 | `noonien setup`                           | add the `noonien` entry to a detected MCP client configuration (`--dry-run`, `--force`, `--print`, `--client <id>`)                                                                                                                                                                           |
 | `noonien export [--out <dir> --keep <n>]` | print a versioned snapshot JSON to stdout, or write a dated one (`--format json\|md`, `--verify`, `--with-blobs`, `--dry-run`) and delete the oldest beyond `n` (7 by default, `0` keeps every one); a snapshot never clobbers another                                                        |
-| `noonien compact`                         | maintain this node's shard now — prune shadowed operations and, only where it is safe, physically delete its tombstones (the server's own rule: `NOONIEN_GC`; a daemon that owns the directory keeps the whole view and the shard) — and prune **every** `*-import` shard the directory holds |
+| `noonien compact`                         | maintain this node's shard now — prune shadowed operations and, only where it is safe, physically delete its tombstones (the server's own rule: `gc`; a daemon that owns the directory keeps the whole view and the shard) — and prune **every** `*-import` shard the directory holds |
 | `noonien stats`                           | count the graph, name the largest entities and list what has not been touched in 90 days; `--health` adds the health view, `--json` emits one object                                                                                                                                          |
 | `noonien review`                          | list expired/unconfirmed facts and contested elements (`--days`, `--json`)                                                                                                                                                                                                                    |
 | `noonien doctor`                          | verify the store — parse errors, torn lines, orphan relations, unmoved shards, incomplete transactions, idempotency conflicts, hygiene and migration hints — and exit 1 on a defect (`--json`). Read-only: it repairs nothing                                                                 |
@@ -299,9 +299,9 @@ as opt-in:
 - **Maintenance and safety** — checkpointed incremental folds, `repair` with sealed quarantine,
   `doctor --json`, conditional
   writes (`version` preconditions, structured refusals), `forget` with purge markers/acks across
-  shards, replicas and blobs, active retention (`NOONIEN_RETENTION=enforce`) and content hygiene
-  (`NOONIEN_HYGIENE=strict`).
-- **Scopes, quota and aliases** — `NOONIEN_SCOPE` with `scopes/<name>/` layout, certificate scope
+  shards, replicas and blobs, active retention (`retention: "enforce"`) and content hygiene
+  (`hygiene: "strict"`).
+- **Scopes, quota and aliases** — `scope` with the `scopes/<name>/` layout, certificate scope
   grants and per-scope quotas; canonical retired-name aliases on rename/merge.
 - **Attachments and blobs** — content-addressed attachments replicated with the mesh, blob GC grace
   period and `--with-blobs` export bundling.
@@ -312,7 +312,7 @@ as opt-in:
   audit trail, actor/session envelopes and `noonien audit`/`revert`.
 - **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
   catch-up, blob replication by hash, per-scope crypto keys, optional AES-256-GCM encryption at rest
-  (`NOONIEN_KEY_FILE`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
+  (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
   policy and certificate-CN validation, corruption detection with automatic replica re-pull, and the
   `noonien upgrade` layout validation.
 - **SDK** — the standalone `@sequico/noonien-htclient` typed HTTP and in-process SDK
@@ -334,13 +334,14 @@ only the transport differs.
 | Transport  | Needs                                                        | Best for                                                   | Setup                                                        |
 | ---------- | ------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------------------------------ |
 | `nooniend` | IP reachability (Tailscale/VPN/LAN)                          | Several machines, no shared storage; automatic replication | One daemon per machine, one discovery source; see below      |
-| `file`     | A shared directory replicated by Syncthing/Dropbox/git/mount | A folder you already share                                 | `NOONIEN_BACKEND=file NOONIEN_DIR=/srv/shared` on every node |
-| `s3`       | An S3-compatible bucket                                      | Cloud/off-site shared area without a daemon                | `NOONIEN_BACKEND=s3 NOONIEN_S3_BUCKET=...` on every node     |
-| `memory`   | Nothing (in-process only)                                    | Tests and throwaway sessions                               | `NOONIEN_BACKEND=memory`                                     |
+| `file`     | A shared directory replicated by Syncthing/Dropbox/git/mount | A folder you already share                                 | `backend: file`, `dir: /srv/shared` on every node            |
+| `s3`       | An S3-compatible bucket                                      | Cloud/off-site shared area without a daemon                | `backend: s3`, `s3.bucket: ...` on every node                |
+| `memory`   | Nothing (in-process only)                                    | Tests and throwaway sessions                               | `backend: memory`                                            |
 
-Every node needs a unique `NOONIEN_NODE_ID`. Steps and troubleshooting for each
-transport are in [Getting started](docs/getting-started.md#sharing-one-memory-across-machines)
-and [Recipes](docs/recipes.md).
+Every node needs a unique `nodeId`. Steps and troubleshooting for each transport are in
+[Getting started](docs/getting-started.md#sharing-one-memory-across-machines) and
+[Recipes](docs/recipes.md). Command examples using v1 `NOONIEN_*`/`NOONIEND_*` environment variables
+are first-start migration inputs; on an existing v2 install set the matching JSON fields instead.
 
 ### Peer to peer — `nooniend` (recommended)
 
@@ -366,11 +367,11 @@ nooniend
 ```
 
 The peers **find each other** — you never list the machines. Configure **one** discovery source:
-`NOONIEND_TAILSCALE` (from `tailscale status`), `NOONIEND_DNS_SRV` (the `_nooniend._tcp` SRV
-records), or `NOONIEND_PEERS` (a static seed; one is enough, membership then self-propagates).
+`daemon.tailscale` (from `tailscale status`), `daemon.dnsSrv` (the `_nooniend._tcp` SRV records),
+or `daemon.peers` (a static seed; one is enough, membership then self-propagates).
 A discovery source returns **candidates**, not members: a candidate joins only once it answers
 `/info`, so a machine on the network that does not run `nooniend` is never adopted.
-`NOONIEND_ADVERTISE` is optional and defaults to the listen host.
+`daemon.advertise` is optional and defaults to the listen host.
 
 How it behaves:
 
@@ -378,15 +379,15 @@ How it behaves:
   daemon keeps replicas of the peers' shards and only ever pushes its own shards — the base shard
   and its one-off `-import`, `-restore` and `-daemon` shards — so the single-writer rule holds. It
   also restores its own shards from a peer's replica when the local copy is behind.
-- **Push on change + periodic anti-entropy.** On a local change (`NOONIEND_PUSH`) and every
-  `NOONIEND_INTERVAL` seconds it compares the per-shard high-water `seq` and moves the delta in
+- **Push on change + periodic anti-entropy.** On a local change (`daemon.push`) and every
+  `daemon.interval` seconds it compares the per-shard high-water `seq` and moves the delta in
   whichever direction is behind. Operations are idempotent, so delivery may be best-effort — no
   consensus, no ordering, only eventual completeness.
-- **Scales past a full mesh.** By default it contacts **every** peer; `NOONIEND_FANOUT` caps that
+- **Scales past a full mesh.** By default it contacts **every** peer; `daemon.fanout` caps that
   to a random subset per round — which **excludes tombstone collection**, because a reachable peer
   the round did not sample suspends it, so the daemon refuses that combination — and at or above
-  `NOONIEND_DIGEST_MIN_SHARDS` it reconciles through a fixed-size digest instead of the full shard
-  list (with `NOONIEND_CHANNELS` moving membership onto its own channel). A small mesh keeps
+  `daemon.digestMinShards` it reconciles through a fixed-size digest instead of the full shard list
+  (with `daemon.channels` moving membership onto its own channel). A small mesh keeps
   behaving exactly like a full mesh, and a peer without the digest capability falls back to the
   plain list, so a mixed mesh never breaks.
 - **Relays.** A node serves every replica it holds, so an offline node keeps converging through any
@@ -397,11 +398,11 @@ How it behaves:
   once it answers `/info`, and its id comes from that answer — never from the discovery source — so a
   device that does not run `nooniend` is never a member and never blocks collection. A node that
   comes up is adopted on its next probe, and the sources are re-read every
-  `NOONIEND_DISCOVER_INTERVAL` seconds, so a joiner is found without a restart. Liveness comes from the exchange results — suspect
-  after `NOONIEND_SUSPECT_AFTER` failures, dead after `NOONIEND_DEAD_AFTER`, retried after
-  `NOONIEND_DEAD_RETRY`, and forgotten after `NOONIEND_MEMBERSHIP_TTL`. A peer that reaches this
+  `daemon.discoverInterval` seconds, so a joiner is found without a restart. Liveness comes from the exchange results — suspect
+  after `daemon.suspectAfter` failures, dead after `daemon.deadAfter`, retried after
+  `daemon.deadRetry`, and forgotten after `daemon.membershipTtl`. A peer that reaches this
   node with a **client certificate** naming it is marked alive at once, so it is re-engaged without
-  waiting out `NOONIEND_DEAD_RETRY`; a request header alone never does, because any host that can
+  waiting out `daemon.deadRetry`; a request header alone never does, because any host that can
   open a socket can send one, and reviving on a claim would keep a dead member reachable for ever —
   and hold collection open with it. A caller that is **not** a peer yet is never adopted from its headers: nothing it
   sends becomes membership, and its id is never taken on trust. It is offered as a discovery candidate
@@ -410,11 +411,11 @@ How it behaves:
   discovered by the seeds it reached, within a round, and why an address announced for a _different_
   host is never even probed. A node's own entry is authoritative; an address that serves a different
   node is dropped.
-- **Wire and security.** A small HTTP/JSON service bound to `NOONIEND_LISTEN` (the full wire contract
+- **Wire and security.** A small HTTP/JSON service bound to `daemon.listen` (the full wire contract
   is in [`docs/protocol.md`](docs/protocol.md)); a shard accepts only its own node's operations. mTLS with
   per-peer certificates: the certificate's **common name is the node id**, so a peer may only push
   the shards it owns, while reads stay open to any authenticated peer — which is what lets a node
-  relay. `NOONIEND_REVOKED` refuses specific nodes on every route; `NOONIEND_DEPARTED`
+  relay. `daemon.revoked` refuses specific nodes on every route; `daemon.departed`
   additionally discards a departed node's replica and lets collection proceed past it.
 - **Observability.** Prometheus metrics — liveness, peer health, the stable watermark and, for
   collection, how long each peer has been away (`noonien_gossip_absent_seconds`) and how many
@@ -441,7 +442,7 @@ WantedBy=default.target
 
 ### The daemon HTTP API
 
-`nooniend` serves a small HTTP/JSON API on `NOONIEND_LISTEN` (default `0.0.0.0:49778`). The full wire
+`nooniend` serves a small HTTP/JSON API on `daemon.listen` (default `0.0.0.0:49778`). The full wire
 contract — routes and payloads, the operation format, the protocol revision and capabilities, the
 size limits and the mTLS model — is specified in [`docs/protocol.md`](docs/protocol.md).
 
@@ -468,7 +469,7 @@ NOONIEN_BACKEND=file NOONIEN_DIR=/srv/noonien-shared NOONIEN_NODE_ID=node1 serve
 NOONIEN_BACKEND=s3 NOONIEN_S3_BUCKET=my-bucket NOONIEN_NODE_ID=node1 server-noonien
 ```
 
-- **`file`** — shards are `*.jsonl` files in `NOONIEN_DIR`; point it at a folder replicated by
+- **`file`** — shards are `*.jsonl` files in `dir`; point it at a folder replicated by
   Syncthing, Dropbox, a git working tree or a shared mount.
 - **`s3`** — one object per shard, written with conditional writes retried on contention, waiting
   the same budget the `file` backend gives a lock, so a competing writer on one node id costs a wait
@@ -488,26 +489,25 @@ The **`memory`** backend keeps shards in process only — for tests and throwawa
 **What a shared area does not give you: a safe deletion.** `file`/`s3` share a graph; they cannot
 say whether a peer holds a write it has not delivered yet. So without a daemon the maintenance
 **prunes only**, and a physical deletion happens only where the operator declares the directory
-written by this node alone (`NOONIEN_GC`) — see [Deletion and
+written by this node alone (`gc: true`) — see [Deletion and
 collection](#deletion-and-collection). Convergence is delegated to the syncer as well: noonien
 neither verifies nor retransmits, so latency and conflict copies are the syncer's business, and a
 conflict copy is just another shard to fold. And the daemon replicates a **directory**: `nooniend`
-refuses to run with `NOONIEN_BACKEND=s3` (or `memory`), where it would replicate a local folder the
+refuses to run with `backend: "s3"` (or `"memory"`), where it would replicate a local folder the
 server never uses.
 
 ### Choosing a transport
 
-- **Same machine only** — leave the default (`file`, `NOONIEN_DIR=~/.noonien`); nothing else needed.
-- **Several machines, no storage to share** — run `nooniend` on each with `NOONIEND_TAILSCALE=true`
-  (or one `NOONIEND_PEERS` seed, or `NOONIEND_DNS_SRV`). Every daemon keeps replicas beside its own
+- **Same machine only** — leave the default (`file`, `dir: ~/.noonien`); nothing else needed.
+- **Several machines, no storage to share** — run `nooniend` on each with `daemon.tailscale: true`
+  (or one `daemon.peers` seed, or `daemon.dnsSrv`). Every daemon keeps replicas beside its own
   shard; no shared folder. See [Getting started](docs/getting-started.md#peer-to-peer-with-nooniend).
 - **An existing shared folder or bucket** — use `file` or `s3`; the syncer/bucket moves the shards
   and noonien folds them. See [Recipes](docs/recipes.md).
-- **Isolation by project or team** — select a scope with `NOONIEN_SCOPE` (and
-  `NOONIEND_SCOPES` on the daemon); scopes require mTLS certificate grants. See
-  [Scopes](docs/scopes.md).
+- **Isolation by project or team** — select a scope with `scope` (and `daemon.scopes` on the
+  daemon); scopes require mTLS certificate grants. See [Scopes](docs/scopes.md).
 
-Set `NOONIEN_DIR` and `NOONIEN_NODE_ID` identically for the MCP server and the daemon on a machine.
+Set `dir` and `nodeId` identically for the MCP server and the daemon on a machine.
 A wrong port on one node makes it unreachable: use the same mesh port everywhere.
 
 ## Configuration
@@ -535,14 +535,14 @@ payload with the same key is refused, and concurrent cross-node same-key writes 
 canonical LWW record with the loser visible in `doctor`/`read_conflicts` for `revert`. The nine
 official MCP tools keep their exact names, inputs and outputs.
 
-`NOONIEN_DIR` and `NOONIEN_NODE_ID` are shared by every command. They are **local to each machine**,
+`dir` and `nodeId` are shared by every command. They are **local to each machine**,
 not a shared area: the MCP server and the daemon share the same directory _on the same host_, and
 every machine keeps its **own** copy of every shard. Peer-to-peer sync with `nooniend` needs **no
 shared folder or bucket**; a shared area is only the alternative transport for `file`/`s3`.
 
 A node id is a **single-writer shard**: exactly one server process should append to it at a time.
 The normal setup is one memory server per machine; if you run several servers against the same store
-concurrently, give each its own `NOONIEN_NODE_ID`. The tool does not enforce this, and it does not
+concurrently, give each its own `nodeId`. The tool does not enforce this, and it does not
 have to be silent about it: an append carries the shard state the writer derived its sequence
 numbers from, so a second writer is refused and re-derives instead of spending a sequence already
 spent — both operations land, on their own sequences, and every peer receives both. Two writers that
@@ -581,8 +581,8 @@ idempotent.
 On the `file` backend, `append` and `compact` take a per-shard lock, so they serialize
 instead of racing even across processes — and the daemon takes the same lock. An append is synced
 before it is acknowledged, so a write the server has confirmed is on disk; a lock nobody refreshes
-is stolen, by its age in either direction, because a folder a syncer replicates can carry one
-stamped by a machine whose clock runs ahead.
+is stolen once its mtime is older than the stale window, while a future-stamped lock is treated as
+live until its mtime is old enough.
 
 Within a node the timestamp is **monotonic**: if the wall clock steps back (NTP, a restored
 snapshot, a manual `date`), a new operation keeps the previous timestamp rather than an older one,
@@ -602,7 +602,7 @@ network — Tailscale or another VPN, with the port reachable only over it — w
 configured with the port instead of looking it up, so no reserved number is needed.
 A mesh is only as reachable as its ports: a seed that names no port takes the **dialer's** own,
 and a DNS SRV record names one, so a node left on a different port is never found. Give every node
-the same port, and set `NOONIEND_LISTEN` and `NOONIEND_ADVERTISE` to match while they are mixed.
+the same port, and set `daemon.listen` and `daemon.advertise` to match while they are mixed.
 
 ## How it works
 
@@ -641,8 +641,8 @@ The log grows with every mutation. Compaction rewrites this node's shard keeping
 the operations that no later operation shadows — the shadow index is built from the **merged** log,
 so an operation superseded by _another node's_ later operation is dropped too, and the winner of
 every element always survives, tombstones included. It runs **outside the write path**: a mutation
-only counts itself, and a pass runs when the shard has grown by `NOONIEN_COMPACT_BYTES` or
-`NOONIEN_COMPACT_AFTER` operations have been appended, from a timer in the server (with one attempt at
+only counts itself, and a pass runs when the shard has grown by `compactBytes` or
+`compactAfter` operations have been appended, from a timer in the server (with one attempt at
 startup), so no write waits behind a rewrite; a pass that fails to win the compare-and-swap backs off
 before trying again instead of retrying on every mutation. `noonien compact` does the same by hand.
 When each also collects tombstones — the physical deletion — is under [Deletion and
@@ -689,10 +689,10 @@ an element cannot _causally_ contest it, however long it stays away, and neither
 acknowledgements nor a timer on the data is needed. What it _does_ need is a **stable round over the
 live set**: every retained peer that is still reachable must have been exchanged with in that round
 (otherwise the round **suspends**, because such a peer may hold writes this node has not pulled),
-and no retained peer may hold anything this node lacks. That is why `NOONIEND_FANOUT` and
-`NOONIEND_GC` exclude each other. Liveness is not autonomous: a peer that is unreachable _and_
+and no retained peer may hold anything this node lacks. That is why `daemon.fanout` and
+`daemon.gc` exclude each other. Liveness is not autonomous: a peer that is unreachable _and_
 unverifiable — holding operations this node cannot read — blocks collection until the operator
-departs it (`NOONIEND_REVOKED` / `NOONIEND_DEPARTED`); the retention window bounds _metadata_ and
+departs it (`daemon.revoked` / `daemon.departed`); the retention window bounds _metadata_ and
 forfeits no data, but it does not remove that decision. A peer this node has **never exchanged
 with**, on the other hand, gates nothing — and not out of leniency: a _causally aware_ competitor,
 the only thing a retained tombstone has to beat, means having folded the element, hence holding the
@@ -711,14 +711,14 @@ shard — is **durable**, persisted beside the shards in `.nooniend-peers.json`,
 for a year keeps blocking only the elements it actually knew. A peer the round could still reach but
 did not exchange with **suspends** collection entirely, because it may hold writes this node has not
 pulled. Forgetting a peer (the membership TTL) does not unblock it — it may be alive off the mesh
-with valid unsent writes — but `NOONIEND_REVOKED` and `NOONIEND_DEPARTED` do, the operator's
+with valid unsent writes — but `daemon.revoked` and `daemon.departed` do, the operator's
 decision that its writes are expendable; a departed peer's replica is discarded outright. A
 forfeited node's **authorship** is dropped from the gate as well, so it stops holding the collection
 back through the peers that still hold its replica; a _revoked_ node's operations already here keep
 their elements frozen until it is departed, which discards them. Turn the daemon's collection off
-with `NOONIEND_GC=false`.
+with `daemon.gc: false`.
 
-The per-peer record is **bounded**. After `NOONIEND_FORGET_AFTER` seconds of silence (default 180
+The per-peer record is **bounded**. After `daemon.forgetAfter` seconds of silence (default 180
 days) a peer is **retired**, and retirement is semantically invisible: it moves where the protection
 lives, never which elements are guarded. An **accounted** peer — one whose frontier is a subset of
 what this node already holds — is merged into a durable **retired frontier**, one elementwise
@@ -729,7 +729,7 @@ one map per peer. (A per-element list computed at expiry would _not_ be sound: a
 later is not on it.) An **unaccounted** peer — one that claims operations this node cannot read —
 leaves a durable **blanket** instead: the same "it could hold anything" that gated it while it was
 live, stated once rather than carried as an unverifiable map. Nothing is forfeited by retiring,
-which is why the window can be on by default. `NOONIEND_REVOKED` and `NOONIEND_DEPARTED` remain
+which is why the window can be on by default. `daemon.revoked` and `daemon.departed` remain
 the only forfeiture — and since a maximum cannot be un-merged, a node must be departed **before**
 its window expires for its contribution to be lifted. A frontier that claims an author this node
 cannot serve is never recorded: a peer cannot freeze the mesh with a claim it cannot back. A claimed
@@ -749,7 +749,7 @@ directory **cannot** tell whether a peer is merely absent: a machine that is off
 but not yet synced, leaves nothing to see, and its unsynced write would be lost by a collection —
 which is the immediate deletion the official server performs. So the server's own maintenance and
 `noonien compact` both prune only, until the operator declares the directory written by **this node
-alone** (`NOONIEN_GC=true`), the promise that makes it sound; a declaration contradicted by another
+alone** (`gc: true`), the promise that makes it sound; a declaration contradicted by another
 node's shard is refused and reported.
 
 ### Metrics
@@ -943,7 +943,7 @@ and in full only where it is needed.
 
 ## Security
 
-- **One writer per shard.** Keep `NOONIEN_NODE_ID` unique and run one server per node id. A node id
+- **One writer per shard.** Keep `nodeId` unique and run one server per node id. A node id
   is sanitised to a bounded, path-safe shard-file stem, and every node id that arrives from a peer
   (a `/shards/{node}/ops` path, a gossiped summary, an announced header) is validated before it can
   name a file, enter the peer set or label a metric.
@@ -957,9 +957,9 @@ and in full only where it is needed.
   point the dialer at another host. The store also refuses a **new** shard once it holds as many as a
   peer may advertise, so neither a pushed node id nor an advertised one can fill the directory. A
   refusal
-  (`NOONIEND_REVOKED` / `NOONIEND_DEPARTED`) needs the client
+  (`daemon.revoked` / `daemon.departed`) needs the client
   certificate that mTLS supplies — without it a peer has no identity to refuse. Setting
-  `NOONIEND_TLS_REQUIRE_CLIENT=false` turns TLS back into an unauthenticated channel (any client
+  `daemon.tls.requireClient: false` turns TLS back into an unauthenticated channel (any client
   can push any shard); the daemon logs a warning at startup in that mode.
 - **Trust model.** mTLS authenticates **members**, not individual operations. Only a **certificate**
   marks a caller as alive: a header claiming a node id does nothing to that node's health, because a
@@ -977,13 +977,13 @@ and in full only where it is needed.
   `file`/`s3` area at the same directory, and a node bridging two meshes belongs to both or should
   be departed).
 - **HTTP and tool profiles.** The Streamable HTTP transport is off by default and binds loopback;
-  non-loopback authenticated exposure needs `NOONIEN_AUTH=bearer`, explicit allowed origins and
-  TLS (or `NOONIEN_HTTP_BEHIND_PROXY=true` behind a trusted TLS-terminating proxy). A static
+  non-loopback authenticated exposure needs `auth.mode: "bearer"`, explicit allowed origins and
+  TLS (or `http.behindProxy: true` behind a trusted TLS-terminating proxy). A static
   token or a mode-0600 token file with per-token subjects, scopes and optional expiry authorizes
   `memory:read`, `memory:write` and `memory:admin`; tool profiles (`full`, `read-only`, `custom`)
   only narrow the tools the scopes already allow. Bearer token files and config files containing
   secrets require mode `0600`.
-- **Encryption at rest.** `NOONIEN_KEY_FILE` enables optional AES-256-GCM sealing of shards,
+- **Encryption at rest.** `keyFile` enables optional AES-256-GCM sealing of shards,
   checkpoints, state, config, blobs, quarantine and daemon peer knowledge, authenticated per key
   location and scope so plaintext, repositioned or cross-scope ciphertext is refused; `noonien reseal` rotates the key
   under an exclusive lock. A sealed shared area requires every writer to be a current v2 node,

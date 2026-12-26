@@ -101,9 +101,13 @@ runs CI only.
   only and cannot deprecate. Verify in the registry metadata that only the older versions of the
   new major line (when any exist) are deprecated and the new version is not.
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
+- Before triggering the Release workflow, cut `CHANGELOG.md`'s top heading by hand to
+  `## X.Y.Z (YYYY-MM-DD)` for the version release-please will compute; release-please does not edit
+  `CHANGELOG.md` and `npm run release:check` rejects `## Unreleased`.
 - release-please bumps every versioned artifact — `package.json`, `.release-please-manifest.json`,
-  `server.json` (both version fields) and `mcpb/manifest.json` — from Conventional Commits
-  (`fix` → patch, `feat` → minor, breaking → major now that the project is past 1.0).
+  `server.json` (both version fields), `mcpb/manifest.json` and `packages/client/package.json` — from
+  Conventional Commits (`fix` → patch, `feat` → minor, breaking → major now that the project is past
+  1.0).
 - Changes to `.github/workflows/` and the release configuration need the owner's approval.
 
 See the `server-noonien releases` skill for the step-by-step procedure.

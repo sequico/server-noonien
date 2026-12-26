@@ -11,7 +11,7 @@
 | Caps on growth                 | [Quotas](#quotas)                                                       | `config/quotas.json`, `noonien quota --json`                   |
 | Repair the store               | [Maintenance](#maintenance)                                             | `noonien doctor`, `noonien repair`                             |
 | Undo changes                   | [Revert, sessions and audit](#revert-sessions-and-audit)                | `noonien audit`, `noonien revert`                              |
-| Limits and hygiene             | [Limits, cancellation and hygiene](#limits-cancellation-and-hygiene)    | `limits.*`, `NOONIEN_HYGIENE=strict`                           |
+| Limits and hygiene             | [Limits, cancellation and hygiene](#limits-cancellation-and-hygiene)    | `limits.*`, `hygiene: "strict"`                                |
 
 ```sh
 # Routine check and backup
@@ -45,9 +45,10 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
 ### Mesh health
 
 The daemon serves `/sync` on its peer listener and also keeps a loopback-only `/sync` listener
-(disabled by `NOONIEND_LOCAL_STATUS=off`) with a per-start token in a runtime file outside the
-store (`NOONIEND_LOCAL_STATE_FILE`). It returns per-peer health, last exchange, RTT-adjusted clock
-skew, per-shard acknowledged/local/lag sequence numbers, the stable watermark and blockers.
+(disabled by `daemon.local.status: off`) with a per-start token in a runtime file outside the
+store (`daemon.local.stateFile`, base directory `daemon.local.stateDir`). It returns per-peer
+health, last exchange, RTT-adjusted clock skew, per-shard acknowledged/local/lag sequence numbers,
+the stable watermark and blockers.
 `noonien status [--entity <name>] [--json]` reads it and falls back to store-local facts when the
 daemon is unavailable.
 
@@ -70,8 +71,8 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --dry-r
 
 ## Retention and verified deletion
 
-TTL expiry flags facts by default. `NOONIEN_RETENTION=enforce` purges expired facts during the
-server maintenance, daemon and `compact` runs.
+TTL expiry flags facts by default. `retention: "enforce"` in the settings file purges expired
+facts during the server maintenance, daemon and `compact` runs.
 
 `noonien forget <target…>` plans erasure of entity names, observations, contents, keys or
 relations (`entity:`, `observation:`, `content:`, `key:`, `relation:<from>|<to>|<type>`);
@@ -149,9 +150,9 @@ snapshots are built on demand and cached per `(scope, node, generation, maxSeq)`
 
 ## Limits, cancellation and hygiene
 
-Per-call limits (`NOONIEN_LIMIT_*`), per-subject token-bucket rate and concurrency limits, request
+Per-call limits (`limits.*`), per-subject token-bucket rate and concurrency limits, request
 timeout and cancellation apply to MCP calls; a cancelled write batch stays atomic and writes
-nothing before commit. `NOONIEN_HYGIENE=strict` refuses control/NUL, bidi and invisible format
+nothing before commit. `hygiene: "strict"` refuses control/NUL, bidi and invisible format
 characters with a named error; the default permissive mode stores them byte-for-byte and flags them
 in `memory://health` (`hygiene`) and `doctor`. JSON export escapes invisible characters visibly while
 preserving the parsed values; Markdown export escapes them as `\uXXXX`.

@@ -212,8 +212,8 @@ noonien export --dry-run --out /var/backups/noonien
 
 Maintain this node's shard and every `*-import` shard in the directory now.
 It prunes operations shadowed by a later operation and physically drops
-tombstones only where sound: with `NOONIEN_GC=true` and no other node's shard
-in the directory, or on the `memory` backend. When a daemon owns the directory
+tombstones only where sound: with `"gc": true` in the settings file and no other
+node's shard in the directory, or on the `memory` backend. When a daemon owns the directory
 (`.nooniend-peers.json`), its shard is left whole because the daemon's
 collection gate reads that evidence; otherwise tombstones are kept with the
 reason printed. Every `*-import` shard (this node's or a peer's) is pruned;
@@ -224,7 +224,6 @@ an optional `Tombstones kept — <reason>.`, and one line per import shard.
 
 ```sh
 noonien compact
-NOONIEN_GC=true noonien compact
 ```
 
 ### `noonien stats [--health] [--json]`
@@ -283,12 +282,12 @@ noonien upgrade
 ### `noonien reseal --new-key-file <path>`
 
 Re-encrypt every shard and object, including daemon peer-knowledge files, under
-a new key. Requires `NOONIEN_KEY_FILE` naming the current key. Holds the
-exclusive store lock on `file`; resumable by re-running. Distribute the new key
-to every node before writers resume.
+a new key. Requires `keyFile` in the settings file naming the current key. Holds
+the exclusive store lock on `file`; resumable by re-running. Distribute the new
+key to every node before writers resume.
 
 ```sh
-NOONIEN_KEY_FILE=/etc/noonien/old.key noonien reseal --new-key-file /etc/noonien/new.key
+noonien reseal --new-key-file /etc/noonien/new.key
 ```
 
 ### `noonien repair [--pull-replicas] [--json]`
@@ -296,9 +295,8 @@ NOONIEN_KEY_FILE=/etc/noonien/old.key noonien reseal --new-key-file /etc/noonien
 Hold the shared lock, quarantine corrupt authored-shard lines verbatim into
 `quarantine/` and rewrite the shard cleanly with a new compaction generation.
 Foreign replicas are never rewritten locally; `--pull-replicas` re-pulls corrupt
-foreign replicas from their owner using `NOONIEND_PEERS` and the daemon TLS
-variables (`NOONIEND_TLS_CERT`/`_KEY`/`_CA`). `--json` emits the report and
-replica outcome.
+foreign replicas from their owner using `daemon.peers` and `daemon.tls.*`.
+`--json` emits the report and replica outcome.
 
 ```sh
 noonien repair --pull-replicas --json
@@ -364,11 +362,11 @@ in window, limits, remaining capacity, over-quota entries and warnings.
 
 ### `noonien blob get|list|gc` (alias `blobs`)
 
-| Usage                            | Does                                                                                                     |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                  |
-| `blob list [--json]`             | list blob metadata                                                                                       |
-| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on daemon-less `file` requires `NOONIEN_GC=true` |
+| Usage                            | Does                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                       |
+| `blob list [--json]`             | list blob metadata                                                                                            |
+| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on daemon-less `file` requires `"gc": true` in config |
 
 Attachments are created by the MCP tool `noonien_edit` action `attach_blob`.
 

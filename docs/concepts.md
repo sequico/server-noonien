@@ -21,8 +21,7 @@ wire contract in [Protocol](protocol.md).
   memoized, and current-state reads are checkpointed at
   `state/<node>/checkpoint.json`; historical/as-of reads fold the retained log.
 - **Deletion** writes tombstones; physical collection is gated per element on
-  durable peer knowledge (or the `NOONIEN_GC` single-writer promise without a
-  daemon).
+  durable peer knowledge (or the `gc` single-writer promise without a daemon).
 - **Isolation and protection**: scopes partition the mesh (`scopes/<name>/`),
   optional AES-256-GCM sealing protects data at rest, quotas bound authored
   growth, and `forget` writes contentless purge markers.
@@ -119,7 +118,7 @@ and restore.
 
 TTL is **flagged, not hidden**: an observation past `expiresAt` still appears
 unless a caller asks `includeExpired: false` or the operator sets
-`NOONIEN_RETENTION=enforce` (which purges expired facts during maintenance).
+`retention: "enforce"` (which purges expired facts during maintenance).
 `review` reports expired, unconfirmed and contested facts.
 
 ## Storage, reads and checkpoints
@@ -145,7 +144,7 @@ The default scope keeps the v1 layout at the store root; other scopes live under
 carry the fingerprint they were derived from and are synced before
 acknowledgement; a second writer on the same node id loses the guard and
 re-derives (or fails on a conflicting operation id), so give every writer a
-unique `NOONIEN_NODE_ID`. On `file`, per-shard locks serialize appends and
+unique `nodeId`. On `file`, per-shard locks serialize appends and
 rewrites; on `s3`, conditional writes guarded by a version token retry under
 contention; an object store rewrites the whole shard object per append.
 
@@ -166,8 +165,8 @@ by a later operation (including operations from other nodes), so the winner of
 every element survives. It is a compare-and-swap rewrite (atomic temp+rename on
 `file`, conditional write on `s3`) that re-reads and retries on a lost race; it
 runs outside the write path from a server timer (startup attempt, then every
-minute, triggered by `NOONIEN_COMPACT_BYTES` growth or `NOONIEN_COMPACT_AFTER`
-appends, with exponential backoff on failure) and by hand as `noonien compact`.
+minute, triggered by `compactBytes` growth or `compactAfter` appends, with
+exponential backoff on failure) and by hand as `noonien compact`.
 Only the node's own shard and `*-import` shards are rewritten.
 
 Each compaction appends a `shard.compact` metadata operation carrying a bumped
@@ -207,12 +206,12 @@ add it beats still exists would revive the element, so physical deletion is
    expires to lift its contribution.
 5. **Forfeiture**: `departed` discards the replica, refuses the node and drops
    its authorship from the gate; `revoked` refuses it on every route but keeps
-   existing operations until it is also departed. `NOONIEND_REVOKED` /
-   `NOONIEND_DEPARTED` need mTLS identities to take effect.
+   existing operations until it is also departed. `daemon.revoked` /
+   `daemon.departed` need mTLS identities to take effect.
 
 Without a daemon there is no knowledge to gate on, so maintenance prunes only
 and a physical collection requires the operator's promise that this node writes
-the directory alone (`NOONIEN_GC=true`), refused if another node's shard is
+the directory alone (`gc: true`), refused if another node's shard is
 present. On `memory` there is nothing shared, so collection is immediate. Where
 a daemon owns the directory (`.nooniend-peers.json` present), it is the only
 writer that maintains the shard; server maintenance and `noonien compact` keep
@@ -265,15 +264,15 @@ coexist with retained snapshots.
 
 ## Scopes and encryption
 
-`NOONIEN_SCOPE` selects a partition by deployment, never by a tool parameter.
+`scope` selects a partition by deployment, never by a tool parameter.
 `default` keeps shards at the store root; other scopes live under
 `scopes/<name>/` with their own shards, state, config, blobs, quarantine and
 daemon knowledge. Non-default scopes require mTLS and certificate URI SAN grants
 (`urn:noonien:scope:<name>` or `noonien://scope/<name>`); a certificate with no
 grant serves `default` only.
 
-`NOONIEN_KEY_FILE` (a key file: base64, hex or raw 32 bytes, or
-`keyring:<name>`) enables AES-256-GCM sealing of shards, objects, checkpoints,
+`keyFile` (a key file: base64, hex or raw 32 bytes, or `keyring:<name>`)
+enables AES-256-GCM sealing of shards, objects, checkpoints,
 state, config, blobs, quarantine and daemon peer knowledge. A wrong key or
 ciphertext moved to another key/location fails loudly; plaintext is refused
 while legacy v1 sealed records still decrypt. A sealed shared area requires every

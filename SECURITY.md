@@ -47,7 +47,7 @@ Three assumptions the collection gate makes explicit, and does not defend agains
 The package spawns external processes only through `execFile`, never a shell:
 
 - `nooniend` runs `tailscale status --json` in `src/gossip/bootstrap.ts` when the operator sets
-  `NOONIEND_TAILSCALE=true` (off by default), with constant arguments.
+  `daemon.tailscale: true` (off by default), with constant arguments.
 - Keyring lookups run `secret-tool lookup service noonien account <name>` (`src/keyring.ts`) only
   when an operator-configured keyring entry uses `keyring:<name>`; the account name
   comes from operator configuration, never from tool input or a peer, and reaches `execFile` as a
@@ -72,15 +72,15 @@ trust report for the listing): that is the capability, not a vulnerability.
 
 ## Encryption at rest and TLS
 
-- `NOONIEN_KEY_FILE` enables optional AES-256-GCM sealing of shards, checkpoints, blobs, state,
-  config, quarantine objects and the daemon's `.nooniend-peers.json`, from a key file or the OS
-  keyring (`keyring:<name>`, with `NOONIEN_KEYRING_<name>` override); `noonien reseal
-  --new-key-file` rotates all of them under an exclusive store lock and is resumable. A wrong key
+- `keyFile` enables optional AES-256-GCM sealing of shards, checkpoints, blobs, state, config,
+  quarantine objects and the daemon's `.nooniend-peers.json`, from a key file or the OS keyring
+  (`keyring:<name>`, with a `keyring` setting override); `noonien reseal --new-key-file` rotates
+  all of them under an exclusive store lock and is resumable. A wrong key
   fails loudly and never falls back to plaintext. A shared sealed area requires v2 writers on every
   node; a node-local sealed store behind `nooniend` is compatible with v1 peers because the daemon
   decrypts for transfer.
-- TLS 1.2 is the minimum by default; `NOONIEND_TLS_MIN_VERSION`/`_CIPHERS` and
-  `NOONIEN_HTTP_TLS_MIN_VERSION`/`_CIPHERS` are validated at load. A daemon certificate CN must be
+- TLS 1.2 is the minimum by default; `daemon.tls.minVersion`/`ciphers` and
+  `http.tls.minVersion`/`ciphers` are validated at load. A daemon certificate CN must be
   a safe node id. The client always verifies the peer certificate; an expiring certificate is
   reported as `noonien_gossip_cert_expiry_seconds` and a warning.
 

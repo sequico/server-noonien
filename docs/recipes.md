@@ -175,7 +175,7 @@ Use Syncthing, Dropbox, a git working tree or a shared mount. Shards are
 append-only `<node>.jsonl` files; a syncer conflict copy is just another shard
 to fold. On a shared area, physical deletion is off by default: `noonien
 compact` prunes shadowed operations only. If this node is the directory's only
-writer, declare it with `NOONIEN_GC=true`; if another node's shard contradicts
+writer, declare it with `"gc": true` in the settings file; if another node's shard contradicts
 the declaration it refuses to collect and reports why.
 
 ## S3-compatible bucket
@@ -295,8 +295,8 @@ cannot be certified: `state/<node>/export.json` markers list retained snapshots,
 `memory://health` reports last verification and warns when purge markers coexist
 with them.
 
-Automatic expiry: set `NOONIEN_RETENTION=enforce` (or `retention: "enforce"`)
-so maintenance purges facts past their `expiresAt`; without it expired
+Automatic expiry: set `retention: "enforce"` so maintenance purges facts past
+their `expiresAt`; without it expired
 facts are flagged only.
 
 ## Scopes for projects and teams
@@ -342,7 +342,7 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
   https://node1.example:3001/admin/reload
 ```
 
-A named-token file (`NOONIEN_AUTH_TOKENS_FILE`, mode `0600`) stores entries
+A named-token file (`auth.tokensFile`, mode `0600`) stores entries
 `{ id, tokenHash, subject, scopes, expiresAt? }` where `tokenHash` is the
 SHA-256 hex of the raw token; a read-only client token sets
 `"scopes": ["memory:read"]`, while the admin token above keeps full access.
@@ -395,7 +395,7 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 Read metadata with `memory://knowledge-graph?attachments=1`, bytes with
 `memory://blobs/<hash>` or `GET /blobs/<hash>` on the daemon, and manage stored
 blobs with `noonien blob get|list|gc`. `blob gc` collects unreferenced blobs after
-the grace window; on a daemon-less `file` store it needs `NOONIEN_GC=true`.
+the grace window; on a daemon-less `file` store it needs `"gc": true` in the settings file.
 
 ## Audit and revert
 
@@ -424,6 +424,6 @@ noonien stats --health --json
 The daemon's `/metrics` includes liveness, membership, stable watermark,
 collection/frozen elements and per-peer absence. `/sync` on the peer listener
 returns the detailed replication view; `noonien status` reads the loopback-only
-`/sync` listener (token in `NOONIEND_LOCAL_STATE_FILE`). Streamable HTTP
+`/sync` listener (token in the `daemon.local.stateFile` runtime file). Streamable HTTP
 `/metrics` carries memory, scope, cost-signal and tool call series. See
 [Operations](operations.md) for the metric families and cost signals.

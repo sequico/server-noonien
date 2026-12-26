@@ -33,16 +33,15 @@ src/runtime.ts      shared bootstrap, maintenance tick and reload coordinator
 src/secrets.ts      shared owner-only secret resolver (settings/file/keyring)
 src/paths.ts        shared path expansion/resolution helper
 src/canonical.ts    canonical JSON and digest helper
-src/auth.ts         bearer/OAuth/JWKS/hybrid validation and token files
-src/events.ts       event rules and signed Standard Webhooks delivery
+src/auth.ts         bearer token validation and token-file watching
 src/sealing.ts      AES-256-GCM at-rest sealing and reseal support
 src/snapshot.ts     versioned export/restore and backup verification
 src/diagnostics.ts  the single stderr channel
 src/diagnostics-view.ts shared health/doctor/quota diagnostics view
-src/health.ts       memory://health, memory://about and cost signals
+src/health.ts       memory://health and cost signals
 src/limits.ts       per-call limits, rate limiter and content hygiene
 src/migrate.ts      official server-memory JSONL import
-src/graph/          CRDT model: types, operations, hlc, codec, fold, graph, search, duplicates, transactions
+src/graph/          CRDT model: types, operations, hlc, codec, fold, graph, search, purge, transactions
 src/store/          shard log, checkpoints, locks and upgrade
 src/sync/           backends behind one interface: backend, file, s3, s3-aws, memory
 src/gossip/         daemon: config, protocol, transport, server, exchange, replica, membership, knowledge, snapshot
@@ -51,7 +50,7 @@ test/               Vitest: unit, integration, mixed-version and CRDT property t
 docs/               current-state reference set; docs/wayforward/ holds the v3 plan
 ```
 
-`packages/client` and `packages/connectors` are the standalone client and connector packages.
+`packages/client` is the standalone `@sequico/noonien-htclient` typed HTTP and in-process SDK package.
 
 The package ships **three commands**: `server-noonien` (MCP server), `noonien` (CLI) and `nooniend`
 (replication daemon). Convergence needs a path between nodes: a shared area for `file`/`s3`, or
@@ -90,10 +89,9 @@ route around the permission prompt. A passing gate is 0/0/0.
   environment settings migrate automatically at every entry point with a `.v1.bak` backup and mode
   `0600`; afterward v1 setting env variables are ignored with a status/doctor hint. CLI operation
   flags override JSON settings.
-- **Security and operations**: keep off/bearer/OAuth/JWT/JWKS/introspection/hybrid auth, bearer
-  token files, TLS/mTLS and trust/certificate policy, `revoked`/`behindProxy`/`allowInsecure`,
-  AES-256-GCM sealing and `reseal`, signed Standard Webhooks, connectors and `packages/connectors`,
-  peer discovery, the local status listener and `NOONIEND_LOCAL_*` settings.
+- **Security and operations**: keep off/bearer auth, bearer token files, TLS/mTLS and
+  trust/certificate policy, `revoked`/`behindProxy`/`allowInsecure`, AES-256-GCM sealing and
+  `reseal`, peer discovery, the local status listener and `daemon.local.*` settings.
 - **Shared internals**: the runtime bootstrap/maintenance/reload coordinator, secret resolver,
   path helper, canonical JSON/hash helper, shard codec, file-lock primitive, layout validator,
   snapshot verifier, diagnostics builder, HTTP response/origin helpers and extension-write path
@@ -106,11 +104,12 @@ route around the permission prompt. A passing gate is 0/0/0.
   describes only what exists in current behavior; never list absent/removed features, absence,
   history or diff outside `CHANGELOG.md`.
 - **In-binary docs:** keep `GUIDE_MARKDOWN`, `SERVER_HELP`/`DAEMON_HELP`, `cliCommandHelp`,
-  `HELP`, tool/resource/prompt descriptions and `memory://about`/`health` aligned with current
+  `HELP`, tool/resource descriptions and `memory://guide`/`memory://health` aligned with current
   behavior and docs together in the same change.
 - **Tests:** unit tests for logic, property tests for CRDT merge/serialization/ordering, mixed
   version convergence tests, transaction/idempotency and migration regression tests; no
-  `.skip`/`.only`. Add an `Unreleased` changelog line for user-visible changes.
+  `.skip`/`.only`. Record user-visible changes in `CHANGELOG.md` under `Unreleased` between
+  releases, then cut the top heading to `## X.Y.Z (YYYY-MM-DD)` before the Release workflow runs.
 
 ## Adding or changing a tool or command
 

@@ -46,7 +46,7 @@ CLI with `npx -y -p server-noonien noonien help`, and the daemon with
 `npx -y -p server-noonien nooniend --help`.
 
 The `s3` backend's `@aws-sdk/client-s3` is optional and loaded only when
-`NOONIEN_BACKEND=s3`. `npm install -g server-noonien --omit=optional` skips it.
+`backend: "s3"` selects it. `npm install -g server-noonien --omit=optional` skips it.
 
 ## Connect an MCP client
 
@@ -80,8 +80,8 @@ Every client spawns `server-noonien` over stdio. The generic shape is:
 }
 ```
 
-`NOONIEN_DIR` defaults to `~/.noonien`; a leading `~` is expanded even inside the
-JSON settings file. Give each machine a unique `NOONIEN_NODE_ID` (default: hostname).
+`dir` defaults to `~/.noonien`; a leading `~` is expanded even inside the
+JSON settings file. Give each machine a unique `nodeId` (default: hostname).
 Settings live in the versioned v2 JSON file (`version: 2`); see
 [Configuration](configuration.md). Precedence is CLI operation flags > JSON
 settings > defaults. On the first v2 start an unversioned v1 config file and
@@ -218,17 +218,17 @@ curl -s http://127.0.0.1:49778/status
 curl -s http://127.0.0.1:49778/peers
 ```
 
-- Discovery sources: `NOONIEND_TAILSCALE=true`, `NOONIEND_DNS_SRV=<domain>`
-  (`_nooniend._tcp` records) or `NOONIEND_PEERS=node@host:port,host:port`. A
+- Discovery sources: `daemon.tailscale: true`, `daemon.dnsSrv: <domain>`
+  (`_nooniend._tcp` records) or `daemon.peers: node@host:port,host:port`. A
   candidate joins only after answering `/info` with its own node id.
-- Use the same port on every node (`49778` by default; `NOONIEND_LISTEN` and
-  `NOONIEND_ADVERTISE` when needed).
+- Use the same port on every node (`49778` by default; `daemon.listen` and
+  `daemon.advertise` when needed).
 - The daemon never authors graph operations: it pushes only its own shards (the
   base shard and its one-off `-import`, `-restore` and `-daemon` variants), pulls
   peers' shards, recovers its own shards if lost, and collects tombstones under
   the safety gate.
-- For a private network, enable mTLS on the daemon (`NOONIEND_TLS_CERT`,
-  `NOONIEND_TLS_KEY`, `NOONIEND_TLS_CA`; client certificates required by
+- For a private network, enable mTLS on the daemon (`daemon.tls.cert`,
+  `daemon.tls.key`, `daemon.tls.ca`; client certificates required by
   default). The certificate CN must be the node id. See [Scopes and
 deployment](scopes.md) and [Wire protocol](protocol.md).
 
@@ -247,7 +247,7 @@ NOONIEN_NODE_ID=node1 server-noonien
 
 The `s3` backend uses conditional writes (the bucket must honour `If-Match` /
 `If-None-Match`); `file` works with any syncer. A shared area has no safe
-automatic deletion without `NOONIEN_GC=true` (single-writer promise), because it
+automatic deletion without `gc: true` (single-writer promise), because it
 cannot know whether an absent peer holds unsynced writes. See
 [Concepts](concepts.md#deletion-and-collection) and [Recipes](recipes.md).
 

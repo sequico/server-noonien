@@ -19,7 +19,7 @@ import {
   visibleOperations,
 } from "../graph/purge.js"
 import { reconcileTransactionTags } from "../graph/transactions.js"
-import { BoundedBodyError, readBoundedBody } from "../http-util.js"
+import { BoundedBodyError, readBoundedBody, sendJsonResponse } from "../http-util.js"
 import { isOwnShardNode } from "../layout.js"
 import type { Metrics } from "../metrics.js"
 import { waitForDrainOrClose } from "../response-stream.js"
@@ -273,12 +273,12 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: request handler enforces draining, budgets, routing and authentication
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
     if (closing) {
-      send(response, 503, { error: "server is draining" }, { connection: "close" })
+      sendJsonResponse(response, 503, { error: "server is draining" }, { connection: "close" })
       return
     }
     const refused = checkPeerLimits(options, request)
     if (refused !== undefined) {
-      send(response, 429, { error: refused }, { "retry-after": "1" })
+      sendJsonResponse(response, 429, { error: refused }, { "retry-after": "1" })
       return
     }
     let byteStates = peerByteState.get(options)
@@ -296,7 +296,7 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
     const declared = Number(request.headers["content-length"] ?? "0")
     const declaredBytes = Number.isFinite(declared) && declared > 0 ? declared : 0
     if (current.bytes + declaredBytes > byteLimit) {
-      send(
+      sendJsonResponse(
         response,
         429,
         { error: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` },
@@ -350,12 +350,12 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
       .catch((error: unknown) => {
         if (error instanceof PayloadTooLargeError) {
           // Send the status first, then drop the rest of the oversized body.
-          send(response, 413, { error: error.message })
+          sendJsonResponse(response, 413, { error: error.message })
           request.destroy()
           return
         }
         if (error instanceof HttpError) {
-          send(response, error.status, { error: error.message })
+          sendJsonResponse(response, error.status, { error: error.message })
           if (error.status === 429) {
             request.destroy()
           }
@@ -364,7 +364,7 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
         // Do not echo an internal error to the peer — it can leak paths and state.
         // Log it here and answer generically.
         warn(`request failed: ${describe(error)}`)
-        send(response, 500, { error: "internal error" })
+        sendJsonResponse(response, 500, { error: "internal error" })
       })
       .finally(() => {
         activeRequests -= 1
@@ -431,11 +431,11 @@ async function handle(
   const url = new URL(request.url ?? "/", "http://localhost")
   const client = peerNode(request)
   if (options.tls?.requireClient === true && (client === undefined || !isSafeNodeId(client))) {
-    send(response, 403, { error: "client certificate CN is not a safe node id" })
+    sendJsonResponse(response, 403, { error: "client certificate CN is not a safe node id" })
     return
   }
   if (client !== undefined && options.revoked?.has(client) === true) {
-    send(response, 403, { error: "client certificate is revoked" })
+    sendJsonResponse(response, 403, { error: "client certificate is revoked" })
     return
   }
   reviveCaller(options, request, client)
@@ -446,7 +446,7 @@ async function handle(
     return
   }
   if (!(await handleOps(options, request, response, method, url, chargeRequest))) {
-    send(response, 404, { error: "not found" })
+    sendJsonResponse(response, 404, { error: "not found" })
   }
 }
 
@@ -649,11 +649,11 @@ async function handleGet(
 ): Promise<boolean> {
   if (url.pathname === "/health") {
     resolveScope(options, request, url, false)
-    send(response, 200, { status: "ok" })
+    sendJsonResponse(response, 200, { status: "ok" })
     return true
   }
   if (url.pathname === "/info") {
-    send(response, 200, {
+    sendJsonResponse(response, 200, {
       ...options.membership.self(),
       protocol: PROTOCOL_VERSION,
       capabilities: options.capabilities ?? V2_CAPABILITIES,
@@ -665,7 +665,7 @@ async function handleGet(
   if (url.pathname === "/sync") {
     const scope = resolveScope(options, request, url, false)
     const data = requireScopeData(options, scope)
-    send(response, 200, {
+    sendJsonResponse(response, 200, {
       ...(await buildSyncView(options, scope, data)),
       now: Date.now(),
     })
@@ -673,7 +673,7 @@ async function handleGet(
   }
   if (url.pathname === "/peers") {
     resolveScope(options, request, url, false)
-    send(response, 200, {
+    sendJsonResponse(response, 200, {
       peers: options.membership.known().map((entry) => ({
         ...entry,
         health: options.membership.healthOf(entry.node),
@@ -683,12 +683,12 @@ async function handleGet(
   }
   if (url.pathname === "/status") {
     resolveScope(options, request, url, false)
-    send(response, 200, await nodeStatus(options, startedAt))
+    sendJsonResponse(response, 200, await nodeStatus(options, startedAt))
     return true
   }
   if (url.pathname === "/membership") {
     resolveScope(options, request, url, false)
-    send(response, 200, { peers: options.membership.known() })
+    sendJsonResponse(response, 200, { peers: options.membership.known() })
     return true
   }
   if (url.pathname === "/graph") {
@@ -697,7 +697,7 @@ async function handleGet(
     const ceiling = options.maxGraphOps ?? MAX_GRAPH_OPS
     const total = (await data.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
     if (total > ceiling) {
-      send(response, 413, {
+      sendJsonResponse(response, 413, {
         error:
           `the local replica holds ${total} operations, above the ${ceiling} this ` +
           "route serves in one request; read the shards instead",
@@ -705,13 +705,13 @@ async function handleGet(
       return true
     }
     const allOps = await data.replica.allOps()
-    send(response, 200, foldOperations(visibleOperations(allOps).visible))
+    sendJsonResponse(response, 200, foldOperations(visibleOperations(allOps).visible))
     return true
   }
   if (url.pathname === "/shards") {
     const scope = resolveScope(options, request, url, true)
     const data = requireScopeData(options, scope)
-    send(response, 200, { shards: await data.replica.list() })
+    sendJsonResponse(response, 200, { shards: await data.replica.list() })
     return true
   }
   if (url.pathname === "/shards/digest") {
@@ -723,7 +723,7 @@ async function handleGet(
   if (url.pathname === "/shards/coverage") {
     const scope = resolveScope(options, request, url, true)
     const data = requireScopeData(options, scope)
-    send(response, 200, { shards: await computeCoverage(data.replica) })
+    sendJsonResponse(response, 200, { shards: await computeCoverage(data.replica) })
     return true
   }
   const snapshotMatch = /^\/shards\/([^/]+)\/snapshot$/.exec(url.pathname)
@@ -734,11 +734,11 @@ async function handleGet(
     try {
       node = decodeURIComponent(snapshotMatch[1])
     } catch {
-      send(response, 400, { error: "malformed node id" })
+      sendJsonResponse(response, 400, { error: "malformed node id" })
       return true
     }
     if (!isSafeNodeId(node)) {
-      send(response, 400, { error: "unsafe node id" })
+      sendJsonResponse(response, 400, { error: "unsafe node id" })
       return true
     }
     const snapshot = await data.replica.snapshotOf(node)
@@ -787,11 +787,11 @@ async function handleGet(
     if (typeof range === "string") {
       const parsed = parseByteRange(range, compressed.byteLength)
       if (parsed === "unsupported") {
-        send(response, 416, { error: "unsupported range" })
+        sendJsonResponse(response, 416, { error: "unsupported range" })
         return true
       }
       if (parsed === "unsatisfiable") {
-        send(
+        sendJsonResponse(
           response,
           416,
           { error: "range not satisfiable" },
@@ -820,7 +820,7 @@ async function handleGet(
     const scope = resolveScope(options, request, url, true)
     const data = requireScopeData(options, scope)
     if (data.backend === undefined) {
-      send(response, 404, { error: "blob store unavailable" })
+      sendJsonResponse(response, 404, { error: "blob store unavailable" })
       return true
     }
     const store = new BlobStore(data.backend, blobLimitsFromEnv())
@@ -828,7 +828,7 @@ async function handleGet(
     if (request.method === "HEAD") {
       const meta = await store.stat(hash)
       if (meta === undefined) {
-        send(response, 404, { error: `blob ${hash} not found` })
+        sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
         return true
       }
       response.writeHead(200, {
@@ -841,18 +841,18 @@ async function handleGet(
     }
     const blob = await store.get(hash).catch(() => undefined)
     if (blob === undefined) {
-      send(response, 404, { error: `blob ${hash} not found` })
+      sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
       return true
     }
     const range = request.headers.range
     if (typeof range === "string") {
       const parsed = parseByteRange(range, blob.bytes.byteLength)
       if (parsed === "unsupported") {
-        send(response, 416, { error: "unsupported range" })
+        sendJsonResponse(response, 416, { error: "unsupported range" })
         return true
       }
       if (parsed === "unsatisfiable") {
-        send(
+        sendJsonResponse(
           response,
           416,
           { error: "range not satisfiable" },
@@ -889,7 +889,7 @@ async function handleGet(
     const scope = resolveScope(options, request, url, true)
     const data = requireScopeData(options, scope)
     if (data.watermark !== undefined) {
-      send(response, 200, data.watermark())
+      sendJsonResponse(response, 200, data.watermark())
       return true
     }
   }
@@ -1023,15 +1023,15 @@ async function serveDigest(
   const buckets = url.searchParams.get("buckets")
   const summaries = await data.replica.list()
   if (buckets === null) {
-    send(response, 200, computeDigest(summaries))
+    sendJsonResponse(response, 200, computeDigest(summaries))
     return
   }
   const indexes = parseBuckets(buckets)
   if (indexes === undefined) {
-    send(response, 400, { error: `invalid digest buckets "${buckets}"` })
+    sendJsonResponse(response, 400, { error: `invalid digest buckets "${buckets}"` })
     return
   }
-  send(response, 200, { shards: bucketEntries(summaries, indexes) })
+  sendJsonResponse(response, 200, { shards: bucketEntries(summaries, indexes) })
 }
 
 /** Parse `1,3,5` into in-range bucket indexes, or `undefined` when malformed. */
@@ -1066,11 +1066,11 @@ async function handleOps(
   try {
     name = decodeURIComponent(node)
   } catch {
-    send(response, 400, { error: `malformed node id "${node}"` })
+    sendJsonResponse(response, 400, { error: `malformed node id "${node}"` })
     return true
   }
   if (!isSafeNodeId(name)) {
-    send(response, 400, { error: `unsafe node id "${node}"` })
+    sendJsonResponse(response, 400, { error: `unsafe node id "${node}"` })
     return true
   }
   const scope = resolveScope(options, request, url, true)
@@ -1081,7 +1081,7 @@ async function handleOps(
     if (rawAfter !== null) {
       const parsed = Number(rawAfter)
       if (rawAfter.trim() === "" || !Number.isInteger(parsed) || parsed < -1) {
-        send(response, 400, { error: `invalid after cursor "${rawAfter}"` })
+        sendJsonResponse(response, 400, { error: `invalid after cursor "${rawAfter}"` })
         return true
       }
       after = parsed
@@ -1097,13 +1097,13 @@ async function handleOps(
   if (method === "POST") {
     const refusal = pushRefusal(options, request, name, scopeData.replica.ownNode)
     if (refusal !== undefined) {
-      send(response, 403, { error: refusal })
+      sendJsonResponse(response, 403, { error: refusal })
       return true
     }
     // Refused before the body is buffered: the caller named this node id, so at the
     // ceiling it is the store that has no room, whatever the body turns out to be.
     if (!(await scopeData.replica.accepts(name))) {
-      send(response, 507, {
+      sendJsonResponse(response, 507, {
         error: `this node already holds the maximum number of shards, so "${name}" is refused`,
       })
       return true
@@ -1114,7 +1114,7 @@ async function handleOps(
     )
     const foreign = decoded.find((op) => op.node !== name)
     if (foreign !== undefined) {
-      send(response, 400, {
+      sendJsonResponse(response, 400, {
         error: `operation ${foreign.id} belongs to node "${foreign.node}", not "${name}"`,
       })
       return true
@@ -1139,10 +1139,10 @@ async function handleOps(
         Date.now(),
       )
     }
-    send(response, 200, { appended, maxSeq })
+    sendJsonResponse(response, 200, { appended, maxSeq })
     return true
   }
-  send(response, 405, { error: "method not allowed" })
+  sendJsonResponse(response, 405, { error: "method not allowed" })
   return true
 }
 
@@ -1205,21 +1205,6 @@ async function writeOperations(response: ServerResponse, ops: readonly Operation
   if (await flush()) {
     response.end()
   }
-}
-
-function send(
-  response: ServerResponse,
-  status: number,
-  payload: unknown,
-  headers: Record<string, string> = {},
-): void {
-  if (response.headersSent) {
-    response.end()
-    return
-  }
-  const body = JSON.stringify(payload)
-  response.writeHead(status, { "content-type": "application/json", ...headers })
-  response.end(body)
 }
 
 /**

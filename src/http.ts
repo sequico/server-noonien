@@ -49,7 +49,12 @@ import { diagnosticsFor } from "./diagnostics-view.js"
 import { nonEmptyTrimmed, parseCommaList, parseFlag } from "./env.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
 import { HEALTH_METRICS_TTL_MS, type MemoryHealth, publishOperationalMetrics } from "./health.js"
-import { isLoopbackHost, isOriginAllowed, loadTlsCredentials } from "./http-util.js"
+import {
+  isLoopbackHost,
+  isOriginAllowed,
+  loadTlsCredentials,
+  sendJsonResponse,
+} from "./http-util.js"
 import { CallRateLimiter, type ServerLimits, serverLimitsFromEnv } from "./limits.js"
 import { Metrics } from "./metrics.js"
 import { PACKAGE } from "./package.js"
@@ -208,16 +213,6 @@ function jsonResponse(status: number, payload: unknown): Response {
     status,
     headers: { "content-type": "application/json" },
   })
-}
-
-function sendJsonResponse(
-  response: ServerResponse,
-  status: number,
-  payload: unknown,
-  headers: Record<string, string> = {},
-): void {
-  response.writeHead(status, { "content-type": "application/json", ...headers })
-  response.end(JSON.stringify(payload))
 }
 
 function sendJsonError(

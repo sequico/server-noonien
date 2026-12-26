@@ -137,11 +137,21 @@ export function readBoundedBody(
   })
 }
 
-/** Write one JSON response with the shared headers used by the API and local listener. */
-export function sendJsonResponse(response: ServerResponse, status: number, payload: unknown): void {
+/** Write one JSON response with the shared headers used by every HTTP surface. */
+export function sendJsonResponse(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): void {
+  if (response.headersSent) {
+    response.end()
+    return
+  }
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    ...headers,
   })
   response.end(JSON.stringify(payload))
 }

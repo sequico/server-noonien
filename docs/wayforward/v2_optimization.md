@@ -190,6 +190,46 @@ dominant cost:
   operations are not removable without changing the CRDT contract, so compaction remains pruning,
   not log compaction of live history.
 
+## Tool-definition quality feedback (Glama TDQS)
+
+Glama's Tool Definition Quality Score (TDQS) for `server-noonien` (scored 2026-12-26 19:45 UTC
+across the 12 listed tools) is **A — 4.5/5.0**, with description quality 4.7/5.0. The external
+review judges the published tool catalog and descriptions, not runtime performance; its findings
+and planned responses are:
+
+| Dimension | Score | Glama assessment | Planned v2 response |
+| --- | --- | --- | --- |
+| Disambiguation | 3/5 | The basic CRUD tools are distinct, but `noonien_find` duplicates functions of `read_graph`, `search_nodes` and `open_nodes`, while `noonien_edit` and `noonien_decide` partially overlap with add/delete operations. The descriptions explicitly route between overlaps, but an agent still has multiple plausible tools for several queries. | Keep the nine official tools exact, and sharpen the intent-to-tool routing in `initialize.instructions`, the affected tool descriptions and `memory://guide`; show the recommended default and the boundary where a sibling tool is the right choice. |
+| Naming consistency | 3/5 | Most tools follow `snake_case` verb_noun (`create_entities`, `delete_relations`, `read_graph`), but the final three switch to a prefixed action-selector style (`noonien_find`, `noonien_edit`, `noonien_decide`). Both conventions are readable, yet the mixed pattern is noticeable. | Keep the listed names stable for the 2.x line; document the deliberate two-style convention and avoid adding a third pattern. A rename would be a breaking major-version change, not a v2 optimization. |
+| Tool count | 5/5 | Twelve tools is well within the appropriate range for a knowledge-graph server; each tool covers a meaningful operation or action family, and complex advanced operations are consolidated into action selectors. | Preserve the compact surface: extend existing grouped actions for new capabilities instead of adding top-level tools or splitting action selectors. |
+| Completeness | 5/5 | Full entity, observation and relation lifecycle coverage plus search, pagination, updates, merges, conflict resolution, history, transactions and blob attachment; no obvious CRUD or workflow gaps. | Do not add tools merely for coverage; keep new workflows inside the existing action families. |
+
+Glama's overall coherence summary notes a comprehensive, well-scoped knowledge-graph server with
+strong completeness and an appropriate tool count; its main weakness is overlap between the basic
+CRUD tools and the grouped action selectors, followed by the naming shift of the final three tools.
+
+### Tool-surface refinements
+
+1. **Add a routing matrix for overlapping read and write paths.** In `initialize.instructions`,
+   `memory://guide` and the descriptions of `read_graph`, `search_nodes`, `open_nodes`,
+   `noonien_find`, `add_observations`, the `delete_*` tools, `noonien_edit` and `noonien_decide`,
+   state one recommended default per intent and the condition that selects the sibling:
+   literal substring vs BM25-ranked/filtered/history search; full-graph enumeration vs exact-name
+   lookup; path walk vs ranked search; ordinary edit vs conflict settlement; uncontested deletion
+   vs explicit keep/drop resolution. Keep names, schemas, result shapes and error messages
+   unchanged, and add checks that the descriptions document those routing choices.
+2. **Make the naming convention explicit.** State in the tool reference that the nine official
+   tools keep the upstream verb_noun convention for drop-in compatibility, while the extension
+   family uses the `noonien_` prefix with a required action selector to keep advanced operations
+   grouped under three tools. New v2 capabilities stay inside the existing actions; do not add a
+   third naming pattern.
+3. **Protect the strong dimensions.** Keep the 12-tool surface rather than splitting
+   `noonien_find`, `noonien_edit` or `noonien_decide` into many top-level tools, and do not add
+   low-value tools for coverage. This preserves the 5/5 tool-count and completeness scores.
+4. **Re-score after the description work.** Re-run Glama's TDQS assessment after the routing and
+   naming documentation changes, with a target of at least 4/5 disambiguation without adding or
+   renaming tools, and re-check whenever the tool list or descriptions change.
+
 ## Delivery order and milestones
 
 | Milestone | Content | Acceptance evidence |

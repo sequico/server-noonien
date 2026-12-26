@@ -377,6 +377,11 @@ export interface ForgetReport {
 }
 
 /** Apply a forget marker locally: marker + redactions + scrub + ack + checkpoint delete. */
+/** The graph over this node's daemon-owned purge shard. */
+function daemonGraphFor(backend: SyncBackend, nodeId: string): MemoryGraph {
+  return new MemoryGraph(new ShardLog(backend, `${nodeId}${DAEMON_SHARD_SUFFIX}`))
+}
+
 /** F18: quarantine files are derived copies of graph text; erase them on purge. */
 async function clearQuarantine(backend: SyncBackend): Promise<void> {
   for (const object of await backend.listObjects("quarantine/")) {
@@ -406,9 +411,7 @@ export async function applyForget(
     const markerId = randomUUID()
     const now = new Date().toISOString()
     const actor = cliActor()
-    const daemonGraph = new MemoryGraph(
-      new ShardLog(backend, `${config.nodeId}${DAEMON_SHARD_SUFFIX}`),
-    )
+    const daemonGraph = daemonGraphFor(backend, config.nodeId)
     const markerDraft: OperationDraft = {
       type: "purge.marker",
       markerId,
@@ -592,9 +595,7 @@ export async function applyPendingPurgeMarkers(
   }
   const now = new Date().toISOString()
   const actor = cliActor()
-  const daemonGraph = new MemoryGraph(
-    new ShardLog(backend, `${config.nodeId}${DAEMON_SHARD_SUFFIX}`),
-  )
+  const daemonGraph = daemonGraphFor(backend, config.nodeId)
   await daemonGraph.appendDrafts(
     pending.map((marker) => ({
       type: "purge.ack" as const,

@@ -281,10 +281,6 @@ export async function healthFor(
           blockers: syncView.blockers,
           watermark: syncView.watermark,
         }
-  const observations = folded.entities.reduce(
-    (total, entity) => total + entity.observations.length,
-    0,
-  )
   // Hygiene inspection: control characters, bidi overrides and invisible format
   // characters that the permissive mode accepted and flagged.
   let hygiene = 0
@@ -305,7 +301,8 @@ export async function healthFor(
     openConflicts: conflicts.conflicts.length,
     expiredFacts,
     unconfirmed,
-    observationsPerEntity: folded.entities.length === 0 ? 0 : observations / folded.entities.length,
+    observationsPerEntity:
+      folded.entities.length === 0 ? 0 : stats.observations / folded.entities.length,
     pendingPurges,
     purgedFacts,
     missingBlobs,

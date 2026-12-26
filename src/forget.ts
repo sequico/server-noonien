@@ -23,6 +23,7 @@ import {
   purgeAckKey,
   purgeDigest,
   purgeDigestMatches,
+  purgeTargetCount,
   relationDigestValue,
   visibleOperations,
 } from "./graph/purge.js"
@@ -386,6 +387,12 @@ async function clearQuarantine(backend: SyncBackend): Promise<void> {
   }
 }
 
+/** Remove every derived copy of graph text (checkpoint and quarantine) after a purge. */
+async function clearDerivedPurgeState(backend: SyncBackend, nodeId: string): Promise<void> {
+  await deleteCheckpoint(backend, nodeId).catch(() => undefined)
+  await clearQuarantine(backend).catch(() => undefined)
+}
+
 export async function applyForget(
   env: NodeJS.ProcessEnv,
   targets: readonly ForgetTarget[],
@@ -446,8 +453,7 @@ export async function applyForget(
       !isPurgeOperation(op) && isOperationPurged(op, markers.markers, markers.acks)
     const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
     // Remove the derived checkpoint so no erased text survives in derived files.
-    await deleteCheckpoint(backend, config.nodeId).catch(() => undefined)
-    await clearQuarantine(backend).catch(() => undefined)
+    await clearDerivedPurgeState(backend, config.nodeId)
     const ownShards = await ownShardFrontiers(backend, config.nodeId, true)
     const remainingOps = await readAllShardOperations(backend)
     const remaining = foldState(remainingOps)
@@ -603,8 +609,7 @@ export async function applyPendingPurgeMarkers(
       by: actor.subject ?? config.nodeId,
     })),
   )
-  await deleteCheckpoint(backend, config.nodeId).catch(() => undefined)
-  await clearQuarantine(backend).catch(() => undefined)
+  await clearDerivedPurgeState(backend, config.nodeId)
   return { markers: pending.length, scrubbed }
 }
 
@@ -732,10 +737,7 @@ export async function forgetStatusFor(
     status: combined,
     pendingNodes,
     markers: statuses,
-    purgedFacts: markers.reduce(
-      (total, marker) => total + marker.targets.opIds.length + marker.targets.digests.length,
-      0,
-    ),
+    purgedFacts: markers.reduce((total, marker) => total + purgeTargetCount(marker), 0),
   }
 }
 
@@ -847,8 +849,7 @@ export async function enforceRetentionForGraph(
       by,
     },
   ])
-  await deleteCheckpoint(backend, graph.nodeId ?? by).catch(() => undefined)
-  await clearQuarantine(backend).catch(() => undefined)
+  await clearDerivedPurgeState(backend, graph.nodeId ?? by)
   return { markers: 1, facts: targets.length }
 }
 

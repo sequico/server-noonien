@@ -9,7 +9,7 @@ import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.
 import { MAX_HELD_SHARDS } from "./gossip/replica.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
 import type { Operation } from "./graph/operations.js"
-import { collectPurgeState } from "./graph/purge.js"
+import { collectPurgeState, purgeTargetCount } from "./graph/purge.js"
 import { incompleteTransactionGroups } from "./graph/transactions.js"
 import { isOwnShardFile } from "./layout.js"
 import { hasHygieneIssue } from "./limits.js"
@@ -145,7 +145,7 @@ export async function healthFor(
   const ops = view.ops
   const purge = collectPurgeState(ops)
   const purgedFacts = [...purge.markers.values()].reduce(
-    (total, marker) => total + marker.targets.opIds.length + marker.targets.digests.length,
+    (total, marker) => total + purgeTargetCount(marker),
     0,
   )
   const backend = graph.storeBackend

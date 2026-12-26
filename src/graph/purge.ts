@@ -36,6 +36,11 @@ export function purgeDigestMatches(
   return target.kind === kind && purgeDigest(kind, value, target.salt) === target.sha256
 }
 
+/** How many operation ids and digests a purge marker targets. */
+export function purgeTargetCount(marker: PurgeMarkerRecord): number {
+  return marker.targets.opIds.length + marker.targets.digests.length
+}
+
 /** The key token of an observation content: the text before the first `: `. */
 export function observationKeyToken(content: string): string {
   const index = content.indexOf(": ")

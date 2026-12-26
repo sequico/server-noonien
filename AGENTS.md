@@ -54,8 +54,9 @@ All repository content — code, identifiers, comments, docs and commit messages
 - **Tests** — unit tests for logic, property tests for the CRDT. No `.skip`/`.only` committed.
 - **Types** — strict; no `any` without a written justification.
 - **Changelog** — `CHANGELOG.md` is the one historical artifact and is **maintained by hand with every
-  user-visible change**: one line per release, the pending change under `Unreleased`. release-please
-  writes the version, the tag and the GitHub Release, never this file.
+  user-visible change**: a concise summary of grouped bullets per release, never a per-commit dump
+  or internal review log, with the pending change under `Unreleased`. release-please writes the
+  version, the tag and the GitHub Release, never this file.
 - **Docs** — `README.md`/`docs/plan.md` describe the current state only: no history, no changelog.
   `docs/wayforward/` holds what is forward-looking (`v3.md`), and the report in `docs/` is
   frozen at the release it pins.

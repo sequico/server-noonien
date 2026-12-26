@@ -1,10 +1,10 @@
 # Changelog
 
-Kept concise: one line per release, written by hand. [release-please][rp] computes the version and
-creates the tag and the GitHub Release from the Conventional Commits, but it does not write this
-file. A change is described under **Unreleased**; before the Release workflow runs, the top heading
-is hand-cut to the release version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight
-requires exactly.
+Kept concise: hand-written grouped bullets of user-visible changes per release, never a per-commit
+dump or internal review log. [release-please][rp] computes the version and creates the tag and the
+GitHub Release from the Conventional Commits, but it does not write this file. A change is described
+under **Unreleased**; before the Release workflow runs, the top heading is hand-cut to the release
+version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires exactly.
 
 [rp]: https://github.com/googleapis/release-please
 
@@ -130,70 +130,23 @@ requires exactly.
 
 ## 1.1.1 (2026-10-21)
 
-- **The default listen port is `49778`**, selected from the dynamic range (49152-65535). The service
-  is meant for a private network — Tailscale or another VPN — where the port is configured on every
-  peer instead of looked up, so no reserved number is needed; a mesh runs one port on every node.
-- The README header carries the mcprush grade badge next to the Glama one, both linking to the
-  server listing.
-- **Two servers on one node id no longer strand each other's writes.** An append now carries the
-  shard state its sequence numbers were derived from, so the writer that loses the race is refused
-  and re-derives: both operations land on their own sequences and every peer receives both, instead
-  of two operations sharing a sequence that no peer at that sequence ever sees.
-- **Only a certificate marks a peer alive.** Reviving health on an announced header let any host
-  that could open a socket keep a member that no longer answers "reachable", which suspended
-  tombstone collection across the mesh; the round that reaches the peer is what revives it now.
-- A lock nobody refreshes is stolen by its age in **either** direction, so a lock replicated from a
-  machine whose clock runs ahead no longer stalls every write for the full deadline — and a steal
-  that failed no longer spins the retry loop without pausing. An append is synced before it is
-  acknowledged, so a write the server confirmed is on disk.
-- A durable peer record the daemon cannot parse leaves a **blanket** instead of reading as "this
-  peer holds nothing"; the record is synced before the rename and an empty one stops the daemon,
-  because the only way it appears is a crash that lost the write.
-- On S3, a shard object with a multipart ETag reads and stats normally — only a conditional _write_
-  refuses a token the store cannot use, instead of one such object failing every tool call.
-- Bound what an unauthenticated request can grow: the discovery candidate set and the forgotten
-  versions carry the peer set's ceiling, and a round exchanges with a bounded number of peers at
-  once instead of opening one exchange per peer in a single burst.
-- Cap the daemon's decode cache at the store's own shard ceiling, so above 256 shards a read no
-  longer re-decodes the mesh; report an import's skipped lines once per kind instead of once per
-  line, which a pretty-printed `memory.json` turned into a hundred thousand blocking writes.
-- Refuse a `NOONIEND_ADVERTISE` value that is not a `host:port` at startup, instead of letting every
-  peer drop the entry and leaving the node a member nowhere.
-- **A corrupt shard line is now something an operator can find.** The decoder names the lines it
-  dropped and reports that corruption once per shard instead of once per read — a peer repeating the
-  same body no longer writes the same warning every round — and a rewrite that would erase an
-  unreadable line refuses with the line numbers in the message.
-- On `s3`, contention is waited out on the same budget the `file` backend gives a lock, with a
-  growing pause between attempts, instead of giving up after five immediate retries.
-- `npm run gate` (and CI) now runs `npm audit --audit-level=high`, and the release workflow pins
-  `mcp-publisher` by version and digest instead of downloading `latest` next to an OIDC token.
-- **Security.** A caller that is not a member yet is no longer adopted from the headers of its
-  request: nothing it sends becomes membership and its id is never taken on trust. It is offered as a
-  discovery candidate instead — the host the request came from, the port it announces — and joins
-  only after answering `/info`, so a statically-seeded joiner is still discovered by its seed while an
-  address announced for another host is never even probed.
-- Record what an **inbound push** carries as the pusher's own knowledge: it authored those
-  operations, so it holds them, and the elements it delivered stay frozen even if it never answers
-  again — instead of reading as uncontested once it is gone.
-- Collection is no longer frozen for ever by a member this node never exchanged with: such a peer cannot
-  hold a _causally aware_ competitor — that requires the tombstone, and an operation of this node
-  leaves here only through a push, which is recorded with the receiver's post-push high-water mark —
-  so it no longer counts as "could hold anything" and blocks every deletion on the mesh. The peers
-  tolerated this way are published as `noonien_gossip_unreached_peers`.
-- Bound the shards a node takes on: the store refuses a new one past the same ceiling a peer may
-  advertise (answering `507`), so neither a pushed node id nor an advertised one can fill the
-  directory.
-- Reconcile shards in bounded parallel batches instead of one round trip each, so a fresh node
-  catches up in batches and one round never becomes thousands of simultaneous requests.
-- Order each entity's observations while folding instead of sorting every addition in the graph at
-  once: restricting a total order to a subsequence keeps the result identical, and the graph-wide
-  comparison sort (and its temporary list) is gone.
-- Write the daemon's knowledge record only when a round changed it, instead of on every round.
-- Cap what one request can ask of the daemon: `/graph` answers `413` above 50 000 operations and asks
-  for the shards instead, and the pushed-body cap is configurable per server.
-- Answer a push for the local node's own shard with `403` instead of an internal error.
-- Run the container as its unprivileged `node` user, keep the S3 not-found predicate named for its
-  backend, and export fewer internals.
+- **Default listen port `49778`**, selected from the dynamic range because a private mesh configures
+  one port on every peer instead of discovering it.
+- **Safer mesh coordination**: only a certificate marks a peer alive; unauthenticated callers are
+  no longer adopted from request headers; inbound pushes count as the pusher's own knowledge; peers
+  never exchanged with no longer freeze collection; shard and candidate ceilings are enforced; and
+  corrupt shard lines are reported with locations and never erased silently.
+- **Safer writes and locks**: two servers on one node id no longer strand each other's writes; a
+  stale lock is stolen in either clock direction; an append is synced before acknowledgement; and an
+  unreadable durable peer record becomes a blanket instead of reading as empty.
+- **Storage and daemon efficiency**: S3 multipart ETags read normally; `s3` lock contention uses the
+  same budget as `file`; the daemon decodes at most the shard ceiling, reconciles shards in bounded
+  parallel batches, serves large `/graph` requests via shards (`413` above 50 000 operations),
+  refuses remote pushes for the local shard with `403`, and writes peer knowledge only when it
+  changed.
+- **Packaging and release**: the README carries the mcprush grade badge beside Glama, the container
+  runs as the unprivileged `node` user, the release workflow pins `mcp-publisher` by version and
+  digest, and the gate runs `npm audit --audit-level=high`.
 
 ## 1.1.0 (2026-10-16)
 

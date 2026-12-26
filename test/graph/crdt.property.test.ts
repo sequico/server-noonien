@@ -110,8 +110,12 @@ const draftArb: fc.Arbitrary<OperationDraft> = fc.oneof(
     type: fc.constant("purge.marker" as const),
     markerId: markerArb,
     targets: fc.constant({
-      opIds: ["2026-01-01T00:00:00.000Z|n1|0"],
-      digests: [{ kind: "entityName" as const, salt: "salt", sha256: "digest" }],
+      opIds: ["2026-01-01T00:00:00.000Z|n1|0"] as string[],
+      digests: [{ kind: "entityName" as const, salt: "salt", sha256: "digest" }] as {
+        kind: "entityName"
+        salt: string
+        sha256: string
+      }[],
     }),
     createdAt: stampArb,
   }),
@@ -127,7 +131,7 @@ const draftArb: fc.Arbitrary<OperationDraft> = fc.oneof(
     markerId: markerArb,
     ackingNode: nameArb,
     shards: fc.constant({}),
-    blobs: fc.constant([]),
+    blobs: fc.constant([] as string[]),
   }),
 )
 

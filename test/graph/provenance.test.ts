@@ -376,8 +376,14 @@ describe("review and freshness", () => {
   it("uses logical confirmation freshness in stats", async () => {
     const confirmedAt = new Date(Date.now() - 24 * 60 * 60_000).toISOString()
     const ops: Operation[] = [
-      op({ type: "entity.create", name: "Ada", entityType: "person" }, { ts: old, node: "n1" }),
-      op({ type: "observation.add", entityName: "Ada", content: "a" }, { ts: old, node: "n1" }),
+      op(
+        { type: "entity.create", name: "Ada", entityType: "person" },
+        { ts: old, seq: 0, node: "n1" },
+      ),
+      op(
+        { type: "observation.add", entityName: "Ada", content: "a" },
+        { ts: old, seq: 1, node: "n1" },
+      ),
       op(
         {
           type: "observation.confirm",

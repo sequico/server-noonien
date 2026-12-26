@@ -32,6 +32,17 @@ export function transactionGroupKey(op: Operation): string | undefined {
   return op.tx === undefined ? undefined : transactionKey(op.node, op.tx.id)
 }
 
+/** Keep the first occurrence of each operation id, preserving stream order. */
+function uniqueOperations(ops: Iterable<Operation>): Operation[] {
+  const byId = new Map<string, Operation>()
+  for (const op of ops) {
+    if (!byId.has(op.id)) {
+      byId.set(op.id, op)
+    }
+  }
+  return [...byId.values()]
+}
+
 /** Group every tagged operation into its transaction and report completeness. */
 export function transactionGroups(ops: Iterable<Operation>): TransactionGroup[] {
   const groups = new Map<
@@ -44,7 +55,7 @@ export function transactionGroups(ops: Iterable<Operation>): TransactionGroup[] 
       ops: Operation[]
     }
   >()
-  for (const op of ops) {
+  for (const op of uniqueOperations(ops)) {
     const key = transactionGroupKey(op)
     if (key === undefined || op.tx === undefined) {
       continue
@@ -105,7 +116,7 @@ export function incompleteTransactionGroups(ops: Iterable<Operation>): Transacti
  * visible; a partially replicated or torn v2 transaction stays unapplied.
  */
 export function completeTransactionOperations(ops: Iterable<Operation>): Operation[] {
-  const list = Array.isArray(ops) ? (ops as readonly Operation[]) : [...ops]
+  const list = uniqueOperations(ops)
   const incomplete = new Set(
     incompleteTransactionGroups(list).flatMap((group) => group.ops.map((op) => op.id)),
   )

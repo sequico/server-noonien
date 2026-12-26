@@ -29,6 +29,8 @@
   SDK.
 - **Reproduce**: in-repo checks are `npm run bench`, `npm run test` and `npm run test:mesh`; see
   [Reproducing the report](#reproducing-the-report) and the [Operations guide](operations.md).
+- **Optimization plan**: the v2 work derived from these findings is in the
+  [v2 optimization plan](wayforward/v2_optimization.md).
 
 ## Hosts and methodology
 

@@ -64,6 +64,7 @@ for agents that never open a file.
 | [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                      |
 | [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                              |
 | [Benchmark and stress-test report](benchmark_v2.md)   | Measured 2.0.1 snapshot on four hosts: cost model, single-host stress, mesh throughput and resilience, v2 feature validation, limitations and comparison with other tools   |
+| [v2 optimization plan](wayforward/v2_optimization.md) | Forward-looking 2.x optimization plan driven by the benchmark findings: write-path tail decoding, checkpoint off the hot path, daemon memory, replica/blob efficiency and purge visibility |
 | [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior           |
 
 ## In-binary documentation

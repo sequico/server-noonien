@@ -27,6 +27,8 @@ interface Certificates {
   readonly client: KeyPair
   /** CN `ai`, the node id of the server under test. */
   readonly ai: KeyPair
+  /** CN `ai`, carrying only the URI scope grant `alpha`. */
+  readonly alpha: KeyPair
 }
 
 interface RawResponse {
@@ -41,7 +43,7 @@ function openssl(args: readonly string[]): void {
   execFileSync("openssl", args, { cwd: directory, stdio: "pipe" })
 }
 
-function selfSigned(name: string, commonName: string): void {
+function selfSigned(name: string, commonName: string, extensionFile?: string): void {
   openssl(["genrsa", "-out", `${name}.key`, "2048"])
   openssl([
     "req",
@@ -67,6 +69,7 @@ function selfSigned(name: string, commonName: string): void {
     "1",
     "-out",
     `${name}.crt`,
+    ...(extensionFile === undefined ? [] : ["-extfile", extensionFile]),
   ])
 }
 
@@ -110,12 +113,15 @@ beforeAll(() => {
   ])
   selfSigned("client", "noonien-test-client")
   selfSigned("ai", "ai")
+  writeFileSync(join(directory, "alpha.ext"), "subjectAltName=URI:urn:noonien:scope:alpha\n")
+  selfSigned("alpha", "ai", "alpha.ext")
   const read = (name: string): Buffer => readFileSync(join(directory, name))
   certificates = {
     ca: read("ca.crt"),
     server: { key: read("server.key"), cert: read("server.crt") },
     client: { key: read("client.key"), cert: read("client.crt") },
     ai: { key: read("ai.key"), cert: read("ai.crt") },
+    alpha: { key: read("alpha.key"), cert: read("alpha.crt") },
   }
 })
 
@@ -126,6 +132,7 @@ afterAll(() => {
 async function startNode(
   requireClient: boolean,
   revoked?: ReadonlySet<string>,
+  scopes?: readonly string[],
 ): Promise<GossipServer> {
   const tls: ServerTls = {
     key: certificates.server.key,
@@ -140,6 +147,7 @@ async function startNode(
     replica: new ReplicaStore(directory, "server"),
     membership: testMembership("server", "server:0"),
     ...(revoked === undefined ? {} : { revoked }),
+    ...(scopes === undefined ? {} : { scopes }),
   })
 }
 
@@ -182,6 +190,34 @@ describe("gossip mTLS", () => {
     try {
       const transport = new HttpTransport(server.address, clientTls(certificates.client))
       expect((await transport.info()).node).toBe("server")
+    } finally {
+      await server.close()
+    }
+  })
+
+  it("enforces the certificate URI scope allowlist exactly", async () => {
+    const server = await startNode(true, undefined, ["default", "alpha", "beta"])
+    try {
+      const granted = await rawRequest(
+        "GET",
+        `https://${server.address}/health?scope=alpha`,
+        clientTls(certificates.alpha),
+      )
+      expect(granted.status).toBe(200)
+      const defaultRefused = await rawRequest(
+        "GET",
+        `https://${server.address}/health`,
+        clientTls(certificates.alpha),
+      )
+      expect(defaultRefused.status).toBe(403)
+      expect(defaultRefused.body).toContain("scope default is not granted")
+      const ungranted = await rawRequest(
+        "GET",
+        `https://${server.address}/health?scope=beta`,
+        clientTls(certificates.alpha),
+      )
+      expect(ungranted.status).toBe(403)
+      expect(ungranted.body).toContain("scope beta is not granted")
     } finally {
       await server.close()
     }

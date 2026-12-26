@@ -65,7 +65,7 @@ describe("F5 scopes", () => {
     expect(ownShardNodes("n1")).toEqual(["n1", "n1-import", "n1-restore", "n1-daemon"])
   })
 
-  it("reads scope grants from certificate URI SANs and defaults to default", () => {
+  it("reads scope grants from certificate URI SANs as an exact allowlist defaulting to default", () => {
     const withCert = (subjectaltname: string | undefined): IncomingMessage =>
       ({
         socket: {
@@ -74,9 +74,23 @@ describe("F5 scopes", () => {
       }) as unknown as IncomingMessage
     expect(grantedCertificateScopes(withCert(undefined))).toEqual(new Set(["default"]))
     expect(grantedCertificateScopes(withCert("DNS:node.example"))).toEqual(new Set(["default"]))
+    expect(grantedCertificateScopes(withCert("URI:urn:noonien:scope:alpha"))).toEqual(
+      new Set(["alpha"]),
+    )
     expect(
       grantedCertificateScopes(withCert("URI:urn:noonien:scope:alpha, URI:noonien://scope/beta")),
     ).toEqual(new Set(["alpha", "beta"]))
+    expect(
+      grantedCertificateScopes(
+        withCert("URI:urn:noonien:scope:alpha, URI:urn:noonien:scope:default"),
+      ),
+    ).toEqual(new Set(["alpha", "default"]))
+    expect(grantedCertificateScopes(withCert("URI:urn:noonien:scope:bad name"))).toEqual(
+      new Set(["default"]),
+    )
+    expect(grantedCertificateScopes(withCert("URI:https://example.test/scope/alpha"))).toEqual(
+      new Set(["default"]),
+    )
     expect(grantedCertificateScopes({ socket: {} } as unknown as IncomingMessage)).toEqual(
       new Set(["default"]),
     )

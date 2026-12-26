@@ -4,10 +4,11 @@
 
 import { z } from "zod"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
+import { isRecord } from "./canonical.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
 import type { OperationDraft } from "./graph/operations.js"
 import type { KnowledgeGraph } from "./graph/types.js"
-import { readConfigObject } from "./layout.js"
+import { ownShardNodes, readConfigObject } from "./layout.js"
 
 export interface QuotaConfig {
   readonly maxEntities?: number | undefined
@@ -83,7 +84,7 @@ export async function loadQuota(graph: MemoryGraph): Promise<QuotaConfig | undef
   if (loaded === undefined) {
     return undefined
   }
-  if (typeof loaded.value !== "object" || loaded.value === null || Array.isArray(loaded.value)) {
+  if (!isRecord(loaded.value)) {
     throw new Error("malformed config/quotas.json: expected a JSON object")
   }
   const parsed = quotaSchema.safeParse(loaded.value)
@@ -117,12 +118,7 @@ function authoredOpsInWindow(
   windowMs: number,
   nowMs: number,
 ): number {
-  const own = new Set([
-    graph.nodeId ?? "",
-    `${graph.nodeId ?? ""}-import`,
-    `${graph.nodeId ?? ""}-restore`,
-    `${graph.nodeId ?? ""}-daemon`,
-  ])
+  const own = new Set(ownShardNodes(graph.nodeId ?? ""))
   const since = nowMs - windowMs
   return ops.filter((op) => own.has(op.node) && Date.parse(op.ts) >= since).length
 }

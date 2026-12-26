@@ -1162,8 +1162,8 @@ function extensionGroupSchemas(): ReturnType<typeof buildExtensionGroupSchemas> 
 
 /** Normalize a tool result's structuredContent into the object an action result echoes. */
 function structuredPayload(structured: unknown): Record<string, unknown> {
-  if (typeof structured === "object" && structured !== null && !Array.isArray(structured)) {
-    return structured as Record<string, unknown>
+  if (isRecord(structured)) {
+    return structured
   }
   return structured === undefined ? {} : { result: structured }
 }

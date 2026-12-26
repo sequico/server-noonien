@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { autoImportFromMemoryFile } from "../src/adoption.js"
-import { CLIENTS, clientSnippet } from "../src/clients.js"
+import { CLIENTS, clientSnippet, SERVER_ENTRY_NAME } from "../src/clients.js"
 import { createMemoryGraph } from "../src/config.js"
 import { startHttpServer } from "../src/http.js"
 import { runSetup } from "../src/setup.js"
@@ -225,10 +225,42 @@ async function captureStdout(task: () => Promise<void>): Promise<string> {
 describe("docs/clients.md", () => {
   it("carries exactly the snippets of the setup table, one per supported client", async () => {
     const text = await readFile(new URL("../docs/clients.md", import.meta.url), "utf8")
-    const blocks = [...text.matchAll(/```json\n([\s\S]*?)\n```/g)].map((match) => match[1] ?? "")
+    const snippetsText = text.slice(0, text.indexOf("## After connecting"))
+    const blocks = [...snippetsText.matchAll(/```json\n([\s\S]*?)\n```/g)].map(
+      (match) => match[1] ?? "",
+    )
     expect(blocks).toHaveLength(CLIENTS.length)
     for (const [index, client] of CLIENTS.entries()) {
       expect(JSON.parse(blocks[index] ?? "")).toEqual(JSON.parse(clientSnippet(client)))
     }
+    const cursor = CLIENTS.find((client) => client.id === "cursor")
+    if (cursor === undefined) {
+      throw new Error("expected a Cursor client definition")
+    }
+    const deeplink = /cursor:\/\/[^)]*?name=([^&]+)&config=([^)\s]+)/.exec(text)
+    expect(deeplink).not.toBeNull()
+    expect(decodeURIComponent(deeplink?.[1] ?? "")).toBe(SERVER_ENTRY_NAME)
+    const deeplinkConfig = JSON.parse(
+      Buffer.from(decodeURIComponent(deeplink?.[2] ?? ""), "base64").toString("utf8"),
+    ) as unknown
+    const cursorEntry = JSON.parse(clientSnippet(cursor)).mcpServers[SERVER_ENTRY_NAME] as unknown
+    expect(deeplinkConfig).toEqual(cursorEntry)
+
+    const vscodeCli = /code --add-mcp '([^']+)'/.exec(text)
+    expect(vscodeCli).not.toBeNull()
+    const vscodeEntry = JSON.parse(vscodeCli?.[1] ?? "{}") as {
+      readonly name?: unknown
+      readonly [key: string]: unknown
+    }
+    expect(vscodeEntry.name).toBe(SERVER_ENTRY_NAME)
+    const vscode = CLIENTS.find((client) => client.id === "vscode")
+    if (vscode === undefined) {
+      throw new Error("expected a VS Code client definition")
+    }
+    const { type: _type, ...vscodeSnippetEntry } = JSON.parse(clientSnippet(vscode)).servers[
+      SERVER_ENTRY_NAME
+    ] as Record<string, unknown>
+    const { name: _name, ...vscodeCommandEntry } = vscodeEntry
+    expect(vscodeCommandEntry).toEqual(vscodeSnippetEntry)
   })
 })

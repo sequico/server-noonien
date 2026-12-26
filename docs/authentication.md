@@ -92,7 +92,8 @@ An open legacy session is bound to the authenticated subject that created it: a 
 as a different subject is refused with `403`. It refreshes its exposed tool profile and
 resource-access permission (listing, reads and subscriptions) from the current request's token on
 every request and on `SIGHUP`/`POST /admin/reload`; revoking or narrowing a token therefore applies
-to an existing session too.
+to an existing session too. The server keeps at most 256 legacy sessions, evicting the oldest
+session first (its transport is closed and its subscriptions cleared).
 
 ## Tool profiles
 

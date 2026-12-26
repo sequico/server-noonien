@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it } from "vitest"
 import { currentAuthoringContext } from "../src/actor.js"
-import { type HttpServerHandle, startHttpServer } from "../src/http.js"
+import { type HttpServerHandle, MAX_LEGACY_SESSIONS, startHttpServer } from "../src/http.js"
 import { SubscriptionRegistry } from "../src/subscriptions.js"
 import type { TestClient } from "./support/rpc.js"
 import { connect, newGraph } from "./support/rpc.js"
@@ -502,6 +502,57 @@ describe("filtered watch", () => {
     )
     expect(secondOp?.session).not.toBe(invalidSession)
     expect((secondOp?.session ?? "").length).toBeLessThanOrEqual(256)
+  })
+
+  it("evicts the oldest legacy HTTP session past the explicit session ceiling", async () => {
+    const handle = await startHttpServer({
+      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-session-cap" },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const initialize = async (): Promise<string> => {
+      const response = await fetch(`${handle.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "cap-test", version: "0" },
+          },
+        }),
+      })
+      await response.text()
+      return response.headers.get("mcp-session-id") ?? ""
+    }
+    const ids: string[] = []
+    for (let index = 0; index < MAX_LEGACY_SESSIONS + 1; index += 1) {
+      ids.push(await initialize())
+    }
+    expect(new Set(ids).size).toBe(MAX_LEGACY_SESSIONS + 1)
+    const send = (session: string) =>
+      fetch(`${handle.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": session,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      })
+    const evicted = await send(ids[0] ?? "")
+    expect(evicted.status).toBe(404)
+    await evicted.text()
+    const retained = await send(ids[ids.length - 1] ?? "")
+    expect(retained.status).toBe(202)
+    await retained.text()
   })
 
   it("cancels an in-flight legacy HTTP tool call when the client disconnects", async () => {

@@ -305,6 +305,9 @@ const COMPRESS_MIN_BYTES = 1024
  */
 const SDK_BODY_LIMIT = Number.MAX_SAFE_INTEGER
 
+/** Explicit ceiling for legacy HTTP sessions; the oldest session is evicted first. */
+export const MAX_LEGACY_SESSIONS = 256
+
 function tlsBindSignature(env: NodeJS.ProcessEnv): string {
   return JSON.stringify([
     nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"]) ?? "",
@@ -657,6 +660,22 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         continue
       }
       void session.server.server.sendResourceUpdated({ uri }).catch(() => undefined)
+    }
+  }
+
+  const registerLegacySession = (id: string, session: LegacySession): void => {
+    legacySessions.set(id, session)
+    while (legacySessions.size > MAX_LEGACY_SESSIONS) {
+      const oldest = legacySessions.keys().next().value
+      if (oldest === undefined) {
+        break
+      }
+      const evicted = legacySessions.get(oldest)
+      legacySessions.delete(oldest)
+      sharedSubscriptions.clearLegacy(oldest)
+      if (evicted !== undefined) {
+        void evicted.transport.close().catch(() => undefined)
+      }
     }
   }
 
@@ -1133,7 +1152,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       maxRequestBodySize: SDK_BODY_LIMIT,
       onsessioninitialized: (id) => {
         if (session !== undefined) {
-          legacySessions.set(id, session)
+          registerLegacySession(id, session)
         }
       },
       onsessionclosed: (id) => {

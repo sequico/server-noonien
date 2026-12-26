@@ -40,7 +40,7 @@ an MCP agent also gets `initialize.instructions`, the full tool/action schemas
 with descriptions and the self-contained `memory://guide` resource.
 
 - **New here?** [Getting started](docs/getting-started.md) takes one machine to a working memory and a mesh in steps.
-- **New to 2.0?** [What's new in 2.0](docs/whats-new-2.0.md) highlights scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption; [Migration](docs/migration.md) covers upgrading from 1.x.
+- **Upgrading?** [Migration](docs/migration.md) covers upgrading from 1.x and the mixed-version compatibility matrix.
 - **Using the tools?** [MCP tools and resources](docs/mcp-tools.md) documents every tool, action, resource and example.
 - **Running maintenance?** [CLI reference](docs/cli.md) covers all three commands, and [Operations](docs/operations.md) covers backups, retention and health.
 - **All documents, by audience and level:** [docs/README.md](docs/README.md).
@@ -118,10 +118,10 @@ tool surface:
 ## Demo
 
 Two nodes write only their own shards; one read folds them into one graph — conflict-free, with no
-shared write and no merge conflicts. The recording runs the shipped CLI and shows v2 health and
+shared write and no merge conflicts. The recording runs the shipped CLI and shows health and
 verified backup alongside the fold:
 
-![Two nodes writing separate shards, then one read folding them into one graph; v2 health and verified backup](docs/demo.gif)
+![Two nodes writing separate shards, then one read folding them into one graph; health and verified backup](docs/demo.gif)
 
 Each node keeps writing only its own `<node>.jsonl`; replace the shared folder with the `s3` backend
 or remove it altogether with `nooniend` ([Share across machines](#share-across-machines)).
@@ -832,7 +832,8 @@ The MCP surface is the official nine, drop-in: names, inputs, outputs and messag
 more than one machine wrote are visible and can be settled, a window of changes can be read instead
 of the whole graph, a search can be written the way a query is spoken, a neighbourhood can be walked,
 and pairs that look like the same thing can be proposed — and the nine are never changed. `read_graph`
-and `search_nodes` take an optional page and type filter; without them they answer exactly as before.
+and `search_nodes` take an optional page and type filter; without them they return the complete
+result.
 
 Each tool's description keeps the official sentence and adds what the contract does not fix: when to
 reach for the tool instead of a sibling, what it does to an entity that already exists, and how a
@@ -856,7 +857,7 @@ The complete per-tool and per-action reference, with inputs, outputs, semantics 
 | `noonien_edit`        | change what exists via a required `action`: `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities` (with optional `dryRun`), `attach_blob` (content-addressed file from base64 data or existing hash) |
 | `noonien_decide`      | settle a contested element via the required `action` `resolve_conflict` (keep/drop with a fresh stamp)                                                                                                                                            |
 
-The multi-action extension tools replace the flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the 1.x `attach_blob` tool; those old names remain callable as deprecated aliases (never listed) so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the mapping.
+The multi-action extension tools are the listed surface; the flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the 1.x `attach_blob` tool remain callable as deprecated unlisted aliases with their legacy result shape, so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the alias mapping.
 
 ## Resources
 
@@ -934,7 +935,7 @@ addition and a later deletion on the same machine appear as a conflict between t
 which the fold already settles by time. `read_graph` and
 `search_nodes` accept an optional `limit`/`offset` (and `search_nodes` an `entityType` filter) so a
 large graph is read a page at a time — a page carries the relations touching its entities — and
-without those arguments the answer is byte-for-byte the one they gave before. The official reads'
+without those arguments they return the complete result. The official reads'
 own options are there too: `read_graph` takes `entityTypes` and all three official reads
 (`read_graph`, `search_nodes`, `open_nodes`) take `observationLimit`, which returns the first
 observations of each entity and adds `observationCount`, so a graph is read as an overview first
@@ -1068,9 +1069,6 @@ detailed reference and examples; the full map by audience and reading level is
 
 **Guides and reference**
 
-- [`docs/whats-new-2.0.md`](docs/whats-new-2.0.md) — highlights of the 2.0 additions in priority
-  order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings
-  migration and adoption.
 - [`docs/getting-started.md`](docs/getting-started.md) — install, connect a client, first calls and sharing one memory.
 - [`docs/mcp-tools.md`](docs/mcp-tools.md) — every tool and grouped action, resource, protocol and HTTP-surface feature with examples.
 - [`docs/cli.md`](docs/cli.md) — the complete reference for `server-noonien`, `noonien` and `nooniend`.
@@ -1084,13 +1082,13 @@ detailed reference and examples; the full map by audience and reading level is
 - [`docs/scopes.md`](docs/scopes.md) — scopes, store layout, upgrade and encryption at rest.
 - [`docs/operations.md`](docs/operations.md) — health, metrics, mesh view, backup, retention, quotas, maintenance, audit and revert.
 - [`docs/export-format.md`](docs/export-format.md) — the versioned JSON snapshot format and digests.
-- [`docs/migration.md`](docs/migration.md) — migrating from 1.x to 2.0 and the mixed-version matrix.
+- [`docs/migration.md`](docs/migration.md) — upgrading from 1.x, extension alias mapping and the mixed-version compatibility matrix.
 
 **Design and forward-looking material**
 
 - [`docs/plan.md`](docs/plan.md) — architecture and design decisions.
 - [`docs/protocol.md`](docs/protocol.md) — the `nooniend` wire protocol: transport, messages, limits and security.
-- [`docs/evaluation.md`](docs/evaluation.md) — the v2 performance and evaluation report: measured efficiency and effectiveness, validation evidence, limitations and comparison with the official server and hosted memory services.
+- [`docs/evaluation.md`](docs/evaluation.md) — the frozen release-2.0.0 performance and evaluation report: measured efficiency and effectiveness, validation evidence, limitations and comparison with the official server and hosted memory services.
 - [`docs/wayforward/v3.md`](docs/wayforward/v3.md) — the forward-looking plan for the release
   after v2: crypto-shredding, legal hold and compliance pack, content enrichment, graph analytics,
   fine-grained authorisation, the observability pack and scaling beyond one island (partial

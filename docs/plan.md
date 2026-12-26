@@ -369,12 +369,10 @@ variables.
 ## Documentation
 
 `README.md` and the guides under `docs/` are the project's snapshot documentation: they describe
-how things are now, without history or before/after diffs, and are revised alongside the code.
-`CHANGELOG.md` is the one historical log, kept concise by hand with one line per release; release
-highlights ([`whats-new-2.0.md`](whats-new-2.0.md)), upgrade guides
-([`migration.md`](migration.md), [`configuration-env.md`](configuration-env.md)), frozen reports
-([`paper.md`](paper.md), [`evaluation.md`](evaluation.md)) and forward-looking plans
-([`wayforward/`](wayforward/)) are the deliberate exceptions.
+the current state only, without history or before/after diffs, and are revised alongside the code.
+`CHANGELOG.md` is the one historical log, kept concise by hand with one line per release;
+forward-looking plans ([`wayforward/`](wayforward/)) and frozen reports ([`paper.md`](paper.md),
+[`evaluation.md`](evaluation.md)) are the deliberate exceptions.
 `README.md` is the user-facing overview: what server-noonien is, the three commands, sharing across
 machines, the configuration summary, how the CRDT and compaction work, drop-in compatibility and
 security. Each guide under `docs/` opens with a quick summary and continues with a detailed reference
@@ -382,7 +380,7 @@ and examples: [Getting started](getting-started.md), [MCP tools and resources](m
 [CLI reference](cli.md), [Recipes](recipes.md), [Concepts](concepts.md),
 [Configuration](configuration.md), [Authentication](authentication.md),
 [Scopes and deployment](scopes.md), [Operations](operations.md), [Client setup](clients.md),
-[Export format](export-format.md), [Migration](migration.md),
+[Export format](export-format.md), [Migration and compatibility](migration.md),
 [Extensions and SDK](extensions.md) and the [legacy environment reference](configuration-env.md).
 This document is the architecture and the design decisions behind it, the tool surface, the CLI,
 distribution, testing and the current state; the [wire protocol](protocol.md) and the frozen

@@ -3,8 +3,7 @@
 Connect an MCP client to one shared, conflict-free knowledge graph in minutes,
 then share it across machines when you need to.
 
-New to 2.0? Read [What's new in 2.0](whats-new-2.0.md) for the highlights, then
-[Migration](migration.md) if you are upgrading from 1.x.
+Upgrading from 1.x? Read [Migration](migration.md).
 
 ## At a glance
 

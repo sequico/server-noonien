@@ -1,5 +1,9 @@
 # Performance and evaluation report (v2)
 
+> **Frozen report.** This document is the performance and evaluation snapshot pinned to release
+> 2.0.0; later work is not folded back into it. The project's current state lives in
+> [`README.md`](../README.md) and [`docs/plan.md`](plan.md).
+
 ## At a glance
 
 - **Scope**: `server-noonien` 2.x on Node.js 26 (Node 24 is also supported), one node on the `file`

@@ -1,7 +1,4 @@
-# Migrating from 1.x to 2.0
-
-For the 2.0 highlights first, read [What's new in 2.0](whats-new-2.0.md), then follow this
-migration guide.
+# Upgrading from 1.x
 
 ## At a glance
 
@@ -15,9 +12,9 @@ migration guide.
    first start, with the old file backed up as `config.json.v1.bak` and mode
    `0600`; afterwards v1 setting environment variables are ignored and reported
    by `status`/`doctor`.
-4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
-   extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the flat
-   1.x extension names remain callable as deprecated aliases.
+4. Use the nine drop-in tools unchanged, and use the grouped extension tools
+   (`noonien_find`, `noonien_edit`, `noonien_decide`) for extension actions; the
+   flat 1.x extension names remain callable as deprecated aliases.
 5. Mixed v1/v2 meshes keep converging default-scope graph content; v2 metadata
    recovers through content-digest re-pull. Non-default scopes and sealed shared
    `file`/`s3` areas require v2 on both sides.
@@ -43,23 +40,23 @@ noonien doctor
    relay may drop it until upgraded. Non-default scopes need the `scopes` capability and are refused
    for v1 peers. A sealed shared `file`/`s3` area requires every writer on that area to be v2;
    sealing a node-local store behind `nooniend` keeps mixed meshes compatible.
-4. **Two 2.2.4 alignments are in by default**: `create_entities` deduplicates repeated observations
-   inside one entity, and `create_relations` returns skipped relations plus a notice. The nine tools
-   keep their names, inputs and outputs otherwise.
-5. **New opt-in features**: Streamable HTTP (`--transport streamable-http`), tool profiles
+4. **Official-server alignment**: `create_entities` deduplicates repeated observations inside one
+   entity, and `create_relations` returns skipped relations plus a notice. The nine tools keep their
+   names, inputs and outputs otherwise.
+5. **Opt-in features**: Streamable HTTP (`--transport streamable-http`), tool profiles
    (`NOONIEN_PROFILE`), encryption at rest (`NOONIEN_KEY_FILE` or `keyring:<name>`), active
-   retention (`NOONIEN_RETENTION=enforce`), quotas and the client SDK package. Nothing becomes
-   mandatory for a basic drop-in setup.
+   retention (`NOONIEN_RETENTION=enforce`), quotas and the client SDK package. None is mandatory
+   for a basic drop-in setup.
 
-## Extension tools: flat 1.x names → grouped 2.0 tools
+## Extension tool aliases
 
-The nine drop-in tools are untouched. The extension surface is grouped into three tools with a
-required `action` field; the old flat names — `attach_blob` included — stay **callable** as
+The nine drop-in tools are exact. The extension surface is grouped into three tools with a
+required `action` field; the flat names — `attach_blob` included — stay **callable** as
 deprecated aliases (never listed in `tools/list`) and return their legacy result shape, so an
-existing 1.x client that calls them keeps working unchanged. New clients should use the grouped
+existing 1.x client that calls them keeps working unchanged. New clients use the grouped
 form:
 
-| 1.x extension tool    | 2.0 tool and action                         |
+| Flat extension name   | Grouped tool and action                     |
 | --------------------- | ------------------------------------------- |
 | `find_nodes`          | `noonien_find` action `find_nodes`          |
 | `expand_nodes`        | `noonien_find` action `expand_nodes`        |
@@ -76,16 +73,6 @@ form:
 
 Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
 `noonien_decide` are write. `NOONIEN_TOOLS` accepts a deprecated name and resolves it to its group.
-
-## Removed from 1.x
-
-- **`find_duplicates`** is no longer an action or a deprecated alias. Use `find_nodes` or
-  `open_nodes` to inspect candidates and `noonien_edit` action `merge_entities` (with `dryRun`
-  first) to merge a pair. The duplicate-pair count is gone from `memory://health` and metrics.
-- **`noonien merge`** is removed. Use `noonien stats --json` for the merged counts and the MCP
-  `read_graph` or `read_history` tools for the graph and operation view.
-- **`noonien query <text>`** is removed. Use the MCP `search_nodes` tool or `noonien_find` action
-  `find_nodes` (with `includeDeleted` for historical matches).
 
 ## Mixed v1/v2 compatibility matrix
 

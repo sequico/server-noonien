@@ -12,8 +12,7 @@ for agents that never open a file.
 
 - New to the project? Read the [README](../README.md) introduction, then
   [Getting started](getting-started.md).
-- New to 2.0? Read [What's new in 2.0](whats-new-2.0.md) for the highlights, then
-  [Migration](migration.md).
+- Upgrading from 1.x? Read [Migration](migration.md).
 - Connecting an agent? Use [Client setup](clients.md), then the complete
   [MCP tools and resources reference](mcp-tools.md).
 - Operating a server, daemon or backup? Read [Configuration](configuration.md)
@@ -43,7 +42,6 @@ for agents that never open a file.
 | Document                                              | What it covers                                                                                                                                                           |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [README](../README.md)                                | Project overview, comparison, quick start, sharing models, capabilities and security summary                                                                             |
-| [What's new in 2.0](whats-new-2.0.md)                 | Highlights of the 2.0 additions in priority order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption |
 | [Getting started](getting-started.md)                 | Install, connect a client, first tool calls, choosing a transport, upgrading and where to go next                                                                        |
 | [MCP tools and resources](mcp-tools.md)               | Every listed tool and grouped action (inputs, outputs, semantics, examples), resources, protocol features and HTTP surface                                               |
 | [CLI reference](cli.md)                               | `server-noonien`, `noonien` and `nooniend`: every command, option, output, exit status and example                                                                       |
@@ -56,12 +54,12 @@ for agents that never open a file.
 | [Operations guide](operations.md)                     | Health, metrics, mesh view, backup/restore/verify, retention, verified deletion, quotas, maintenance, revert/audit, snapshots and limits                                 |
 | [Client setup](clients.md)                            | The single copy of client snippets and `noonien setup` usage                                                                                                             |
 | [Export format](export-format.md)                     | Versioned snapshot JSON, metadata side maps, blobs, fold digest, Markdown view and export markers                                                                        |
-| [Migration](migration.md)                             | Upgrading from 1.x to 2.x, flat-to-grouped extension mapping and mixed-version compatibility                                                                             |
+| [Migration](migration.md)                             | Upgrading from 1.x, extension alias mapping and mixed-version compatibility                                                                                              |
 | [Extensions and SDK](extensions.md)                   | The typed client SDK package                                                                                                                                             |
 | [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                             |
 | [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                      |
 | [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                              |
-| [Evaluation report](evaluation.md)                    | v2 measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted/database-backed tools             |
+| [Evaluation report](evaluation.md)                    | Frozen release-2.0.0 report: measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted tools      |
 | [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior           |
 
 ## In-binary documentation

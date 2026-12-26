@@ -7,6 +7,9 @@
  * parsed the same way wherever it is read.
  */
 
+/** Prefix of environment overrides for OS keyring secrets (`NOONIEN_KEYRING_<name>`). */
+export const KEYRING_ENV_PREFIX = "NOONIEN_KEYRING_"
+
 /** Trim one optional string, treating absent or blank values as undefined. */
 export function nonEmptyTrimmed(value: string | undefined): string | undefined {
   const trimmed = value?.trim()

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { execFileSync } from "node:child_process"
+import { KEYRING_ENV_PREFIX } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
 /**
@@ -13,7 +14,7 @@ import { effectiveEnv } from "./settings.js"
  */
 export function readKeyringSecret(name: string, source: NodeJS.ProcessEnv = process.env): string {
   const env = effectiveEnv(source)
-  const fromEnv = env[`NOONIEN_KEYRING_${name}`]
+  const fromEnv = env[`${KEYRING_ENV_PREFIX}${name}`]
   if (fromEnv !== undefined && fromEnv !== "") {
     return fromEnv
   }

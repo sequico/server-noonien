@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node
 import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
 import { isRecord } from "./canonical.js"
-import { nonEmptyTrimmed, parseBooleanToken } from "./env.js"
+import { KEYRING_ENV_PREFIX, nonEmptyTrimmed, parseBooleanToken } from "./env.js"
 import { describe, isNotFound } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
 import { expandPath, homeDirectory } from "./paths.js"
@@ -539,13 +539,12 @@ function isCliOverride(env: NodeJS.ProcessEnv, name: string): boolean {
 }
 
 const settingEnvNames = new Set(CONFIG_FIELDS.map((field) => field.env))
-const dynamicEnvPrefixes = ["NOONIEN_KEYRING_"] as const
 
 /** True when an environment name is a v1 setting alias, not ordinary process environment. */
 export function isSettingEnvName(name: string): boolean {
   return (
     settingEnvNames.has(name) ||
-    dynamicEnvPrefixes.some((prefix) => name.startsWith(prefix) && name.length > prefix.length)
+    (name.startsWith(KEYRING_ENV_PREFIX) && name.length > KEYRING_ENV_PREFIX.length)
   )
 }
 
@@ -665,7 +664,7 @@ function parseConfigObject(raw: unknown): ParsedConfig {
           if (typeof entry !== "string") {
             throw new Error(`configuration field ${path}.${name} must be a string`)
           }
-          dynamicValues.set(`NOONIEN_KEYRING_${name}`, entry)
+          dynamicValues.set(`${KEYRING_ENV_PREFIX}${name}`, entry)
         }
         continue
       }
@@ -718,7 +717,7 @@ function configContainsSecrets(raw: unknown): boolean {
   const auth = raw["auth"]
   if (isRecord(auth)) {
     const token = auth["token"]
-    if (typeof token === "string" && token.trim() !== "") {
+    if (typeof token === "string" && nonEmptyTrimmed(token) !== undefined) {
       return true
     }
   }
@@ -809,8 +808,8 @@ function configObjectFromEnvValues(all: ReadonlyMap<string, string>): Record<str
   }
   const keyring: Record<string, string> = {}
   for (const [name, raw] of all) {
-    if (name.startsWith("NOONIEN_KEYRING_")) {
-      keyring[name.slice("NOONIEN_KEYRING_".length)] = raw
+    if (name.startsWith(KEYRING_ENV_PREFIX)) {
+      keyring[name.slice(KEYRING_ENV_PREFIX.length)] = raw
     }
   }
   if (Object.keys(keyring).length > 0) {

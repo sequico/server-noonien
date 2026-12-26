@@ -71,6 +71,7 @@ import {
   updateMemoryServerReadAllowed,
 } from "./server.js"
 import { effectiveEnv, migrateLegacySettings } from "./settings.js"
+import { installShutdownSignals } from "./signals.js"
 import { SubscriptionRegistry } from "./subscriptions.js"
 import { tlsPolicyFromEnv } from "./tls-policy.js"
 import { isExtensionWriteTool } from "./tool-surface.js"
@@ -1629,12 +1630,19 @@ export async function runHttpServer(
     }
   }
   process.on("SIGHUP", onReload)
+  let removeShutdownSignals: (() => void) | undefined
+  const close = async (): Promise<void> => {
+    removeShutdownSignals?.()
+    process.off("SIGHUP", onReload)
+    await handle.close()
+  }
+  removeShutdownSignals = installShutdownSignals({
+    close,
+    onError: (error) => warn(`shutdown failed: ${describe(error)}`),
+  })
   warn(`memory MCP server listening on ${handle.url}/mcp`)
   return {
     ...handle,
-    close: async (): Promise<void> => {
-      process.off("SIGHUP", onReload)
-      await handle.close()
-    },
+    close,
   }
 }

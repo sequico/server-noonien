@@ -446,6 +446,8 @@ accept Idempotency-Key (or X-Idempotency-Key) and X-Dry-Run; official tools
 ignore those headers. The nine official tools are unchanged.
 Peer-to-peer replication is the separate daemon nooniend (run nooniend --help);
 the maintenance CLI is noonien (run noonien help).
+Signals: SIGINT and SIGTERM drain in-flight requests, stop maintenance and release
+the store lock before exiting; SIGHUP reloads the reloadable settings.
 
 Examples:
   npx -y server-noonien

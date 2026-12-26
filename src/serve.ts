@@ -12,6 +12,7 @@ import { PACKAGE } from "./package.js"
 import { ALL_TOOLS, effectiveTools, profileFromEnv } from "./profile.js"
 import { bootstrapRuntime } from "./runtime.js"
 import { applyToolProfile, createMemoryServer, updateMemoryServerLimits } from "./server.js"
+import { installShutdownSignals } from "./signals.js"
 import { SubscriptionRegistry, wrapTransportForSubscriptions } from "./subscriptions.js"
 
 /**
@@ -58,7 +59,7 @@ export async function runStdioServer(source: NodeJS.ProcessEnv = process.env): P
   })
   let limits = serverLimitsFromEnv(env)
   const liveServers = new Set<McpServer>()
-  serveMemoryStdio(
+  const serving = serveMemoryStdio(
     (registry, ctx) => {
       const server = createMemoryServer(graph, PACKAGE, {
         subscriptions: registry,
@@ -102,4 +103,20 @@ export async function runStdioServer(source: NodeJS.ProcessEnv = process.env): P
     }
   }
   process.on("SIGHUP", reload)
+  let closed = false
+  let removeShutdownSignals: (() => void) | undefined
+  const close = async (): Promise<void> => {
+    if (closed) {
+      return
+    }
+    closed = true
+    removeShutdownSignals?.()
+    process.off("SIGHUP", reload)
+    await serving.close()
+    await runtime.close()
+  }
+  removeShutdownSignals = installShutdownSignals({
+    close,
+    onError: (error) => warn(`shutdown failed: ${describe(error)}`),
+  })
 }

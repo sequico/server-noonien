@@ -1025,8 +1025,9 @@ auth modes, scopes, TLS and profiles.
 
 Streamable HTTP JSON responses are compressed with Brotli or gzip at or above
 1 KiB (1024 bytes) when the client accepts it; SSE streams are compressed through
-the streaming transform whenever the client accepts it. Graceful shutdown drains
-in-flight requests; per-peer limits and byte budgets apply to the daemon, while
+the streaming transform whenever the client accepts it. Graceful shutdown on
+`SIGINT`/`SIGTERM` drains in-flight requests, closes the transport and releases
+the store lock; per-peer limits and byte budgets apply to the daemon, while
 per-subject rate/concurrency limits, payload/batch/observation/response limits
 and request timeouts apply to MCP calls.
 

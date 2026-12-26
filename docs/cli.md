@@ -77,6 +77,11 @@ other argument is refused instead of starting the daemon. `noonien` accepts
 `help [command]`, `--help`/`-h` and `--version`/`-v`; an unknown command is
 refused with a named error.
 
+`server-noonien` handles signals: `SIGINT` and `SIGTERM` drain in-flight HTTP
+requests (bounded), stop maintenance, close the transport and release the store
+lock before exiting; `SIGHUP` reloads the reloadable settings like
+`POST /admin/reload`.
+
 Examples:
 
 ```sh

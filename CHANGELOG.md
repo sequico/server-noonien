@@ -8,6 +8,10 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **Graceful server shutdown**: `server-noonien` handles `SIGINT`/`SIGTERM` for both Streamable HTTP and stdio — draining in-flight HTTP requests, stopping maintenance and releasing the store lock before exit, so an immediate exclusive maintenance command no longer waits on a stale shared lock.
+
 ## 2.0.1 (2026-12-26)
 
 - **Tool descriptions**: sharpened the listed MCP tool and grouped-extension descriptions — purpose, sibling routing, parameter interactions and failure/transaction behavior — without changing any tool names, schemas or results.

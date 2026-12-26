@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { describe } from "../diagnostics.js"
+import { maxGeneration } from "../graph/operations.js"
 import { isOwnShardNode, ownShardNodes } from "../layout.js"
 import {
   computeDigest,
@@ -352,10 +353,23 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
     // A corrupt replica (F12), a compacted generation, or a fresh replica prefers a
     // verified exact snapshot when the peer serves one; otherwise the owner's shard
     // replaces the replica whole.
-    const snapshot = await snapshotFor(remote.generation)
+    let snapshot = await snapshotFor(remote.generation)
     if (snapshot !== undefined) {
+      let tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
+      if (maxGeneration(tail) > snapshot.generation) {
+        // The owner compacted between our snapshot and tail read. Mixing the old
+        // snapshot with the newer-generation tail would retain compacted-away ops.
+        const newer = await snapshotFor(maxGeneration(tail))
+        if (newer !== undefined) {
+          snapshot = newer
+          tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
+        }
+        if (maxGeneration(tail) > snapshot.generation) {
+          const ops = await transport.opsAfter(node, -1, input.scope)
+          return { pulled: await replica.replace(node, ops), pushed: 0 }
+        }
+      }
       const replaced = await replica.replace(node, snapshot.ops)
-      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
       const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
       return { pulled: replaced + tailPulled, pushed: 0 }
     }

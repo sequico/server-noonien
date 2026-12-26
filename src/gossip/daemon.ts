@@ -664,7 +664,15 @@ export async function startGossip(
         )
         if (wanted.size > 0) {
           for (const [hash, meta] of wanted) {
-            if ((await blobStore.stat(hash).catch(() => undefined)) !== undefined) {
+            let localBlob: Awaited<ReturnType<BlobStore["get"]>>
+            try {
+              localBlob = await blobStore.get(hash)
+            } catch {
+              // A corrupt blob object is worse than a missing one: remove it and re-fetch.
+              await blobStore.delete(hash).catch(() => false)
+              localBlob = undefined
+            }
+            if (localBlob !== undefined) {
               continue
             }
             for (const peer of scopePeers) {
@@ -748,37 +756,35 @@ export async function startGossip(
     )
     return totalSucceeded
   }
-  const syncOnce = async (): Promise<number> => {
+  const syncOnce = (): Promise<number> => {
     if (running) {
       // A change during a round is not lost and does not wait for the next
       // interval: it queues exactly one more round, drained by the running one.
       pending = true
-      await inFlight
-      return 0
+      return inFlight.then(() => 0)
     }
-    running = true
-    try {
-      let succeeded = await runRound()
-      while (pending) {
-        pending = false
-        succeeded = await runRound()
+    const task = (async (): Promise<number> => {
+      running = true
+      try {
+        let succeeded = await runRound()
+        while (pending) {
+          pending = false
+          succeeded = await runRound()
+        }
+        return succeeded
+      } finally {
+        running = false
       }
-      return succeeded
-    } finally {
-      running = false
-    }
+    })()
+    // Track every round, including a direct syncOnce call, so close() awaits it.
+    inFlight = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
   }
   const trigger = (): void => {
-    if (running) {
-      // A change during a round is not lost and does not wait for the next interval:
-      // queue exactly one more round, drained by the running one. Keep the in-flight
-      // promise, so `close` still awaits the round that is actually running.
-      void syncOnce().catch((error: unknown) => {
-        log(`sync round failed: ${describe(error)}`)
-      })
-      return
-    }
-    inFlight = syncOnce().catch((error: unknown) => {
+    void syncOnce().catch((error: unknown) => {
       log(`sync round failed: ${describe(error)}`)
     })
   }

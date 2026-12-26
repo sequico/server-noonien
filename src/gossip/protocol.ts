@@ -4,6 +4,12 @@
 
 import { z } from "zod"
 
+/** Ceiling on the capabilities a peer may advertise in `/info`. */
+const MAX_CAPABILITIES = 64
+
+/** Ceiling on the scopes a daemon may serve and a peer may advertise. */
+export const MAX_SCOPES = 64
+
 /** One peer entry in the gossiped membership set. */
 const PeerEntrySchema = z.object({
   node: z.string().min(1),
@@ -12,7 +18,7 @@ const PeerEntrySchema = z.object({
   /** Advertised `/info` capabilities, persisted with membership (F5/F13/F21). */
   capabilities: z.array(z.string()).max(64).optional(),
   /** Scope names the peer serves, advertised by v2 nodes. */
-  scopes: z.array(z.string()).max(64).optional(),
+  scopes: z.array(z.string()).max(MAX_SCOPES).optional(),
 })
 
 /**
@@ -37,9 +43,6 @@ export const DIGEST_CAPABILITY = "digest"
  */
 export const MAX_LIST_ENTRIES = 10_000
 
-/** Ceiling on the capabilities a peer may advertise in `/info`. */
-const MAX_CAPABILITIES = 64
-
 /**
  * Maximum size of a pushed operations body. The server rejects a larger request, and
  * the client derives its operation and response caps from it, so one constant bounds
@@ -61,7 +64,7 @@ export const PeerInfoSchema = PeerEntrySchema.extend({
   protocol: z.literal(PROTOCOL_VERSION),
   capabilities: z.array(z.string()).max(MAX_CAPABILITIES).default([]),
   /** Scope names this node serves; absent on a v1 peer (default scope only). */
-  scopes: z.array(z.string()).max(MAX_CAPABILITIES).optional(),
+  scopes: z.array(z.string()).max(MAX_SCOPES).optional(),
   /** F21 time sample: responder's wall-clock milliseconds. */
   now: z.number().optional(),
 })

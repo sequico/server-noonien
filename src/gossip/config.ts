@@ -10,6 +10,7 @@ import { parseScopeName } from "../layout.js"
 import { effectiveEnv } from "../settings.js"
 import { type TlsPolicy, tlsPolicyFromEnv } from "../tls-policy.js"
 import { formatHostPort, isPeerAddress, parseHostPort } from "./address.js"
+import { MAX_SCOPES } from "./protocol.js"
 
 /**
  * Default TCP port for the gossip service, selected from the dynamic range
@@ -262,6 +263,11 @@ function parseDaemonScopes(value: string | undefined, fallback: string): readonl
   }
   if (scopes.length === 0) {
     throw new Error("NOONIEND_SCOPES must list at least one scope")
+  }
+  if (scopes.length > MAX_SCOPES) {
+    throw new Error(
+      `NOONIEND_SCOPES lists ${scopes.length} scopes; at most ${MAX_SCOPES} are supported`,
+    )
   }
   return scopes
 }

@@ -265,11 +265,13 @@ export class HttpTransport implements PeerTransport {
       const status = response.statusCode ?? 0
       if (status === 416) {
         snapshotPartials.delete(key)
+        await discardResponse(response)
         continue
       }
       const header = (name: string): string | undefined => headerValue(response.headers, name)
       if (status < 200 || status >= 300) {
-        await readAll(response, this.metrics, this.maxResponseBytes).catch(() => "")
+        snapshotPartials.delete(key)
+        await discardResponse(response)
         throw new Error(`peer ${this.address} answered ${status} for ${path}`)
       }
       const generation = header("x-noonien-generation")
@@ -279,20 +281,31 @@ export class HttpTransport implements PeerTransport {
       const expectedLength = header("x-noonien-length")
       const encoding = header("x-noonien-encoding") ?? header("content-encoding")
       const contentRange = header("content-range")
+      const rangeMatch =
+        contentRange === undefined ? null : /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(contentRange)
+      const rangeStart = rangeMatch?.[1] === undefined ? undefined : Number(rangeMatch[1])
       const rangeTotal =
-        contentRange === undefined
-          ? undefined
-          : Number(/\/\s*(\d+)\s*$/.exec(contentRange)?.[1] ?? "NaN")
+        rangeMatch?.[3] === undefined || rangeMatch[3] === "*" ? undefined : Number(rangeMatch[3])
       const contentLength = Number(header("content-length") ?? "NaN")
-      let partial = existing
-      if (
-        status === 200 ||
-        partial === undefined ||
-        partial.generation !== generation ||
-        partial.maxSeq !== maxSeq ||
-        partial.sha256 !== expectedSha ||
-        partial.compressedSha !== compressedSha
-      ) {
+      let partial: SnapshotPartial
+      if (status === 206) {
+        const resume = existing
+        const matches =
+          resume !== undefined &&
+          resume.bytes.length > 0 &&
+          resume.generation === generation &&
+          resume.maxSeq === maxSeq &&
+          resume.sha256 === expectedSha &&
+          resume.compressedSha === compressedSha &&
+          rangeStart === resume.bytes.length &&
+          (rangeTotal === undefined || resume.total === undefined || rangeTotal === resume.total)
+        if (!matches || resume === undefined) {
+          snapshotPartials.delete(key)
+          await discardResponse(response)
+          continue
+        }
+        partial = resume
+      } else {
         partial = {
           bytes: Buffer.alloc(0),
           generation,
@@ -303,7 +316,7 @@ export class HttpTransport implements PeerTransport {
           encoding,
           ...(rangeTotal !== undefined && Number.isFinite(rangeTotal) && rangeTotal > 0
             ? { total: rangeTotal }
-            : status === 200 && Number.isFinite(contentLength)
+            : Number.isFinite(contentLength) && contentLength > 0
               ? { total: contentLength }
               : {}),
         }
@@ -312,7 +325,7 @@ export class HttpTransport implements PeerTransport {
       const chunks: Buffer[] = partial.bytes.length > 0 ? [partial.bytes] : []
       try {
         await new Promise<void>((resolve, reject) => {
-          let size = partial?.bytes.length ?? 0
+          let size = partial.bytes.length
           response.on("data", (chunk: Buffer) => {
             size += chunk.byteLength
             if (size > this.maxResponseBytes) {
@@ -332,6 +345,7 @@ export class HttpTransport implements PeerTransport {
         if (attempt < 2) {
           continue
         }
+        snapshotPartials.delete(key)
         throw error
       }
       const compressedHash = createHash("sha256")
@@ -348,6 +362,7 @@ export class HttpTransport implements PeerTransport {
         if (attempt < 2) {
           continue
         }
+        snapshotPartials.delete(key)
         throw new Error(`snapshot of shard "${node}" ended early`)
       }
       snapshotPartials.delete(key)
@@ -524,6 +539,25 @@ export class HttpTransport implements PeerTransport {
       request.end(body)
     })
   }
+}
+
+function discardResponse(response: IncomingMessage): Promise<void> {
+  return new Promise((resolve) => {
+    if (response.complete || response.destroyed) {
+      resolve()
+      return
+    }
+    const finish = (): void => {
+      response.off("end", finish)
+      response.off("error", finish)
+      response.off("aborted", finish)
+      resolve()
+    }
+    response.once("end", finish)
+    response.once("error", finish)
+    response.once("aborted", finish)
+    response.resume()
+  })
 }
 
 async function readBoundedResponse(

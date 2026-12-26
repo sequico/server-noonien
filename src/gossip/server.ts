@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net"
 import type { TLSSocket } from "node:tls"
 import { BlobStore, blobLimitsFromEnv } from "../blobs.js"
 import { describe, warn } from "../diagnostics.js"
-import { decodeOperations, encodeOperation } from "../graph/codec.js"
+import { decodeShard, encodeOperation } from "../graph/codec.js"
 import { foldOperations } from "../graph/fold.js"
 import type { Operation } from "../graph/operations.js"
 import {
@@ -18,7 +18,7 @@ import {
   purgeSignature,
   visibleOperations,
 } from "../graph/purge.js"
-import { reconcileTransactionTags } from "../graph/transactions.js"
+import { incompleteTransactionGroups, reconcileTransactionTags } from "../graph/transactions.js"
 import { BoundedBodyError, readBoundedBody, sendJsonResponse } from "../http-util.js"
 import { isOwnShardNode } from "../layout.js"
 import type { Metrics } from "../metrics.js"
@@ -174,6 +174,17 @@ interface PeerByteState {
 const peerLimitState = new WeakMap<GossipServerOptions, Map<string, PeerLimitState>>()
 const peerByteState = new WeakMap<GossipServerOptions, Map<string, PeerByteState>>()
 const activeConnections = new WeakMap<GossipServerOptions, number>()
+/** Bound on per-peer bookkeeping maps, so many distinct callers cannot grow them without limit. */
+const MAX_PEER_STATES = 4096
+
+function boundPeerStateMap<T>(states: Map<string, T>, key: string): void {
+  if (!states.has(key) && states.size >= MAX_PEER_STATES) {
+    const oldest = states.keys().next().value
+    if (oldest !== undefined) {
+      states.delete(oldest)
+    }
+  }
+}
 
 function peerLimitKey(request: IncomingMessage): string {
   const cn = peerNode(request)
@@ -201,6 +212,7 @@ function checkPeerLimits(
   }
   const key = peerLimitKey(request)
   const now = Date.now()
+  boundPeerStateMap(states, key)
   const current = states.get(key) ?? { tokens: maxRps, updatedAt: now }
   const refilled = Math.min(maxRps, current.tokens + ((now - current.updatedAt) / 1000) * maxRps)
   if (refilled < 1) {
@@ -288,6 +300,7 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
     }
     const limitKey = peerLimitKey(request)
     const now = Date.now()
+    boundPeerStateMap(byteStates, limitKey)
     const current = byteStates.get(limitKey) ?? { bytes: 0, windowStart: now }
     if (now - current.windowStart >= byteWindowMs) {
       current.bytes = 0
@@ -349,15 +362,22 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
     void handle(options, request, response, startedAt, chargeRequest)
       .catch((error: unknown) => {
         if (error instanceof PayloadTooLargeError) {
-          // Send the status first, then drop the rest of the oversized body.
-          sendJsonResponse(response, 413, { error: error.message })
-          request.destroy()
+          // Send the status and let the connection close after the body is flushed.
+          sendJsonResponse(response, 413, { error: error.message }, { connection: "close" })
+          request.resume()
           return
         }
         if (error instanceof HttpError) {
-          sendJsonResponse(response, error.status, { error: error.message })
           if (error.status === 429) {
-            request.destroy()
+            sendJsonResponse(
+              response,
+              429,
+              { error: error.message },
+              { "retry-after": "1", connection: "close" },
+            )
+            request.resume()
+          } else {
+            sendJsonResponse(response, error.status, { error: error.message })
           }
           return
         }
@@ -601,13 +621,30 @@ type ByteRange = { readonly start: number; readonly end: number } | "unsupported
 
 /** Parse one single byte range header against a body length. */
 function parseByteRange(header: string, total: number): ByteRange {
-  const match = /^bytes=(\d+)-(\d*)$/.exec(header.trim())
-  if (match === null) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (match === null || (match[1] === "" && match[2] === "")) {
     return "unsupported"
   }
+  if (total <= 0) {
+    return "unsatisfiable"
+  }
+  if (match[1] === "") {
+    const suffix = Number(match[2])
+    if (!Number.isInteger(suffix) || suffix <= 0) {
+      return "unsatisfiable"
+    }
+    const start = Math.max(0, total - suffix)
+    return { start, end: total - 1 }
+  }
   const start = Number(match[1])
-  const end = match[2] === undefined || match[2] === "" ? total - 1 : Number(match[2])
-  return start <= end && end < total ? { start, end } : "unsatisfiable"
+  if (!Number.isInteger(start) || start >= total) {
+    return "unsatisfiable"
+  }
+  const requestedEnd = match[2] === "" ? total - 1 : Number(match[2])
+  if (!Number.isInteger(requestedEnd) || requestedEnd < start) {
+    return "unsatisfiable"
+  }
+  return { start, end: Math.min(requestedEnd, total - 1) }
 }
 
 /** The host a request came from, its IPv4-mapped IPv6 prefix stripped. */
@@ -758,8 +795,10 @@ async function handleGet(
       entry = cached
     } else {
       const purge = collectPurgeState(allOps)
+      const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
       const ops = reconcileTransactionTags(
         snapshot.ops.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+        { preserveIncomplete: incompleteKeys },
       )
       entry = {
         generation: snapshot.generation,
@@ -1108,10 +1147,15 @@ async function handleOps(
       })
       return true
     }
-    const decoded = decodeOperations(
-      await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES, chargeRequest),
-      shardName(name),
-    )
+    const body = await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES, chargeRequest)
+    const decodedShard = decodeShard(body, shardName(name))
+    if (decodedShard.corruptedLines.length > 0 || decodedShard.torn) {
+      sendJsonResponse(response, 400, {
+        error: `pushed operations contain malformed or invalid lines (${decodedShard.corruptedLines.join(", ") || "torn tail"})`,
+      })
+      return true
+    }
+    const decoded = decodedShard.ops
     const foreign = decoded.find((op) => op.node !== name)
     if (foreign !== undefined) {
       sendJsonResponse(response, 400, {
@@ -1120,10 +1164,17 @@ async function handleOps(
       return true
     }
     const existingOps = await scopeData.replica.allOps()
-    const purge = collectPurgeState([...existingOps, ...decoded])
-    const ops = reconcileTransactionTags(
-      decoded.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
-    )
+    const allDecoded = [...existingOps, ...decoded]
+    const purge = collectPurgeState(allDecoded)
+    const kept = decoded.filter((op) => !isOperationPurged(op, purge.markers, purge.acks))
+    const ops =
+      kept.length === decoded.length
+        ? kept
+        : reconcileTransactionTags(kept, {
+            preserveIncomplete: new Set(
+              incompleteTransactionGroups(allDecoded).map((group) => group.key),
+            ),
+          })
     const appended = await scopeData.replica.receive(name, ops)
     const maxSeq = await scopeData.replica.maxSeq(name)
     // The pusher authored what it pushed, so it holds those operations: recording that is

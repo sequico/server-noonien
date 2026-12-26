@@ -330,6 +330,7 @@ export class Membership {
     if (current === undefined) {
       return
     }
+    this.verified.add(node)
     if (Number.isFinite(version) && version > current.version) {
       this.entries.set(node, { ...current, version })
     }

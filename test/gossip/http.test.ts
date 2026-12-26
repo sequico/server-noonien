@@ -121,7 +121,7 @@ describe("gossip HTTP service", () => {
     }
   })
 
-  it("answers 416 for a malformed Range header on a blob", async () => {
+  it("answers 416 for a malformed Range header and serves suffix and clipped ranges on a blob", async () => {
     const directory = await mkdtemp(join(tmpdir(), "noonien-http-blob-"))
     directories.push(directory)
     const replica = new ReplicaStore(directory, "ai")
@@ -139,11 +139,33 @@ describe("gossip HTTP service", () => {
       new TextEncoder().encode("hello"),
       "text/plain",
     )
-    const response = await fetch(`${server.url}/blobs/${meta.hash}`, {
-      headers: { range: "bytes=bad" },
-    })
+    const url = `${server.url}/blobs/${meta.hash}`
+    const response = await fetch(url, { headers: { range: "bytes=bad" } })
     expect(response.status).toBe(416)
     expect(await response.json()).toEqual({ error: "unsupported range" })
+    const suffix = await fetch(url, { headers: { range: "bytes=-2" } })
+    expect(suffix.status).toBe(206)
+    expect(suffix.headers.get("content-range")).toBe("bytes 3-4/5")
+    expect(await suffix.text()).toBe("lo")
+    const clipped = await fetch(url, { headers: { range: "bytes=2-99" } })
+    expect(clipped.status).toBe(206)
+    expect(clipped.headers.get("content-range")).toBe("bytes 2-4/5")
+    expect(await clipped.text()).toBe("llo")
+  })
+
+  it("rejects a pushed body with malformed operation lines", async () => {
+    const node = await newNode("ai")
+    const entry = op(
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { node: "z600", seq: 0 },
+    )
+    const response = await fetch(`http://${node.address}/shards/z600/ops`, {
+      method: "POST",
+      headers: { "content-type": "application/x-ndjson" },
+      body: `${encodeOperation(entry)}\n{not json\n`,
+    })
+    expect(response.status).toBe(400)
+    expect(await node.store.allOps()).toEqual([])
   })
 
   it("keeps prototype-named shards in the sync view", async () => {

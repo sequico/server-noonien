@@ -75,7 +75,7 @@ export async function resealPeerKnowledgeFiles(
       }
       throw error
     }
-    const result = resealObjectText(oldKey, nextKey, raw)
+    const result = resealObjectText(oldKey, nextKey, raw, path)
     if (!result.changed) {
       continue
     }
@@ -246,8 +246,15 @@ export class PeerKnowledge {
   private blankets = new Set<string>()
   /** Set by every mutation, so a round that learned nothing does not rewrite the file. */
   private dirty = false
+  /** Monotonic mutation counter, so a save cannot clear a mutation that raced its write. */
+  private revision = 0
   /** True once the file has been written, which is how the daemon announces itself. */
   private written = false
+
+  private markDirty(): void {
+    this.revision += 1
+    this.dirty = true
+  }
 
   private constructor(path: string, sealingKey?: SealingKey) {
     this.path = path
@@ -261,7 +268,7 @@ export class PeerKnowledge {
     let text: string
     try {
       const raw = await readFile(path, "utf8")
-      text = sealingKey === undefined ? raw : openText(sealingKey, raw)
+      text = sealingKey === undefined ? raw : openText(sealingKey, raw, path)
     } catch (error) {
       if (isNotFound(error)) {
         return knowledge
@@ -339,7 +346,7 @@ export class PeerKnowledge {
     const capabilities = meta.capabilities ?? previous?.capabilities
     const scopes = meta.scopes ?? previous?.scopes
     if (this.blankets.delete(node)) {
-      this.dirty = true
+      this.markDirty()
     }
     this.peers.set(node, {
       lastSeen: now,
@@ -347,7 +354,7 @@ export class PeerKnowledge {
       ...(capabilities === undefined ? {} : { capabilities: [...capabilities] }),
       ...(scopes === undefined ? {} : { scopes: [...scopes] }),
     })
-    this.dirty = true
+    this.markDirty()
   }
 
   /** Capabilities a peer advertised when last reached. */
@@ -374,7 +381,7 @@ export class PeerKnowledge {
    */
   retire(frontier: ReadonlyMap<string, number>): void {
     mergeMax(this.retired, frontier)
-    this.dirty = true
+    this.markDirty()
   }
 
   /**
@@ -385,7 +392,7 @@ export class PeerKnowledge {
    */
   blanket(node: string): void {
     this.blankets.add(node)
-    this.dirty = true
+    this.markDirty()
   }
 
   /** The retired frontier, elementwise-maximum per author. */
@@ -417,7 +424,7 @@ export class PeerKnowledge {
    */
   forget(node: string): void {
     if (this.peers.delete(node)) {
-      this.dirty = true
+      this.markDirty()
     }
   }
 
@@ -429,7 +436,7 @@ export class PeerKnowledge {
    */
   depart(node: string): void {
     if (this.peers.delete(node) || this.blankets.delete(node)) {
-      this.dirty = true
+      this.markDirty()
     }
   }
 
@@ -485,12 +492,13 @@ export class PeerKnowledge {
     // empty file — which the loader refuses rather than reads as "no record", so the
     // record is never silently forgotten.
     const body = `${JSON.stringify(stored)}\n`
+    const revision = this.revision
     await writeFileAtomic(
       this.path,
-      this.sealingKey === undefined ? body : sealText(this.sealingKey, body),
+      this.sealingKey === undefined ? body : sealText(this.sealingKey, body, this.path),
     )
-    this.dirty = false
     this.written = true
+    this.dirty = this.revision !== revision
     return true
   }
 }

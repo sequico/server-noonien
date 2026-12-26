@@ -25,15 +25,20 @@ for the matching `config.json` field (`scope`, `dir`, `nodeId`, `keyFile`,
 instead (see [Configuration](configuration.md)).
 
 ```sh
-# Client/server in the "team" scope, daemon serving both scopes over mTLS
-NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien server-noonien
-NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team \
-NOONIEND_TLS_CERT=/etc/noonien/daemon.crt NOONIEND_TLS_KEY=/etc/noonien/daemon.key \
-NOONIEND_TLS_CA=/etc/noonien/ca.crt nooniend
+# Client/server in the "team" scope, daemon serving both scopes over mTLS.
+# On a fresh install the first v2 invocation migrates these settings into
+# config.json and prepares the scope layout.
+export NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1
+export NOONIEND_SCOPES=default,team
+export NOONIEND_TLS_CERT=/etc/noonien/daemon.crt
+export NOONIEND_TLS_KEY=/etc/noonien/daemon.key
+export NOONIEND_TLS_CA=/etc/noonien/ca.crt
+noonien upgrade --check
+noonien upgrade           # exclusive lock: stop running services before this step
 
-# Validate and prepare the store layout
-NOONIEN_SCOPE=team noonien upgrade --check
-NOONIEN_SCOPE=team noonien upgrade
+# config.json is now the single runtime source; start both services.
+server-noonien
+nooniend
 ```
 
 ## Scope behavior

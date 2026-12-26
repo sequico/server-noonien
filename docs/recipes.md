@@ -318,11 +318,15 @@ facts are flagged only.
 
 ```sh
 # On every node that needs the "team" scope (mTLS required; node1 is this
-# node — use each node's own unique id):
-NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien server-noonien
-NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team \
-NOONIEND_TLS_CERT=/etc/noonien/daemon.crt NOONIEND_TLS_KEY=/etc/noonien/daemon.key \
-NOONIEND_TLS_CA=/etc/noonien/ca.crt nooniend
+# node — use each node's own unique id). On a fresh install the first v2
+# invocation migrates these settings into config.json:
+export NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1
+export NOONIEND_SCOPES=default,team
+export NOONIEND_TLS_CERT=/etc/noonien/daemon.crt
+export NOONIEND_TLS_KEY=/etc/noonien/daemon.key
+export NOONIEND_TLS_CA=/etc/noonien/ca.crt
+noonien upgrade --check
+noonien upgrade           # exclusive lock: stop running services before this step
 ```
 
 Certificate grant for scope `team`:
@@ -332,8 +336,9 @@ subjectAltName=DNS:node1,URI:urn:noonien:scope:team
 ```
 
 ```sh
-NOONIEN_SCOPE=team noonien upgrade --check
-NOONIEN_SCOPE=team noonien upgrade
+# config.json is now the single runtime source; start both services.
+server-noonien
+nooniend
 ```
 
 The scope lives under `scopes/team/` with its own shards, state, config, blobs

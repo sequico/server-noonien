@@ -47,7 +47,8 @@ noonien doctor
    `nooniend`, the default scope still lives at the store root; run `noonien upgrade --check` to
    validate the layout, then `noonien upgrade` (which takes the exclusive store lock and refuses
    while a live server or daemon holds the shared lock) to create the `scopes/` container when you
-   use a non-default `scope` setting, and start the server again afterwards.
+   use a non-default `scope` setting, and start the MCP server and `nooniend` again
+   afterwards.
 3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
    v1 peers ignore the new metadata operations and continue converging graph content. Metadata
    (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is replicated
@@ -128,6 +129,7 @@ carries the metadata. `forget` completion still depends on acknowledgements from
 
 ## Upgrading the CLI and MCP client
 
-Update the installed package, restart the MCP server and keep the same `NOONIEN_DIR` and
-`NOONIEN_NODE_ID`. The existing client configuration keeps working; the snippets in
-[`clients.md`](clients.md) show the current forms.
+Follow the ordered procedure above: update the installed package, stop the MCP server and
+`nooniend`, run `noonien upgrade --check` and `noonien upgrade`, then start both again, keeping the
+same `NOONIEN_DIR` and `NOONIEN_NODE_ID` until the first v2 start migrates them. The existing client
+configuration keeps working; the snippets in [`clients.md`](clients.md) show the current forms.

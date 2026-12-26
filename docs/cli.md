@@ -424,9 +424,10 @@ nooniend version | --version | -v
 No arguments start the daemon; only the help and version forms shown above are
 accepted. It is configured by the shared `dir`, `nodeId`, `scope` and
 `backend=file` fields plus the `daemon` section of the versioned JSON settings
-file (`version: 2`). The v1 `NOONIEND_*`/`NOONIEN_*` variables in the examples
-below are migration inputs on the first v2 start; afterwards they are ignored
-and reported by `status`/`doctor`. `nooniend --help` prints every setting with
+file (`version: 2`). The v1 setting environment variables (`NOONIEN_*`,
+`NOONIEND_*` and `MEMORY_FILE_PATH`) in the examples below are migration inputs
+on the first v2 start; afterwards they are ignored and reported by
+`status`/`doctor`. `nooniend --help` prints every setting with
 defaults, discovery rules, route groups and TLS options. Unknown arguments are
 refused instead of starting the daemon.
 

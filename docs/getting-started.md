@@ -282,7 +282,8 @@ See [Scopes and deployment](scopes.md).
 - **Upgrade from 1.x**: update the package first
   (`npm install -g server-noonien@latest`), stop the MCP server and `nooniend`,
   run `noonien upgrade --check` and `noonien upgrade` (which takes the exclusive
-  store lock), then start the server again; no shard move is needed. Surviving
+  store lock), then start the MCP server and `nooniend` again; no shard move is
+  needed. Surviving
   deprecated flat extension names still work but new clients should call the
   grouped tools; see [Migration](migration.md) for the ordered procedure and the
   removed 1.x additions.

@@ -456,8 +456,9 @@ the daemon keeps replicas of peers' shards, pushes only its own shards (base
 plus -import, -restore and -daemon variants), and restores its own lost shards
 from a peer.
 Configuration is read from the one versioned JSON settings file (daemon
-section; version: 2, see docs/configuration.md); v1 NOONIEND_* environment
-variables are migration inputs only and are ignored once the v2 JSON exists.
+section; version: 2, see docs/configuration.md); v1 setting environment
+variables (NOONIEN_*, NOONIEND_* and MEMORY_FILE_PATH) are migration inputs only
+and are ignored once the v2 JSON exists.
 Shared keys: dir (default ~/.noonien), nodeId (default hostname; unique per
 machine and the certificate CN under mTLS), scope (default default),
 backend=file (the daemon replicates a directory, so memory/s3 are refused) and

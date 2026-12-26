@@ -4,18 +4,21 @@
 
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
-import { foldOperations } from "../../src/graph/fold.js"
+import { foldOperations, foldState } from "../../src/graph/fold.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
-import type { OperationDraft } from "../../src/graph/operations.js"
+import { type Operation, type OperationDraft, OperationSchema } from "../../src/graph/operations.js"
 import { ShardLog } from "../../src/store/log.js"
 import type { SyncBackend } from "../../src/sync/backend.js"
 import { MemoryBackend } from "../../src/sync/memory.js"
 import { COLLECT_ALL } from "../support/gossip.js"
-import { materialize } from "../support/operations.js"
+import { materialize, T1, T2 } from "../support/operations.js"
 
 const nameArb = fc.constantFrom("a", "b", "c", "d")
 const contentArb = fc.constantFrom("o1", "o2")
 const typeArb = fc.constantFrom("person", "place")
+
+const stampArb = fc.constantFrom(T1, T2)
+const markerArb = fc.constantFrom("m1", "m2")
 
 const draftArb: fc.Arbitrary<OperationDraft> = fc.oneof(
   fc.record({ type: fc.constant("entity.create" as const), name: nameArb, entityType: typeArb }),
@@ -42,16 +45,152 @@ const draftArb: fc.Arbitrary<OperationDraft> = fc.oneof(
     to: nameArb,
     relationType: fc.constant("knows"),
   }),
+  fc.record({
+    type: fc.constant("observation.annotate" as const),
+    entityName: nameArb,
+    content: contentArb,
+    source: fc.constantFrom("web", "cli"),
+    expiresAt: fc.constantFrom("2030-01-01T00:00:00.000Z", "2031-01-01T00:00:00.000Z"),
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("observation.confirm" as const),
+    entityName: nameArb,
+    content: contentArb,
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("observation.metadata.clear" as const),
+    entityName: nameArb,
+    content: contentArb,
+    fields: fc
+      .constantFrom("annotation" as const, "confirmation" as const, "attachment" as const)
+      .map((field) => [field]),
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("observation.attachment" as const),
+    entityName: nameArb,
+    content: contentArb,
+    hash: fc.constantFrom("hash1", "hash2"),
+    mime: fc.constant("text/plain" as const),
+    name: fc.constantFrom("a.txt", "b.txt"),
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("conflict.settle" as const),
+    target: fc.constantFrom(
+      { entityName: "a", content: "o1" },
+      { entityName: "b", content: "o2" },
+      { from: "a", to: "b", relationType: "knows" },
+    ),
+    present: fc.boolean(),
+    value: fc.constantFrom("", "a: o1", "a|b|knows"),
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("entity.alias" as const),
+    alias: nameArb,
+    target: nameArb,
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("entity.alias.remove" as const),
+    alias: nameArb,
+    at: stampArb,
+    by: nameArb,
+  }),
+  fc.record({
+    type: fc.constant("purge.marker" as const),
+    markerId: markerArb,
+    targets: fc.constant({
+      opIds: ["2026-01-01T00:00:00.000Z|n1|0"],
+      digests: [{ kind: "entityName" as const, salt: "salt", sha256: "digest" }],
+    }),
+    createdAt: stampArb,
+  }),
+  fc.record({
+    type: fc.constant("purge.redacted" as const),
+    markerId: markerArb,
+    targetOpId: fc.constant("2026-01-01T00:00:00.000Z|n1|0"),
+    kind: fc.constantFrom("entity", "observation"),
+    opaqueRef: fc.constantFrom("ref1", "ref2"),
+  }),
+  fc.record({
+    type: fc.constant("purge.ack" as const),
+    markerId: markerArb,
+    ackingNode: nameArb,
+    shards: fc.constant({}),
+    blobs: fc.constant([]),
+  }),
 )
 
 const draftsArb = fc.array(draftArb, { maxLength: 30 })
+const batchesArb = fc.array(fc.array(draftArb, { maxLength: 4 }), { maxLength: 5 })
+
+/** Materialize batches with transaction tags and replicated idempotency records. */
+function materializeBatches(
+  batches: readonly (readonly OperationDraft[])[],
+  node: string,
+): Operation[] {
+  const ops: Operation[] = []
+  let seq = 0
+  for (const [batchIndex, batch] of batches.entries()) {
+    if (batch.length === 0) {
+      continue
+    }
+    const stamped = materialize(batch, node, seq)
+    seq += batch.length
+    const txId = `tx-${node}-${batchIndex}`
+    const tagged = batch.length >= 2
+    const idempotency = tagged && batchIndex % 2 === 0
+    for (const [index, operation] of stamped.entries()) {
+      ops.push(
+        OperationSchema.parse({
+          ...operation,
+          ...(tagged ? { tx: { id: txId, index, count: batch.length } } : {}),
+          ...(idempotency
+            ? {
+                idempotency: {
+                  key: `key-${node}-${batchIndex}`,
+                  actor: "operator",
+                  scope: "default",
+                  requestHash: `request-${batchIndex}`,
+                  txId,
+                },
+              }
+            : {}),
+        }),
+      )
+    }
+  }
+  return ops
+}
+
+/** Canonical serialization of the complete fold state, including every metadata map. */
+function foldedKey(ops: readonly Operation[]): string {
+  return JSON.stringify(foldState(ops), (_key, value: unknown) => {
+    if (value instanceof Map) {
+      return [...value.entries()].sort(([left], [right]) =>
+        String(left).localeCompare(String(right)),
+      )
+    }
+    return value
+  })
+}
 
 describe("CRDT laws", () => {
   it("is idempotent: folding the same operations twice changes nothing", () => {
     fc.assert(
-      fc.property(draftsArb, (drafts) => {
-        const ops = materialize(drafts, "n1")
-        expect(foldOperations([...ops, ...ops])).toEqual(foldOperations(ops))
+      fc.property(batchesArb, (batches) => {
+        const ops = materializeBatches(batches, "n1")
+        expect(foldedKey([...ops, ...ops])).toBe(foldedKey(ops))
       }),
     )
   })
@@ -73,46 +212,46 @@ describe("CRDT laws", () => {
 
   it("is commutative: operation order does not matter", () => {
     fc.assert(
-      fc.property(draftsArb, (drafts) => {
-        const ops = materialize(drafts, "n1")
-        expect(foldOperations([...ops].reverse())).toEqual(foldOperations(ops))
+      fc.property(batchesArb, (batches) => {
+        const ops = materializeBatches(batches, "n1")
+        expect(foldedKey([...ops].reverse())).toBe(foldedKey(ops))
       }),
     )
   })
 
   it("converges when two nodes exchange their logs in either order", () => {
     fc.assert(
-      fc.property(draftsArb, draftsArb, (left, right) => {
-        const a = materialize(left, "n1")
-        const b = materialize(right, "n2")
-        const merged = foldOperations([...a, ...b])
-        expect(foldOperations([...b, ...a])).toEqual(merged)
-        expect(foldOperations([...a, ...b, ...a, ...b])).toEqual(merged)
+      fc.property(batchesArb, batchesArb, (left, right) => {
+        const a = materializeBatches(left, "n1")
+        const b = materializeBatches(right, "n2")
+        const merged = foldedKey([...a, ...b])
+        expect(foldedKey([...b, ...a])).toBe(merged)
+        expect(foldedKey([...a, ...b, ...a, ...b])).toBe(merged)
       }),
     )
   })
 
-  it("is associative: grouping three shards in any order yields the same graph", () => {
+  it("is associative: grouping three shards in any order yields the same state", () => {
     fc.assert(
-      fc.property(draftsArb, draftsArb, draftsArb, (one, two, three) => {
-        const a = materialize(one, "n1")
-        const b = materialize(two, "n2")
-        const c = materialize(three, "n3")
-        const expected = foldOperations([...a, ...b, ...c])
-        expect(foldOperations([...c, ...b, ...a])).toEqual(expected)
-        expect(foldOperations([...b, ...a, ...c])).toEqual(expected)
-        expect(foldOperations([...a, ...c, ...b])).toEqual(expected)
+      fc.property(batchesArb, batchesArb, batchesArb, (one, two, three) => {
+        const a = materializeBatches(one, "n1")
+        const b = materializeBatches(two, "n2")
+        const c = materializeBatches(three, "n3")
+        const expected = foldedKey([...a, ...b, ...c])
+        expect(foldedKey([...c, ...b, ...a])).toBe(expected)
+        expect(foldedKey([...b, ...a, ...c])).toBe(expected)
+        expect(foldedKey([...a, ...c, ...b])).toBe(expected)
       }),
     )
   })
 
   it("reaches the same state when two nodes replay each other's operations", () => {
     fc.assert(
-      fc.property(draftsArb, draftsArb, (left, right) => {
+      fc.property(batchesArb, batchesArb, (left, right) => {
         // Each node applies its own operations, then receives the other's.
-        const onNodeOne = foldOperations([...materialize(left, "n1"), ...materialize(right, "n2")])
-        const onNodeTwo = foldOperations([...materialize(right, "n2"), ...materialize(left, "n1")])
-        expect(onNodeOne).toEqual(onNodeTwo)
+        const a = materializeBatches(left, "n1")
+        const b = materializeBatches(right, "n2")
+        expect(foldedKey([...a, ...b])).toBe(foldedKey([...b, ...a]))
       }),
     )
   })

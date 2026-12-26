@@ -534,8 +534,8 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   }
 
   const resolveModernSession = async (request: Request | undefined): Promise<string> => {
-    const header = request?.headers.get("x-noonien-session")?.trim()
-    if (header !== undefined && header !== "") {
+    const header = nonEmptyTrimmed(request?.headers.get("x-noonien-session"))
+    if (header !== undefined) {
       return header
     }
     if (request !== undefined) {
@@ -544,8 +544,9 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           params?: { _meta?: Record<string, unknown> }
         }
         const meta = body.params?._meta?.["io.noonien/session"]
-        if (typeof meta === "string" && meta.trim() !== "") {
-          return meta.trim()
+        const metaSession = typeof meta === "string" ? nonEmptyTrimmed(meta) : undefined
+        if (metaSession !== undefined) {
+          return metaSession
         }
       } catch {
         // Not a JSON body; the SDK answers the parse error.
@@ -644,13 +645,13 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     }
     const idempotencyHeader =
       request.headers["idempotency-key"] ?? request.headers["x-idempotency-key"]
-    const idempotencyKey = Array.isArray(idempotencyHeader)
-      ? idempotencyHeader[0]?.trim()
-      : idempotencyHeader?.trim()
+    const idempotencyKey = nonEmptyTrimmed(
+      Array.isArray(idempotencyHeader) ? idempotencyHeader[0] : idempotencyHeader,
+    )
     const dryHeader = request.headers["x-dry-run"] ?? request.headers["dry-run"]
     const dryValue = Array.isArray(dryHeader) ? dryHeader[0] : dryHeader
     const dryRun = dryValue !== undefined && parseFlag(dryValue, false, "dry-run")
-    if ((idempotencyKey === undefined || idempotencyKey === "") && !dryRun) {
+    if (idempotencyKey === undefined && !dryRun) {
       return web
     }
     try {

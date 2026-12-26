@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { isIP } from "node:net"
+import { nonEmptyTrimmed } from "../env.js"
 
 /**
  * The peer address grammar, in one place. A peer address is a plain `host:port` —
@@ -44,8 +45,8 @@ export function parseHostPort(
   fallbackHost: string,
   fallbackPort: number,
 ): { host: string; port: number } {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return { host: fallbackHost, port: fallbackPort }
   }
   if (/^\d+$/.test(trimmed)) {

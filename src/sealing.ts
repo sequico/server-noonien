@@ -5,6 +5,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
 import { sha256Hex } from "./canonical.js"
 import { readKeyringSecret } from "./keyring.js"
+import { LAYOUT_PREFIXES } from "./layout.js"
 import { resolvePath } from "./paths.js"
 import { readSecretFile } from "./secrets.js"
 import { effectiveEnv } from "./settings.js"
@@ -367,8 +368,8 @@ export class SealedBackend implements SyncBackend {
       shards += 1
     }
     const seen = new Set<string>()
-    for (const prefix of ["state/", "config/", "blobs/", "quarantine/"]) {
-      for (const info of await this.raw.listObjects(prefix)) {
+    for (const prefix of LAYOUT_PREFIXES) {
+      for (const info of await this.raw.listObjects(`${prefix}/`)) {
         if (seen.has(info.key) || info.key.endsWith(".jsonl")) {
           continue
         }

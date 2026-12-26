@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
 import { isRecord } from "./canonical.js"
 import { nonEmptyTrimmed, parseBooleanToken } from "./env.js"
-import { describe } from "./errors.js"
+import { describe, isNotFound } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
 import { expandPath, homeDirectory } from "./paths.js"
 
@@ -699,7 +699,7 @@ function statConfigFile(path: string, explicit: boolean): CachedStat {
       mode: info.mode,
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (!isNotFound(error)) {
       throw error
     }
     if (explicit) {
@@ -867,7 +867,11 @@ export function migrateLegacySettings(
     }
   }
   const explicit = source["NOONIEN_CONFIG_FILE"] !== undefined
-  if (!explicit && options.allowDefaultPath !== true && !source["XDG_CONFIG_HOME"]?.trim()) {
+  if (
+    !explicit &&
+    options.allowDefaultPath !== true &&
+    nonEmptyTrimmed(source["XDG_CONFIG_HOME"]) === undefined
+  ) {
     return {
       migrated: false,
       path,
@@ -882,7 +886,7 @@ export function migrateLegacySettings(
     const info = statSync(path)
     mode = info.mode
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (!isNotFound(error)) {
       throw error
     }
     exists = false

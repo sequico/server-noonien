@@ -11,6 +11,7 @@ import {
   type OAuthTokenVerifier,
 } from "@modelcontextprotocol/server"
 import { isRecord, sha256Hex } from "./canonical.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { describe } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
 import { isIsoTimestamp } from "./iso.js"
@@ -143,8 +144,8 @@ interface BearerSource {
 }
 
 function readBearerSource(env: NodeJS.ProcessEnv): BearerSource {
-  const file = env["NOONIEN_AUTH_TOKENS_FILE"]?.trim()
-  const filePath = file === undefined || file === "" ? undefined : resolvePath(file, env)
+  const file = nonEmptyTrimmed(env["NOONIEN_AUTH_TOKENS_FILE"])
+  const filePath = file === undefined ? undefined : resolvePath(file, env)
   if (filePath !== undefined) {
     // Fail at load for a missing, mispermissioned or malformed file; the verifier
     // refreshes it on later requests when its stat fingerprint changes.

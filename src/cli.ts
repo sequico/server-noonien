@@ -21,6 +21,7 @@ import {
   loadConfig,
 } from "./config.js"
 import { diagnosticsFor, doctorDiagnostics } from "./diagnostics-view.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { describe } from "./errors.js"
 import { readExportMarker, writeExportMarker } from "./export-store.js"
 import {
@@ -898,16 +899,16 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
       seeds.set(seed.node, seed.address)
     }
   }
-  const certPath = env["NOONIEND_TLS_CERT"]?.trim()
-  const keyPath = env["NOONIEND_TLS_KEY"]?.trim()
+  const certPath = nonEmptyTrimmed(env["NOONIEND_TLS_CERT"])
+  const keyPath = nonEmptyTrimmed(env["NOONIEND_TLS_KEY"])
   let tls: ClientTls | undefined
-  if (certPath !== undefined && certPath !== "" && keyPath !== undefined && keyPath !== "") {
-    const caPath = env["NOONIEND_TLS_CA"]?.trim()
+  if (certPath !== undefined && keyPath !== undefined) {
+    const caPath = nonEmptyTrimmed(env["NOONIEND_TLS_CA"])
     const credentials = await loadTlsCredentials(
       {
         cert: certPath,
         key: keyPath,
-        ...(caPath === undefined || caPath === "" ? {} : { ca: caPath }),
+        ...(caPath === undefined ? {} : { ca: caPath }),
       },
       env,
     )
@@ -1048,10 +1049,10 @@ function cliWriteOptions(
   readonly idempotencyKey?: string
   readonly request: unknown
 } {
-  const key = values["idempotency-key"]?.trim()
+  const key = nonEmptyTrimmed(values["idempotency-key"])
   return {
     ...(values["dry-run"] === true ? { dryRun: true } : {}),
-    ...(key === undefined || key === "" ? {} : { idempotencyKey: key }),
+    ...(key === undefined ? {} : { idempotencyKey: key }),
     request,
   }
 }
@@ -1111,10 +1112,7 @@ export async function runCli(argv: string[]): Promise<void> {
     return
   }
   const previousCliSession = activeCliSession
-  const explicitSession =
-    typeof values.session === "string" && values.session.trim() !== ""
-      ? values.session.trim()
-      : undefined
+  const explicitSession = nonEmptyTrimmed(values.session)
   activeCliSession =
     command === "revert" && explicitSession !== undefined
       ? randomUUID()
@@ -1136,15 +1134,14 @@ export async function runCli(argv: string[]): Promise<void> {
           transport: values.transport,
         })
         return
-      case "restore":
+      case "restore": {
+        const idempotencyKey = nonEmptyTrimmed(values["idempotency-key"])
         await restoreFile(rest[0], process.env, {
           dryRun: values["dry-run"] === true,
-          ...(typeof values["idempotency-key"] === "string" &&
-          values["idempotency-key"].trim() !== ""
-            ? { idempotencyKey: values["idempotency-key"].trim() }
-            : {}),
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
         })
         return
+      }
       case "forget": {
         if (values.status === true) {
           const status = await forgetStatusFor(process.env)
@@ -1390,10 +1387,9 @@ export async function runCli(argv: string[]): Promise<void> {
         await withSharedStoreLock(process.env, () =>
           // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: revert selects entity or session target and formats the report
           withAuthoringContext(cliAuthoring(), async () => {
-            const key =
-              typeof values["idempotency-key"] === "string" ? values["idempotency-key"].trim() : ""
+            const key = nonEmptyTrimmed(values["idempotency-key"])
             const runRevert = <T>(request: unknown, action: () => Promise<T>): Promise<T> =>
-              key === ""
+              key === undefined
                 ? action()
                 : graph.runWrite(
                     {

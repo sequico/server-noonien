@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { compareStrings } from "./canonical.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { type ExportMarker, readAllExportMarkers } from "./export-store.js"
 import { purgeMarkerStatuses } from "./forget.js"
 import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.js"
@@ -41,9 +42,12 @@ async function scopeContext(graph: MemoryGraph): Promise<{
   readonly keyFile: string | undefined
   readonly hasDaemon: boolean
 }> {
-  const directory = resolvePath(graph.env["NOONIEN_DIR"]?.trim() || "~/.noonien", graph.env)
+  const directory = resolvePath(
+    nonEmptyTrimmed(graph.env["NOONIEN_DIR"]) ?? "~/.noonien",
+    graph.env,
+  )
   const scopeDirectory = resolveScopeDirectory(directory, graph.scope)
-  const keyFile = graph.env["NOONIEN_KEY_FILE"]?.trim()
+  const keyFile = nonEmptyTrimmed(graph.env["NOONIEN_KEY_FILE"])
   const hasDaemon =
     graph.storeBackend?.kind === "file" &&
     (await hasPeerKnowledge(scopeDirectory).catch(() => false))
@@ -204,7 +208,7 @@ export async function healthFor(
   }
   const quota = await quotaUsage(graph, { view })
   warnings.push(...quota.warnings, ...quota.overQuota.map((entry) => `over quota: ${entry}`))
-  if (keyFile !== undefined && keyFile !== "") {
+  if (keyFile !== undefined) {
     if (hasDaemon || (await hasPeerKnowledge(scopeDirectory))) {
       try {
         const knowledge = await loadPeerKnowledgeForScope(scopeDirectory, keyFile, graph.env)

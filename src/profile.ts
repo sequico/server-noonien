@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { parseCommaList } from "./env.js"
+import { nonEmptyTrimmed, parseCommaList } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 import { canonicalToolName } from "./tool-surface.js"
 
@@ -109,14 +109,14 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
   readonly customTools: readonly string[] | undefined
 } {
   const env = effectiveEnv(source)
-  const rawProfile = env["NOONIEN_PROFILE"]?.trim()
-  if (rawProfile === undefined || rawProfile === "") {
+  const rawProfile = nonEmptyTrimmed(env["NOONIEN_PROFILE"])
+  if (rawProfile === undefined) {
     return { profile: undefined, customTools: undefined }
   }
   const profile = parseProfileName(rawProfile, `NOONIEN_PROFILE ${JSON.stringify(rawProfile)}`)
   if (profile === "custom") {
-    const rawTools = env["NOONIEN_TOOLS"]?.trim()
-    if (rawTools === undefined || rawTools === "") {
+    const rawTools = nonEmptyTrimmed(env["NOONIEN_TOOLS"])
+    if (rawTools === undefined) {
       throw new Error("NOONIEN_PROFILE=custom requires NOONIEN_TOOLS as a comma-separated list")
     }
     const tools = parseCommaList(rawTools).map((name) => canonicalToolName(name))

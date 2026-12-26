@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { sha256Hex } from "./canonical.js"
 import { loadConfig } from "./config.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { homeDirectory, resolvePath } from "./paths.js"
 import { effectiveEnv } from "./settings.js"
 
@@ -24,17 +25,17 @@ export function storeId(config: ReturnType<typeof loadConfig>): string {
 export function defaultLocalStateFile(source: NodeJS.ProcessEnv = process.env): string {
   const env = effectiveEnv(source)
   const config = loadConfig(env)
-  const explicit = env["NOONIEND_LOCAL_STATE_FILE"]?.trim()
-  if (explicit !== undefined && explicit !== "") {
+  const explicit = nonEmptyTrimmed(env["NOONIEND_LOCAL_STATE_FILE"])
+  if (explicit !== undefined) {
     return resolvePath(explicit, env)
   }
   const id = storeId(config)
-  const stateDir = env["NOONIEND_LOCAL_STATE_DIR"]?.trim()
-  if (stateDir !== undefined && stateDir !== "") {
+  const stateDir = nonEmptyTrimmed(env["NOONIEND_LOCAL_STATE_DIR"])
+  if (stateDir !== undefined) {
     return join(resolvePath(stateDir, env), id, "daemon.json")
   }
-  const runtimeDir = env["XDG_RUNTIME_DIR"]?.trim()
-  if (runtimeDir !== undefined && runtimeDir !== "") {
+  const runtimeDir = nonEmptyTrimmed(env["XDG_RUNTIME_DIR"])
+  if (runtimeDir !== undefined) {
     return join(runtimeDir, "noonien", id, "daemon.json")
   }
   return join(homeDirectory(env), ".local", "state", "noonien", id, "daemon.json")

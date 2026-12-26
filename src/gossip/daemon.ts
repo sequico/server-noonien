@@ -13,7 +13,7 @@ import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
 import { compareStrings, sha256Hex } from "../canonical.js"
 import { createMemoryGraph } from "../config.js"
 import { describe, warn } from "../diagnostics.js"
-import { parseFlag } from "../env.js"
+import { nonEmptyTrimmed, parseFlag } from "../env.js"
 import { applyPendingPurgeMarkers, enforceRetentionForGraph } from "../forget.js"
 import { foldState } from "../graph/fold.js"
 import type { MemoryGraph } from "../graph/graph.js"
@@ -278,9 +278,8 @@ export async function startGossip(
   }
 
   await mkdir(config.directory, { recursive: true })
-  const keyFile = env["NOONIEN_KEY_FILE"]?.trim()
-  const sealingKey =
-    keyFile === undefined || keyFile === "" ? undefined : loadSealingKey(keyFile, env)
+  const keyFile = nonEmptyTrimmed(env["NOONIEN_KEY_FILE"])
+  const sealingKey = keyFile === undefined ? undefined : loadSealingKey(keyFile, env)
   const backendForDirectory = (directory: string): SyncBackend => {
     const rawBackend = new FileBackend(directory)
     return sealingKey === undefined ? rawBackend : new SealedBackend(rawBackend, sealingKey)

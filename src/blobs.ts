@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { compareStrings, sha256Hex } from "./canonical.js"
-import { parseCommaList } from "./env.js"
+import { nonEmptyTrimmed, parseCommaList } from "./env.js"
 import type { FoldState } from "./graph/fold.js"
 import { blobKey, blobMetaKey, writeJsonObject } from "./layout.js"
 import { effectiveEnv } from "./settings.js"
@@ -42,24 +42,23 @@ async function readBlobMeta(
 
 export function blobLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): BlobLimits {
   const env = effectiveEnv(source)
-  const rawMax = env["NOONIEN_BLOB_MAX_BYTES"]?.trim()
-  const maxBytes = rawMax === undefined || rawMax === "" ? DEFAULT_BLOB_MAX_BYTES : Number(rawMax)
+  const rawMax = nonEmptyTrimmed(env["NOONIEN_BLOB_MAX_BYTES"])
+  const maxBytes = rawMax === undefined ? DEFAULT_BLOB_MAX_BYTES : Number(rawMax)
   if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
     throw new Error(
       `NOONIEN_BLOB_MAX_BYTES must be a positive byte count, got ${JSON.stringify(rawMax)}`,
     )
   }
-  const allowed = env["NOONIEN_BLOB_MIME"]?.trim()
+  const allowed = nonEmptyTrimmed(env["NOONIEN_BLOB_MIME"])
   let allowedMime: string[] | undefined
-  if (allowed !== undefined && allowed !== "") {
+  if (allowed !== undefined) {
     allowedMime = parseCommaList(allowed)
     if (allowedMime.length === 0) {
       throw new Error("NOONIEN_BLOB_MIME must name at least one MIME type")
     }
   }
-  const rawGrace = env["NOONIEN_BLOB_GRACE"]?.trim()
-  const graceMs =
-    rawGrace === undefined || rawGrace === "" ? DEFAULT_BLOB_GRACE_MS : Number(rawGrace)
+  const rawGrace = nonEmptyTrimmed(env["NOONIEN_BLOB_GRACE"])
+  const graceMs = rawGrace === undefined ? DEFAULT_BLOB_GRACE_MS : Number(rawGrace)
   if (!Number.isInteger(graceMs) || graceMs < 0) {
     throw new Error(`NOONIEN_BLOB_GRACE must be a non-negative millisecond count`)
   }

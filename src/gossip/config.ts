@@ -5,7 +5,7 @@
 import { hostname } from "node:os"
 import { loadConfig } from "../config.js"
 import { warn } from "../diagnostics.js"
-import { parseCommaList, parseFlag, parseInteger } from "../env.js"
+import { nonEmptyTrimmed, parseCommaList, parseFlag, parseInteger } from "../env.js"
 import { parseScopeName } from "../layout.js"
 import { effectiveEnv } from "../settings.js"
 import { type TlsPolicy, tlsPolicyFromEnv } from "../tls-policy.js"
@@ -180,7 +180,7 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
   if (deadAfter < suspectAfter) {
     throw new Error("NOONIEND_DEAD_AFTER must be >= NOONIEND_SUSPECT_AFTER")
   }
-  const hookUrl = env["NOONIEND_HOOK_URL"]?.trim() || undefined
+  const hookUrl = nonEmptyTrimmed(env["NOONIEND_HOOK_URL"])
   if (hookUrl !== undefined) {
     let parsed: URL
     try {
@@ -215,8 +215,8 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     listenHost,
     listenPort,
     advertise,
-    staticPeers: nonEmpty(env["NOONIEND_PEERS"]),
-    dnsSrvDomain: nonEmpty(env["NOONIEND_DNS_SRV"]),
+    staticPeers: nonEmptyTrimmed(env["NOONIEND_PEERS"]),
+    dnsSrvDomain: nonEmptyTrimmed(env["NOONIEND_DNS_SRV"]),
     tailscale: parseFlag(env["NOONIEND_TAILSCALE"], false, "NOONIEND_TAILSCALE"),
     discoverIntervalMs: parseDiscoverInterval(env["NOONIEND_DISCOVER_INTERVAL"]),
     intervalMs: parseSeconds(env["NOONIEND_INTERVAL"], 30, "NOONIEND_INTERVAL"),
@@ -294,8 +294,8 @@ function resolveAdvertise(env: NodeJS.ProcessEnv, listenHost: string, listenPort
 }
 
 function parseTls(env: NodeJS.ProcessEnv): GossipTlsConfig | undefined {
-  const cert = nonEmpty(env["NOONIEND_TLS_CERT"])
-  const key = nonEmpty(env["NOONIEND_TLS_KEY"])
+  const cert = nonEmptyTrimmed(env["NOONIEND_TLS_CERT"])
+  const key = nonEmptyTrimmed(env["NOONIEND_TLS_KEY"])
   if (cert === undefined && key === undefined) {
     return undefined
   }
@@ -305,7 +305,7 @@ function parseTls(env: NodeJS.ProcessEnv): GossipTlsConfig | undefined {
   return {
     cert,
     key,
-    ca: nonEmpty(env["NOONIEND_TLS_CA"]),
+    ca: nonEmptyTrimmed(env["NOONIEND_TLS_CA"]),
     requireClient: parseFlag(
       env["NOONIEND_TLS_REQUIRE_CLIENT"],
       true,
@@ -346,11 +346,6 @@ function parseWindow(value: string | undefined): number {
  */
 function parseDiscoverInterval(value: string | undefined): number {
   return parseInteger(value, DEFAULT_DISCOVER_INTERVAL, "NOONIEND_DISCOVER_INTERVAL", 0) * 1000
-}
-
-function nonEmpty(value: string | undefined): string | undefined {
-  const trimmed = value?.trim()
-  return trimmed === undefined || trimmed === "" ? undefined : trimmed
 }
 
 /** A comma-separated list of node ids. */

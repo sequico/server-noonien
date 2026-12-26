@@ -4,6 +4,7 @@
 
 import { X509Certificate } from "node:crypto"
 import { getCiphers } from "node:tls"
+import { nonEmptyTrimmed } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 import { isSafeNodeId } from "./sync/backend.js"
 
@@ -20,16 +21,15 @@ export function tlsPolicyFromEnv(
   prefix = "NOONIEND_TLS",
 ): TlsPolicy {
   const env = effectiveEnv(source)
-  const rawVersion = env[`${prefix}_MIN_VERSION`]?.trim()
-  const minVersion: TlsVersion =
-    rawVersion === undefined || rawVersion === "" ? "TLSv1.2" : (rawVersion as TlsVersion)
+  const rawVersion = nonEmptyTrimmed(env[`${prefix}_MIN_VERSION`])
+  const minVersion: TlsVersion = rawVersion === undefined ? "TLSv1.2" : (rawVersion as TlsVersion)
   if (minVersion !== "TLSv1.2" && minVersion !== "TLSv1.3") {
     throw new Error(
       `${prefix}_MIN_VERSION must be TLSv1.2 or TLSv1.3, got ${JSON.stringify(rawVersion)}`,
     )
   }
-  const rawCiphers = env[`${prefix}_CIPHERS`]?.trim()
-  if (rawCiphers === undefined || rawCiphers === "") {
+  const rawCiphers = nonEmptyTrimmed(env[`${prefix}_CIPHERS`])
+  if (rawCiphers === undefined) {
     return { minVersion }
   }
   const available = new Set(getCiphers().map((name) => name.toUpperCase()))

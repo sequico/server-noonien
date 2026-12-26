@@ -46,7 +46,7 @@ import {
 } from "./auth.js"
 import { describe, logStructured, warn } from "./diagnostics.js"
 import { diagnosticsFor } from "./diagnostics-view.js"
-import { parseCommaList, parseFlag } from "./env.js"
+import { nonEmptyTrimmed, parseCommaList, parseFlag } from "./env.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
 import { HEALTH_METRICS_TTL_MS, type MemoryHealth, publishOperationalMetrics } from "./health.js"
 import { isLoopbackHost, isOriginAllowed, loadTlsCredentials } from "./http-util.js"
@@ -178,20 +178,20 @@ function assertHttpExposure(
 }
 
 async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["tls"]> {
-  const certPath = env["NOONIEN_HTTP_TLS_CERT"]?.trim()
-  const keyPath = env["NOONIEN_HTTP_TLS_KEY"]?.trim()
-  if ((certPath === undefined || certPath === "") && (keyPath === undefined || keyPath === "")) {
+  const certPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"])
+  const keyPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_KEY"])
+  if (certPath === undefined && keyPath === undefined) {
     return undefined
   }
-  if (certPath === undefined || certPath === "" || keyPath === undefined || keyPath === "") {
+  if (certPath === undefined || keyPath === undefined) {
     throw new Error("NOONIEN_HTTP_TLS_CERT and NOONIEN_HTTP_TLS_KEY must both be set")
   }
-  const caPath = env["NOONIEN_HTTP_TLS_CA"]?.trim()
+  const caPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CA"])
   const credentials = await loadTlsCredentials(
     {
       cert: certPath,
       key: keyPath,
-      ...(caPath === undefined || caPath === "" ? {} : { ca: caPath }),
+      ...(caPath === undefined ? {} : { ca: caPath }),
     },
     env,
   )

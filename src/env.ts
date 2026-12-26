@@ -7,6 +7,12 @@
  * parsed the same way wherever it is read.
  */
 
+/** Trim one optional string, treating absent or blank values as undefined. */
+export function nonEmptyTrimmed(value: string | undefined): string | undefined {
+  const trimmed = value?.trim()
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed
+}
+
 /** Split a comma-separated environment list, trimming entries and dropping empty ones. */
 export function parseCommaList(value: string | undefined): string[] {
   const trimmed = value?.trim()

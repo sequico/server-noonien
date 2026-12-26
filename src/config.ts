@@ -4,7 +4,7 @@
 
 import { join } from "node:path"
 import { warn } from "./diagnostics.js"
-import { parseFlag, parseInteger } from "./env.js"
+import { nonEmptyTrimmed, parseFlag, parseInteger } from "./env.js"
 import { collectionGuard } from "./gossip/collection.js"
 import { hasPeerKnowledge } from "./gossip/knowledge.js"
 import { MemoryGraph } from "./graph/graph.js"
@@ -72,7 +72,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const env = effectiveEnv(source)
   const backend = parseBackend(env["NOONIEN_BACKEND"])
   const home = homeDirectory(env)
-  const keyFile = env["NOONIEN_KEY_FILE"]?.trim()
+  const keyFile = nonEmptyTrimmed(env["NOONIEN_KEY_FILE"])
   return {
     backend,
     directory: expandPath(env["NOONIEN_DIR"], env) ?? join(home, ".noonien"),
@@ -92,7 +92,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
       0,
     ),
     collect: parseFlag(env["NOONIEN_GC"], false, "NOONIEN_GC"),
-    keyFile: keyFile === undefined || keyFile === "" ? undefined : keyFile,
+    keyFile,
   }
 }
 
@@ -257,14 +257,14 @@ function parseBackend(value: string | undefined): BackendKind {
 }
 
 function parseS3Settings(env: NodeJS.ProcessEnv): S3Settings {
-  const bucket = env["NOONIEN_S3_BUCKET"]?.trim()
-  if (bucket === undefined || bucket === "") {
+  const bucket = nonEmptyTrimmed(env["NOONIEN_S3_BUCKET"])
+  if (bucket === undefined) {
     throw new Error("NOONIEN_BACKEND=s3 requires NOONIEN_S3_BUCKET")
   }
-  const endpoint = env["NOONIEN_S3_ENDPOINT"]?.trim() || undefined
+  const endpoint = nonEmptyTrimmed(env["NOONIEN_S3_ENDPOINT"])
   return {
     bucket,
-    region: env["NOONIEN_S3_REGION"]?.trim() || "us-east-1",
+    region: nonEmptyTrimmed(env["NOONIEN_S3_REGION"]) ?? "us-east-1",
     endpoint,
     forcePathStyle: parseFlag(
       env["NOONIEN_S3_FORCE_PATH_STYLE"],

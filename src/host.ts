@@ -4,13 +4,13 @@
 
 import { hostname } from "node:os"
 import { sha256Hex } from "./canonical.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
 /** Resolve the node id that names this machine's shard. */
 export function resolveNodeId(source: NodeJS.ProcessEnv = process.env): string {
   const env = effectiveEnv(source)
-  const raw = env["NOONIEN_NODE_ID"]?.trim()
-  return sanitizeNodeId(raw !== undefined && raw !== "" ? raw : hostname())
+  return sanitizeNodeId(nonEmptyTrimmed(env["NOONIEN_NODE_ID"]) ?? hostname())
 }
 
 /** Filesystems cap a name near 255 bytes; keep the stem well below it. */

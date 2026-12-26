@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises"
 import { sha256Hex } from "./canonical.js"
 import { createBackend, loadConfig } from "./config.js"
 import { warn } from "./diagnostics.js"
+import { nonEmptyTrimmed } from "./env.js"
 import { MemoryGraph } from "./graph/graph.js"
 import {
   IMPORT_SHARD_SUFFIX,
@@ -54,8 +55,8 @@ export async function autoImportFromMemoryFile(
   options: { readonly backend?: SyncBackend } = {},
 ): Promise<AutoImportResult> {
   const env = effectiveEnv(sourceEnv)
-  const sourcePath = env["MEMORY_FILE_PATH"]?.trim()
-  if (sourcePath === undefined || sourcePath === "") {
+  const sourcePath = nonEmptyTrimmed(env["MEMORY_FILE_PATH"])
+  if (sourcePath === undefined) {
     return { imported: false, reason: "MEMORY_FILE_PATH is not set", entities: 0, relations: 0 }
   }
   const file = resolvePath(sourcePath, env)

@@ -186,6 +186,42 @@ describe("F32 attachments and blobs", () => {
     }
   })
 
+  it("keeps a stored blob on rollback when another reference uses it", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["doc: report"] },
+    ])
+    const bytes = new TextEncoder().encode("shared-bytes")
+    const hash = sha256Hex(bytes)
+    const client = connect(graph)
+    const referenced = graph.referencedBlobs.bind(graph)
+    graph.referencedBlobs = async () => [hash]
+    try {
+      await client.initialize()
+      const rolledBack = await client.callTool("noonien_edit", {
+        action: "attach_blob",
+        batch: [
+          {
+            action: "attach_blob",
+            entityName: "Ada",
+            content: "doc: report",
+            data: Buffer.from(bytes).toString("base64"),
+            mime: "text/plain",
+          },
+          {
+            action: "update_entities",
+            entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+          },
+        ],
+      })
+      expect(rolledBack.isError).toBe(true)
+      expect((await graph.blobStore()?.list()).map((blob) => blob.hash)).toEqual([hash])
+    } finally {
+      graph.referencedBlobs = referenced
+      await client.close()
+    }
+  })
+
   it("stops counting cleared attachment metadata as a blob reference", async () => {
     const graph = newGraph()
     await graph.createEntities([

@@ -334,8 +334,8 @@ Alias: noonien blobs ...
 Manage content-addressed binary blobs (SHA-256); attachments are created by
 the noonien_edit action attach_blob. get writes bytes to --out or prints
 base64; list prints metadata; gc collects unreferenced blobs older than the
-grace window (blobs.graceMs). On a daemon-less file store, gc refuses unless
-gc: true in the settings file declares this node the sole writer.
+grace window (blobs.graceMs). On a file store, gc refuses unless gc: true in
+the settings file declares this node the sole writer.
 
 Examples:
   noonien blob get <hash> --out restored.png

@@ -9,7 +9,7 @@ import { parseArgs } from "node:util"
 import { type AuthoringContext, cliActor, withAuthoringContext } from "./actor.js"
 import { auditTrail } from "./audit.js"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
-import { isRecord } from "./canonical.js"
+import { canonicalDigest, isRecord } from "./canonical.js"
 import {
   collectionDecision,
   createBackend,
@@ -267,8 +267,10 @@ export async function importFile(
       if (snapshot !== undefined) {
         const scrubbed = await scrubSnapshotPurged(graph, snapshot)
         if (scrubbed.snapshot.blobs !== undefined) {
-          const config = loadConfig(env)
-          const store = new BlobStore(createBackend(config, env), blobLimitsFromEnv(env))
+          const store = graph.blobStore()
+          if (store === undefined) {
+            throw new Error("snapshot import requires a blob store")
+          }
           for (const blob of scrubbed.snapshot.blobs) {
             const meta = await store.put(
               new Uint8Array(Buffer.from(blob.data, "base64")),
@@ -694,7 +696,7 @@ export async function restoreFile(
       }
       const report = await graph.restoreSnapshot(effectiveSnapshot, {
         ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
-        request: { action: "restore", file },
+        request: { action: "restore", file, snapshot: canonicalDigest(effectiveSnapshot) },
       })
       process.stdout.write(
         `Restored ${file}: ${report.entitiesCreated} entities, ` +
@@ -901,7 +903,7 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
   let tls: ClientTls | undefined
   if ((certPath === undefined) !== (keyPath === undefined)) {
     throw new Error(
-      "repair --pull-replicas requires both NOONIEND_TLS_CERT and NOONIEND_TLS_KEY (or neither)",
+      "repair --pull-replicas requires both daemon.tls.cert and daemon.tls.key (or neither)",
     )
   }
   if (certPath !== undefined && keyPath !== undefined) {
@@ -923,7 +925,7 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
     if (address === undefined) {
       skipped.push({
         shard: node,
-        reason: "owner address is not in NOONIEND_PEERS (static node@host:port seeds)",
+        reason: "owner address is not in daemon.peers (static node@host:port seeds)",
       })
       continue
     }
@@ -1577,7 +1579,7 @@ export async function runCli(
             const referenced = new Set(await graph.referencedBlobs())
             if (config.backend === "file" && config.collect !== true) {
               throw new Error(
-                "blob gc refuses orphan collection on a daemon-less file store unless gc: true in the settings file declares this node the sole writer",
+                "blob gc refuses orphan collection on a file store unless gc: true in the settings file declares this node the sole writer",
               )
             }
             const removed = await store.collect(referenced, { dryRun: values["dry-run"] === true })

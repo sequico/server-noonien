@@ -4,7 +4,7 @@
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
 import { compactShard, importFile, pullCorruptReplicas, runCli } from "../src/cli.js"
 import { foldOperations } from "../src/graph/fold.js"
@@ -12,6 +12,7 @@ import { MemoryGraph } from "../src/graph/graph.js"
 import { loadSealingKey, SealedBackend } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
+import { MemoryBackend } from "../src/sync/memory.js"
 import { shardTypes } from "./support/gossip.js"
 import { createTempDirectory } from "./support/tmp.js"
 
@@ -236,6 +237,27 @@ describe("noonien write controls", () => {
     }
   })
 
+  it("refuses a changed snapshot under the same restore idempotency key", async () => {
+    const source = await tempDirectory()
+    const changedSource = await tempDirectory()
+    const target = await tempDirectory()
+    const sourceGraph = new MemoryGraph(new ShardLog(new FileBackend(source), "src"))
+    await sourceGraph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["first: value"] },
+    ])
+    const file = join(source, "snapshot.json")
+    await writeFile(file, JSON.stringify(await sourceGraph.snapshot()))
+    await runCliCaptured(["restore", file, "--idempotency-key", "restore-key"], env(target))
+    const changed = new MemoryGraph(new ShardLog(new FileBackend(changedSource), "other"))
+    await changed.createEntities([
+      { name: "Grace", entityType: "person", observations: ["second: value"] },
+    ])
+    await writeFile(file, JSON.stringify(await changed.snapshot()))
+    await expect(
+      runCliCaptured(["restore", file, "--idempotency-key", "restore-key"], env(target)),
+    ).rejects.toThrow(/different request payload/)
+  })
+
   it("refuses --dry-run on read-only blob and alias subcommands without writing", async () => {
     const directory = await tempDirectory()
     const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
@@ -263,7 +285,7 @@ describe("noonien write controls", () => {
     await writeFile(join(directory, "peer.jsonl"), "corrupt line\n")
     await expect(
       pullCorruptReplicas(env(directory, { NOONIEND_TLS_CERT: join(directory, "cert.pem") })),
-    ).rejects.toThrow(/both NOONIEND_TLS_CERT and NOONIEND_TLS_KEY/)
+    ).rejects.toThrow(/both daemon\.tls\.cert and daemon\.tls\.key/)
   })
 
   it("refuses --apply together with --dry-run before writing", async () => {
@@ -452,6 +474,48 @@ describe("noonien import", () => {
     await log.read()
     await log.append([{ type: "observation.delete", entityName: "Ada", content: "math" }])
   }
+
+  it("keeps snapshot blobs in the graph's own blob store on the memory backend", async () => {
+    const source = new MemoryGraph(new ShardLog(new MemoryBackend(), "src"))
+    await source.createEntities([
+      { name: "Ada", entityType: "person", observations: ["doc: report"] },
+    ])
+    const store = source.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("memory blob"), "text/plain", "note.txt")
+    await source.attachBlob({
+      entityName: "Ada",
+      content: "doc: report",
+      hash: blob.hash,
+      mime: blob.mime,
+      name: "note.txt",
+    })
+    const snapshot = await source.snapshot({
+      blobs: [
+        {
+          hash: blob.hash,
+          mime: blob.mime,
+          name: "note.txt",
+          data: Buffer.from("memory blob").toString("base64"),
+        },
+      ],
+    })
+    const directory = await tempDirectory()
+    const file = join(directory, "snapshot.json")
+    await writeFile(file, JSON.stringify(snapshot))
+    const restore = vi.spyOn(MemoryGraph.prototype, "restoreSnapshot")
+    try {
+      await importFile(file, env(directory, { NOONIEN_BACKEND: "memory" }))
+    } finally {
+      restore.mockRestore()
+    }
+    const imported = restore.mock.instances[0] as unknown as MemoryGraph | undefined
+    expect(imported).toBeDefined()
+    const stored = await imported?.blobStore()?.get(blob.hash)
+    expect(Buffer.from(stored?.bytes ?? []).toString("utf8")).toBe("memory blob")
+  })
 
   it("prunes the import shard on the way out", async () => {
     const directory = await tempDirectory()

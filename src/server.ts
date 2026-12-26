@@ -964,9 +964,12 @@ function registerMemoryToolDefinitions(
           }
           if (!existed) {
             const hashToDelete = meta.hash
-            currentAuthoringContext()?.rollbackActions?.push(() =>
-              store.delete(hashToDelete).then(() => undefined),
-            )
+            currentAuthoringContext()?.rollbackActions?.push(async () => {
+              const referenced = new Set(await graph.referencedBlobs())
+              if (!referenced.has(hashToDelete)) {
+                await store.delete(hashToDelete)
+              }
+            })
           }
         }
       } else {

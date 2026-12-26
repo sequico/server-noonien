@@ -177,7 +177,7 @@ export async function healthFor(
   const markers = backend === undefined ? new Map() : await readAllExportMarkers(backend)
   const lastVerified = latestVerifiedMarker(markers)
   const warnings: string[] = []
-  const migrationHint = legacySettingsMigrationHint(process.env)
+  const migrationHint = legacySettingsMigrationHint(graph.sourceEnv)
   if (migrationHint !== undefined) {
     warnings.push(migrationHint)
   }

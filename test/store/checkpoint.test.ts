@@ -8,9 +8,10 @@ import { afterEach, describe, expect, it } from "vitest"
 import { deserializeFold, serializeFold } from "../../src/graph/checkpoint.js"
 import { encodeOperation } from "../../src/graph/codec.js"
 import { foldOperations, foldState } from "../../src/graph/fold.js"
+import { purgeAckKey } from "../../src/graph/purge.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
 import { encodeHlc } from "../../src/graph/hlc.js"
-import { hlcPhysicalMs } from "../../src/graph/operations.js"
+import { hlcPhysicalMs, OperationSchema } from "../../src/graph/operations.js"
 import { healthFor } from "../../src/health.js"
 import { Metrics } from "../../src/metrics.js"
 import { CheckpointStore, decodeCheckpointPayload } from "../../src/store/checkpoint.js"
@@ -65,7 +66,7 @@ describe("F4 fold checkpoint", () => {
     expect(bytes[0]).toBe(0x1f)
     expect(bytes[1]).toBe(0x8b)
     const saved = await decodeCheckpointPayload(bytes)
-    expect(saved.schemaVersion).toBe(2)
+    expect(saved.schemaVersion).toBe(3)
     expect(saved.shards.map((shard) => shard.name)).toEqual(["n1.jsonl"])
     expect(saved.shards[0]?.appliedIds).toHaveLength(2)
 
@@ -128,6 +129,29 @@ describe("F4 fold checkpoint", () => {
     expect(metrics.snapshot()["noonien_mcp_folds_total"]).toBe(2)
   })
 
+  it("refolds incrementally once a partial transaction becomes complete", async () => {
+    const directory = await tempDirectory()
+    const backend = new FileBackend(directory)
+    const tx = { id: "tx-partial", count: 2 }
+    const create = OperationSchema.parse({
+      ...op({ type: "entity.create", name: "Ada", entityType: "person" }, { seq: 0 }),
+      tx: { ...tx, index: 0 },
+    })
+    const observation = OperationSchema.parse({
+      ...op({ type: "observation.add", entityName: "Ada", content: "role: analyst" }, { seq: 1 }),
+      tx: { ...tx, index: 1 },
+    })
+    await backend.append("n1.jsonl", `${encodeOperation(create)}\n`)
+    const { graph } = nodeGraph(directory, "n1")
+    expect((await graph.readGraph()).entities).toEqual([])
+    await backend.append("n1.jsonl", `${encodeOperation(observation)}\n`)
+    const complete = await graph.readGraph()
+    expect(complete.entities).toEqual([
+      { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+    ])
+    expect(complete).toEqual(foldOperations(await new ShardLog(backend, "n1").read()))
+  })
+
   it("rebuilds the whole fold after compaction and after purge markers", async () => {
     const directory = await tempDirectory()
     const { graph, log } = nodeGraph(directory, "n1")
@@ -173,12 +197,12 @@ describe("F4 fold checkpoint", () => {
     const old = nodeGraph(directory, "n1")
     expect(await old.graph.readGraph()).toEqual(expected)
     const repaired = await decodeCheckpointPayload(await readFile(file))
-    expect(repaired.schemaVersion).toBe(2)
+    expect(repaired.schemaVersion).toBe(3)
 
     await writeFile(file, "{not json")
     const corrupt = nodeGraph(directory, "n1")
     expect(await corrupt.graph.readGraph()).toEqual(expected)
-    expect(await decodeCheckpointPayload(await readFile(file))).toMatchObject({ schemaVersion: 2 })
+    expect(await decodeCheckpointPayload(await readFile(file))).toMatchObject({ schemaVersion: 3 })
 
     const object = await backend.getObject("state/n1/checkpoint.json")
     expect(object).toBeDefined()
@@ -247,6 +271,52 @@ describe("F4 fold checkpoint", () => {
     ).toThrow(/invalid purge ack blobs/)
   })
 
+  it("serializes idempotency records and validates the fold on inspection", async () => {
+    const recorded = OperationSchema.parse({
+      ...op({ type: "entity.create", name: "Ada", entityType: "person" }, { seq: 0 }),
+      idempotency: {
+        key: "k",
+        actor: "a",
+        scope: "s",
+        requestHash: "h",
+        result: { ok: true },
+        txId: "tx-1",
+        createdAt: T1,
+      },
+    })
+    const folded = foldState([recorded])
+    const saved = serializeFold(folded)
+    const restored = deserializeFold(JSON.parse(JSON.stringify(saved)))
+    expect(restored.idempotency.size).toBe(1)
+    expect([...restored.idempotency.values()][0]?.result).toEqual({ ok: true })
+
+    const directory = await tempDirectory()
+    const { graph } = nodeGraph(directory, "n1")
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }], {
+      idempotencyKey: "key-1",
+      request: { action: "create_entities", name: "Ada" },
+    })
+    const file = await checkpointFile(directory)
+    const raw = (await decodeCheckpointPayload(await readFile(file))) as unknown as Record<
+      string,
+      unknown
+    >
+    const fold = raw["fold"] as Record<string, unknown>
+    await writeFile(
+      file,
+      JSON.stringify({
+        ...raw,
+        fold: { ...fold, entities: [["Ada", { present: true, op: null }]] },
+      }),
+    )
+    const inspected = await new CheckpointStore(new FileBackend(directory), "n1").inspect([
+      { name: "n1.jsonl", token: "t", size: 1, generation: 0 },
+    ])
+    expect(inspected.exists).toBe(true)
+    expect(inspected.matches).toBe(false)
+    expect(inspected.reason).toBeDefined()
+  })
+
   it("keeps prototype-named shard sequences in purge acks", () => {
     const folded = foldState([
       op({
@@ -258,7 +328,7 @@ describe("F4 fold checkpoint", () => {
     ])
     const saved = JSON.parse(JSON.stringify(serializeFold(folded)))
     const restored = deserializeFold(saved)
-    const ack = restored.purgeAcks.get("m1\u0000n1")
+    const ack = restored.purgeAcks.get(purgeAckKey("m1", "n1"))
     expect(Object.hasOwn(ack?.shards ?? {}, "__proto__")).toBe(true)
     expect(ownValue(ack?.shards, "__proto__")).toBe(3)
   })

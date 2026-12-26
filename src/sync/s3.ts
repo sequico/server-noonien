@@ -227,20 +227,25 @@ export class S3Backend implements SyncBackend {
    */
   async listShardStats(): Promise<readonly { readonly name: string; readonly stat: ShardStat }[]> {
     const operations = await this.operations()
-    const entries: readonly S3ListEntry[] =
-      operations.listEntries !== undefined
-        ? await operations.listEntries(this.prefix)
-        : await Promise.all(
-            (await operations.list(this.prefix)).map(async (key) => {
-              const head = await operations.head(key)
-              return {
-                key,
-                version: head?.version ?? "",
-                size: head?.size ?? 0,
-                ...(head?.modifiedAt === undefined ? {} : { modifiedAt: head.modifiedAt }),
-              }
-            }),
-          )
+    let entries: readonly S3ListEntry[]
+    if (operations.listEntries !== undefined) {
+      entries = await operations.listEntries(this.prefix)
+    } else {
+      const listed: S3ListEntry[] = []
+      for (const key of await operations.list(this.prefix)) {
+        const head = await operations.head(key)
+        if (head === undefined) {
+          continue
+        }
+        listed.push({
+          key,
+          version: head.version,
+          size: head.size,
+          ...(head.modifiedAt === undefined ? {} : { modifiedAt: head.modifiedAt }),
+        })
+      }
+      entries = listed
+    }
     const shards: { name: string; stat: ShardStat }[] = []
     for (const entry of entries) {
       if (!entry.key.startsWith(this.prefix)) {

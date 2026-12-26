@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
+import { stealStaleHolderFile } from "../../src/file-lock.js"
 import { collectable } from "../../src/gossip/collection.js"
 import { decodeOperations, encodeOperation } from "../../src/graph/codec.js"
 import { foldOperations } from "../../src/graph/fold.js"
@@ -78,18 +79,24 @@ describe("store lock", () => {
     }
   })
 
-  it("steals a stale lock guard stamped ahead of the clock", async () => {
+  it("steals a stale lock guard but leaves one stamped ahead of the clock", async () => {
     const directory = await mkdtemp(join(tmpdir(), "noonien-lock-"))
     try {
       const locksDir = join(directory, LOCKS_DIRECTORY)
       await mkdir(locksDir, { recursive: true })
       const guard = join(locksDir, ".guard")
       await writeFile(guard, "stale-guard")
-      const future = new Date(Date.now() + 60_000)
-      await utimes(guard, future, future)
+      const past = new Date(Date.now() - 60_000)
+      await utimes(guard, past, past)
       const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
       expect(lock.mode).toBe("exclusive")
       await lock.release()
+      await mkdir(locksDir, { recursive: true })
+      await writeFile(guard, "future-guard")
+      const future = new Date(Date.now() + 60_000)
+      await utimes(guard, future, future)
+      expect(await stealStaleHolderFile(guard, 30_000)).toBe(false)
+      expect(await readFile(guard, "utf8")).toBe("future-guard")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

@@ -6,6 +6,7 @@ import { compareStrings } from "./canonical.js"
 import {
   type FoldState,
   foldState,
+  observationAttachmentKey,
   type ObservationMetadataView,
   survivingObservationSlots,
 } from "./graph/fold.js"
@@ -83,12 +84,14 @@ function emitAnnotation(
   entityName: string,
   content: string,
   entry: ObservationMetadataView | undefined,
+  stamp: { readonly at: string; readonly by: string } | undefined,
 ): void {
   if (hasAnnotation(entry)) {
     drafts.push(
       annotationDraft(entityName, content, {
         source: entry?.source,
         expiresAt: entry?.expiresAt,
+        ...(stamp === undefined ? {} : { at: stamp.at, by: stamp.by }),
       }),
     )
   }
@@ -101,7 +104,12 @@ function emitConfirmation(
   entry: ObservationMetadataView | undefined,
 ): void {
   if (entry?.confirmedAt !== undefined) {
-    drafts.push(confirmationDraft(entityName, content))
+    drafts.push(
+      confirmationDraft(entityName, content, {
+        at: entry.confirmedAt,
+        ...(entry.confirmedBy === undefined ? {} : { by: entry.confirmedBy }),
+      }),
+    )
   }
 }
 
@@ -110,9 +118,17 @@ function emitAttachments(
   entityName: string,
   content: string,
   entry: ObservationMetadataView | undefined,
+  targetState: FoldState,
 ): void {
+  const obsKey = observationContentKey(entityName, content)
   for (const attachment of entry?.attachments ?? []) {
-    drafts.push(attachmentDraft(entityName, content, attachment))
+    const record = targetState.attachments.get(observationAttachmentKey(obsKey, attachment.hash))
+    drafts.push(
+      attachmentDraft(entityName, content, {
+        ...attachment,
+        ...(record === undefined ? {} : { at: record.at, by: record.by }),
+      }),
+    )
   }
 }
 
@@ -122,12 +138,21 @@ function emitMetadataDiff(
   content: string,
   currentEntry: ObservationMetadataView | undefined,
   targetEntry: ObservationMetadataView | undefined,
+  targetState: FoldState,
 ): void {
+  const obsKey = observationContentKey(entityName, content)
   if (annotationOf(currentEntry) !== annotationOf(targetEntry)) {
     if (hasAnnotation(currentEntry)) {
       drafts.push(metadataClearDraft(entityName, content, "annotation"))
     }
-    emitAnnotation(drafts, entityName, content, targetEntry)
+    const annotation = targetState.annotations.get(obsKey)
+    emitAnnotation(
+      drafts,
+      entityName,
+      content,
+      targetEntry,
+      annotation === undefined ? undefined : { at: annotation.at, by: annotation.by },
+    )
   }
   if (confirmationOf(currentEntry) !== confirmationOf(targetEntry)) {
     if (currentEntry?.confirmedAt !== undefined) {
@@ -139,7 +164,7 @@ function emitMetadataDiff(
     if ((currentEntry?.attachments ?? []).length > 0) {
       drafts.push(metadataClearDraft(entityName, content, "attachment"))
     }
-    emitAttachments(drafts, entityName, content, targetEntry)
+    emitAttachments(drafts, entityName, content, targetEntry, targetState)
   }
 }
 
@@ -244,7 +269,7 @@ function graphInverseDrafts(
     ) {
       continue
     }
-    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry)
+    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry, stateAtTarget)
     elements.push(`metadata ${name}: ${content}`)
   }
   // Relations touching the entity.
@@ -522,7 +547,7 @@ export async function revertSession(
     ) {
       continue
     }
-    emitMetadataDiff(drafts, entityName, content, currentEntry, targetEntry)
+    emitMetadataDiff(drafts, entityName, content, currentEntry, targetEntry, targetState)
     elements.push(`metadata ${entityName}: ${content}`)
   }
   const seenSettleTargets = new Set<string>()

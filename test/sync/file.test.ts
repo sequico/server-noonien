@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { stealStaleHolderFile } from "../../src/file-lock.js"
 import { MemoryGraph } from "../../src/graph/graph.js"
 import { ShardLog } from "../../src/store/log.js"
 import { NO_SHARD } from "../../src/sync/backend.js"
@@ -95,19 +96,22 @@ describe("FileBackend", () => {
     expect(await backend.read("n1.jsonl")).toBe("a\nb\nc\n")
   })
 
-  it("steals a lock nobody refreshes, including one stamped ahead of the clock", async () => {
+  it("steals a stale lock nobody refreshes and leaves a future-stamped lock alone", async () => {
     const backend = new FileBackend(directory)
-    await writeFile(join(directory, "n1.jsonl.lock"), "held-by-someone-else")
+    const lockPath = join(directory, "n1.jsonl.lock")
+    await writeFile(lockPath, "held-by-someone-else")
     const stale = new Date(Date.now() - 60_000)
-    await utimes(join(directory, "n1.jsonl.lock"), stale, stale)
+    await utimes(lockPath, stale, stale)
     await backend.append("n1.jsonl", "after a stale lock\n")
-    // A lock replicated from a machine whose clock runs ahead is stale here too:
-    // waiting it out would stall every write on the shard for the whole deadline.
-    await writeFile(join(directory, "n1.jsonl.lock"), "held-by-a-clock-ahead")
+    // A future mtime can be a live holder whose clock runs ahead: stealing it would
+    // let two writers into the shard at once.
+    await writeFile(lockPath, "held-by-a-clock-ahead")
     const ahead = new Date(Date.now() + 60_000)
-    await utimes(join(directory, "n1.jsonl.lock"), ahead, ahead)
-    await backend.append("n1.jsonl", "after a future lock\n")
-    expect(await backend.read("n1.jsonl")).toBe("after a stale lock\nafter a future lock\n")
+    await utimes(lockPath, ahead, ahead)
+    expect(await stealStaleHolderFile(lockPath, 10_000)).toBe(false)
+    expect(existsSync(lockPath)).toBe(true)
+    expect(await backend.read("n1.jsonl")).toBe("after a stale lock\n")
+    await rm(lockPath)
   })
 
   it("does not take a lock a live holder is refreshing", async () => {

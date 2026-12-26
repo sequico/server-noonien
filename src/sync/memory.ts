@@ -87,26 +87,29 @@ export class MemoryBackend implements SyncBackend {
 
   async append(name: string, text: string, expected?: string): Promise<void> {
     assertShardName(name)
-    if (expected !== undefined && (await this.tokenOf(name)) !== expected) {
-      throw shardChanged(name)
-    }
     const key = this.key(name)
+    if (expected !== undefined) {
+      const current = this.root.objects.get(key)
+      const token = current === undefined ? NO_SHARD : String(this.root.versions.get(key) ?? 0)
+      if (token !== expected) {
+        throw shardChanged(name)
+      }
+    }
     const previous = this.root.objects.get(key)
     const added = Buffer.from(text, "utf8")
     const next = previous === undefined ? added : Buffer.concat([previous, added])
     this.write(key, next)
   }
 
-  private async tokenOf(name: string): Promise<string> {
-    return (await this.stat(name))?.token ?? NO_SHARD
-  }
-
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     assertShardName(name)
-    if ((await this.read(name)) !== expected) {
+    const key = this.key(name)
+    const current = this.root.objects.get(key)
+    const currentText = current === undefined ? undefined : Buffer.from(current).toString("utf8")
+    if (currentText !== expected) {
       throw shardChanged(name)
     }
-    this.write(this.key(name), Buffer.from(text, "utf8"))
+    this.write(key, Buffer.from(text, "utf8"))
   }
 
   private write(key: string, bytes: Uint8Array): void {

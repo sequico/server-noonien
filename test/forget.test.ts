@@ -14,7 +14,7 @@ import {
   forgetStatusFor,
 } from "../src/forget.js"
 import { MemoryGraph } from "../src/graph/graph.js"
-import { collectPurgeState } from "../src/graph/purge.js"
+import { collectPurgeState, purgeAckKey } from "../src/graph/purge.js"
 import { healthFor } from "../src/health.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
@@ -382,14 +382,14 @@ describe("F18 verified deletion and retention", () => {
     expect(await store.get(blob.hash)).toBeDefined()
     const firstAck = collectPurgeState(
       await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
-    ).acks.get(`${first.markerId}\u0000n1`)
+    ).acks.get(purgeAckKey(first.markerId, "n1"))
     expect(firstAck?.blobs).not.toContain(blob.hash)
 
     const second = await applyForget(env, [{ kind: "content", content: "secret: second" }])
     expect(await store.get(blob.hash)).toBeUndefined()
     const secondAck = collectPurgeState(
       await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
-    ).acks.get(`${second.markerId}\u0000n1`)
+    ).acks.get(purgeAckKey(second.markerId, "n1"))
     expect(secondAck?.blobs).toContain(blob.hash)
 
     await writeFile(

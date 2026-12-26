@@ -168,6 +168,74 @@ function sortRecords<T>(records: readonly T[]): T[] {
   )
 }
 
+function canonicalSnapshotTimestamp(value: string): string {
+  const parsed = parseIsoTimestamp(value)
+  return parsed === undefined ? value : new Date(parsed).toISOString()
+}
+
+function normalizeSnapshotMetadata(metadata: SnapshotMetadata): SnapshotMetadata {
+  return {
+    annotations: metadata.annotations.map((entry) => ({
+      ...entry,
+      at: canonicalSnapshotTimestamp(entry.at),
+    })),
+    confirmations: metadata.confirmations.map((entry) => ({
+      ...entry,
+      at: canonicalSnapshotTimestamp(entry.at),
+    })),
+    attachments: metadata.attachments.map((entry) => ({
+      ...entry,
+      at: canonicalSnapshotTimestamp(entry.at),
+    })),
+    clears: metadata.clears.map((entry) => ({
+      ...entry,
+      at: canonicalSnapshotTimestamp(entry.at),
+    })),
+    ...(metadata.aliases === undefined
+      ? {}
+      : {
+          aliases: metadata.aliases.map((entry) => ({
+            ...entry,
+            at: canonicalSnapshotTimestamp(entry.at),
+          })),
+        }),
+    ...(metadata.conflictSettles === undefined
+      ? {}
+      : {
+          conflictSettles: metadata.conflictSettles.map((entry) => ({
+            ...entry,
+            at: canonicalSnapshotTimestamp(entry.at),
+          })),
+        }),
+    ...(metadata.purgeMarkers === undefined
+      ? {}
+      : {
+          purgeMarkers: metadata.purgeMarkers.map((entry) => ({
+            ...entry,
+            createdAt: canonicalSnapshotTimestamp(entry.createdAt),
+            at: canonicalSnapshotTimestamp(entry.at),
+          })),
+        }),
+    ...(metadata.purgeRedactions === undefined
+      ? {}
+      : {
+          purgeRedactions: metadata.purgeRedactions.map((entry) => ({
+            ...entry,
+            ...(entry.on === undefined ? {} : { on: canonicalSnapshotTimestamp(entry.on) }),
+            at: canonicalSnapshotTimestamp(entry.at),
+          })),
+        }),
+    ...(metadata.purgeAcks === undefined
+      ? {}
+      : {
+          purgeAcks: metadata.purgeAcks.map((entry) => ({
+            ...entry,
+            at: canonicalSnapshotTimestamp(entry.at),
+          })),
+        }),
+  }
+}
+
 /** Build the snapshot metadata payload from a folded state (F15). */
 export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
   const present = new Map<string, Set<string>>()
@@ -271,7 +339,7 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
     at: record.at,
     by: record.by,
   }))
-  return {
+  return normalizeSnapshotMetadata({
     annotations: sortRecords(annotations),
     confirmations: sortRecords(confirmations),
     attachments: sortRecords(attachments),
@@ -281,7 +349,7 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
     purgeMarkers: sortRecords(purgeMarkers),
     purgeRedactions: sortRecords(purgeRedactions),
     purgeAcks: sortRecords(purgeAcks),
-  }
+  })
 }
 
 function canonicalGraph(graph: KnowledgeGraph): KnowledgeGraph {
@@ -301,7 +369,7 @@ function canonicalGraph(graph: KnowledgeGraph): KnowledgeGraph {
  * envelope identity/time/node and ephemeral leases.
  */
 export function snapshotFoldDigest(snapshot: Snapshot): string {
-  const metadata = snapshot.metadata
+  const metadata = normalizeSnapshotMetadata(snapshot.metadata)
   const canonical = {
     graph: canonicalGraph(snapshot.graph),
     metadata: {
@@ -770,6 +838,9 @@ export function planRestoreDrafts(
         observationsAdded += 1
       }
       continue
+    }
+    if (existing.entityType !== entity.entityType) {
+      drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
     }
     const currentCounts = new Map<string, number>()
     for (const content of existing.observations) {

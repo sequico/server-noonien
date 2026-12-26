@@ -25,7 +25,7 @@ export async function repairShards(
   options: { readonly lock?: boolean } = {},
 ): Promise<RepairReport> {
   const config = loadConfig(env)
-  const backend = createBackend(config, env)
+  const backend = createBackend(config, env, { allowUnsealed: true })
   if (config.backend === "file" && options.lock !== false) {
     // repair holds the shared lock like any mutating command
     const lock = await acquireStoreLock(config.directory, "shared")

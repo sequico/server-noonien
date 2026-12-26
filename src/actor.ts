@@ -23,6 +23,10 @@ export interface AuthoringContext {
   readonly signal?: AbortSignal
   /** F10: route warnings raised during an MCP request to that request's log channel. */
   readonly notice?: (level: "warning" | "error", message: string) => boolean
+  /** Internal: exposes a staged transaction only to the write turn that authored it. */
+  readonly stagedWrite?: { readonly log: object; readonly id: string }
+  /** Internal: this MCP call is a dry-run, so side effects and notifications stay silent. */
+  readonly dryRun?: boolean
 }
 
 const storage = new AsyncLocalStorage<AuthoringContext>()

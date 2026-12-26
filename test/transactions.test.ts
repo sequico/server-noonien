@@ -133,6 +133,32 @@ describe("v2 transactions", () => {
     expect(conflicts.idempotencyConflicts?.[0]?.losing.length).toBeGreaterThan(0)
   })
 
+  it("keeps staged transaction writes visible to the author and hidden from external reads", async () => {
+    const directory = await tempDirectory()
+    const graph = graphAt(directory)
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const write = graph.runWrite({}, async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      ])
+      expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+      entered()
+      await gate
+    })
+    await started
+    expect((await graph.readGraph()).entities).toEqual([])
+    release()
+    await write
+    expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+  })
+
   it("keeps v1 untagged operations convergent with v2 transactions", async () => {
     const directory = await tempDirectory()
     const log = new ShardLog(new FileBackend(directory), "v1")

@@ -65,14 +65,19 @@ export function loadSealingKey(path: string, source: NodeJS.ProcessEnv = process
   return { path: resolved, key, kid: sha256Hex(key).slice(0, 16) }
 }
 
-/** Seal a plain object body with the same format as the object layer. */
-export function sealText(key: SealingKey, text: string): string {
-  return sealBytes(key, Buffer.from(text, "utf8")).toString("utf8")
+/** AAD binding one sealed value to the key and its position (object key or shard name). */
+function sealAad(key: SealingKey, context: string, version: 1 | 2): Buffer {
+  return Buffer.from(version === 2 ? `${key.kid}\u0000${context}` : key.kid, "utf8")
 }
 
-/** Open a sealed object body, passing unsealed legacy text through unchanged. */
-export function openText(key: SealingKey, raw: string): string {
-  return openBytes(key, Buffer.from(raw, "utf8")).toString("utf8")
+/** Seal a plain object body with the same format as the object layer. */
+export function sealText(key: SealingKey, text: string, context = ""): string {
+  return sealBytes(key, Buffer.from(text, "utf8"), context).toString("utf8")
+}
+
+/** Open a sealed object body, refusing unsealed or wrongly positioned data. */
+export function openText(key: SealingKey, raw: string, context = ""): string {
+  return openBytes(key, Buffer.from(raw, "utf8"), context).toString("utf8")
 }
 
 interface SealedPayload {
@@ -81,55 +86,67 @@ interface SealedPayload {
   readonly data: Buffer
 }
 
-function encryptBytes(key: SealingKey, bytes: Uint8Array): SealedPayload {
+function encryptBytes(key: SealingKey, bytes: Uint8Array, context: string): SealedPayload {
   const iv = randomBytes(12)
   const cipher = createCipheriv("aes-256-gcm", key.key, iv)
-  cipher.setAAD(Buffer.from(key.kid, "utf8"))
+  cipher.setAAD(sealAad(key, context, 2))
   const data = Buffer.concat([cipher.update(bytes), cipher.final()])
   return { iv, tag: cipher.getAuthTag(), data }
 }
 
-function decryptBytes(key: SealingKey, iv: Buffer, tag: Buffer, data: Buffer): Buffer {
+function decryptBytes(
+  key: SealingKey,
+  iv: Buffer,
+  tag: Buffer,
+  data: Buffer,
+  context: string,
+  version: 1 | 2,
+): Buffer {
   const decipher = createDecipheriv("aes-256-gcm", key.key, iv)
-  decipher.setAAD(Buffer.from(key.kid, "utf8"))
+  decipher.setAAD(sealAad(key, context, version))
   decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(data), decipher.final()])
 }
 
-function sealBytes(key: SealingKey, bytes: Uint8Array): Buffer {
-  const sealed = encryptBytes(key, bytes)
+function sealBytes(key: SealingKey, bytes: Uint8Array, context: string): Buffer {
+  const sealed = encryptBytes(key, bytes, context)
   return Buffer.concat([
-    Buffer.from(`${OBJECT_MAGIC}${key.kid}\n`, "utf8"),
+    Buffer.from(`${OBJECT_MAGIC}${key.kid}\nv2\n`, "utf8"),
     Buffer.from(`${sealed.iv.toString("base64")}\n${sealed.tag.toString("base64")}\n`, "utf8"),
     Buffer.from(sealed.data.toString("base64"), "utf8"),
   ])
 }
 
-function openBytes(key: SealingKey, raw: Buffer): Buffer {
+function openBytes(key: SealingKey, raw: Buffer, context: string, allowUnsealed = false): Buffer {
   const text = raw.toString("utf8")
   if (!text.startsWith(OBJECT_MAGIC)) {
-    return raw
+    if (allowUnsealed) {
+      return raw
+    }
+    throw new Error("refusing unsealed object data while a sealing key is configured")
   }
   const lines = text.split("\n")
-  // magic, kid, iv, tag, ciphertext
+  // magic, kid, [v2], iv, tag, ciphertext
   const kid = lines[1] ?? ""
   if (kid !== key.kid) {
     throw new Error(
       `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(key.kid)}; wrong key`,
     )
   }
-  const iv = Buffer.from(lines[2] ?? "", "base64")
-  const tag = Buffer.from(lines[3] ?? "", "base64")
-  const data = Buffer.from(lines.slice(4).join(""), "base64")
+  const version: 1 | 2 = lines[2] === "v2" ? 2 : 1
+  const offset = version === 2 ? 3 : 2
+  const iv = Buffer.from(lines[offset] ?? "", "base64")
+  const tag = Buffer.from(lines[offset + 1] ?? "", "base64")
+  const data = Buffer.from(lines.slice(offset + 2).join(""), "base64")
   try {
-    return decryptBytes(key, iv, tag, data)
+    return decryptBytes(key, iv, tag, data, context, version)
   } catch {
     throw new Error(`sealed object cannot be decrypted with key ${JSON.stringify(key.kid)}`)
   }
 }
 
-function sealLine(key: SealingKey, line: string): string {
-  const sealed = encryptBytes(key, Buffer.from(line, "utf8"))
+function sealLine(key: SealingKey, line: string, context: string): string {
+  const sealed = encryptBytes(key, Buffer.from(line, "utf8"), context)
   return JSON.stringify({
     iv: sealed.iv.toString("base64"),
     tag: sealed.tag.toString("base64"),
@@ -137,7 +154,7 @@ function sealLine(key: SealingKey, line: string): string {
   })
 }
 
-function openLine(key: SealingKey, line: string): string {
+function openLine(key: SealingKey, line: string, context: string, version: 1 | 2): string {
   const parsed = JSON.parse(line) as { iv?: string; tag?: string; data?: string }
   if (
     typeof parsed.iv !== "string" ||
@@ -152,6 +169,8 @@ function openLine(key: SealingKey, line: string): string {
       Buffer.from(parsed.iv, "base64"),
       Buffer.from(parsed.tag, "base64"),
       Buffer.from(parsed.data, "base64"),
+      context,
+      version,
     ).toString("utf8")
   } catch {
     throw new Error(`sealed shard record cannot be decrypted with key ${JSON.stringify(key.kid)}`)
@@ -159,37 +178,43 @@ function openLine(key: SealingKey, line: string): string {
 }
 
 /** Seal plain shard JSONL text into the header-plus-sealed-records format. */
-export function sealShardText(key: SealingKey, plain: string): string {
+export function sealShardText(key: SealingKey, plain: string, context = ""): string {
   const lines = plain.split("\n").filter((line) => line.trim() !== "")
+  const header = `${SHARD_MAGIC},"kid":${JSON.stringify(key.kid)},"v":2}`
   if (lines.length === 0) {
-    return `${SHARD_MAGIC},"kid":${JSON.stringify(key.kid)}}\n`
+    return `${header}\n`
   }
-  return `${SHARD_MAGIC},"kid":${JSON.stringify(key.kid)}}\n${lines
-    .map((line) => sealLine(key, line))
-    .join("\n")}\n`
+  return `${header}\n${lines.map((line) => sealLine(key, line, context)).join("\n")}\n`
 }
 
-/** Open a shard; unsealed text passes through unchanged for a legacy/mixed area. */
-export function openShardText(key: SealingKey, raw: string): string {
+/** Open a sealed shard, refusing unsealed or wrongly positioned data. */
+export function openShardText(
+  key: SealingKey,
+  raw: string,
+  context = "",
+  allowUnsealed = false,
+): string {
   if (!raw.startsWith(SHARD_MAGIC)) {
-    // Accepting unsealed legacy lines lets a store be sealed on first write while
-    // operators run `reseal`; a sealed record with another kid still fails loudly.
-    return raw
+    if (allowUnsealed) {
+      return raw
+    }
+    throw new Error("refusing unsealed shard data while a sealing key is configured")
   }
   const lines = raw.split("\n")
-  const header = JSON.parse(lines[0] ?? "{}") as { kid?: string }
+  const header = JSON.parse(lines[0] ?? "{}") as { kid?: string; v?: unknown }
   if (header.kid !== key.kid) {
     throw new Error(
       `sealed shard uses key id ${JSON.stringify(header.kid)} but the configured key is ${JSON.stringify(key.kid)}; wrong key`,
     )
   }
+  const version: 1 | 2 = header.v === 2 ? 2 : 1
   const plainLines: string[] = []
   for (let index = 1; index < lines.length; index += 1) {
     const line = lines[index]
     if (line === undefined || line.trim() === "") {
       continue
     }
-    plainLines.push(openLine(key, line))
+    plainLines.push(openLine(key, line, context, version))
   }
   return plainLines.length === 0 ? "" : `${plainLines.join("\n")}\n`
 }
@@ -224,20 +249,21 @@ export function resealObjectText(
   oldKey: SealingKey,
   nextKey: SealingKey,
   raw: string,
+  context = "",
 ): { readonly text: string; readonly changed: boolean } {
   const kid = sealedObjectKid(Buffer.from(raw, "utf8"))
   if (kid === nextKey.kid) {
     return { text: raw, changed: false }
   }
   if (kid === undefined) {
-    return { text: sealText(nextKey, raw), changed: true }
+    return { text: sealText(nextKey, raw, context), changed: true }
   }
   if (kid !== oldKey.kid) {
     throw new Error(
       `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(oldKey.kid)}; wrong key`,
     )
   }
-  return { text: sealText(nextKey, openText(oldKey, raw)), changed: true }
+  return { text: sealText(nextKey, openText(oldKey, raw, context), context), changed: true }
 }
 
 /** A SyncBackend wrapper that seals shards and object bytes at rest (F13). */
@@ -245,15 +271,23 @@ export class SealedBackend implements SyncBackend {
   readonly kind: SyncBackend["kind"]
   private readonly raw: SyncBackend
   private readonly key: SealingKey
+  private readonly allowUnsealed: boolean
 
-  constructor(raw: SyncBackend, key: SealingKey) {
+  constructor(
+    raw: SyncBackend,
+    key: SealingKey,
+    options: { readonly allowUnsealed?: boolean } = {},
+  ) {
     this.raw = raw
     this.kind = raw.kind
     this.key = key
+    this.allowUnsealed = options.allowUnsealed === true
   }
 
   scoped(scope: string): SyncBackend {
-    return new SealedBackend(this.raw.scoped(scope), this.key)
+    return new SealedBackend(this.raw.scoped(scope), this.key, {
+      allowUnsealed: this.allowUnsealed,
+    })
   }
 
   async list(): Promise<string[]> {
@@ -265,7 +299,7 @@ export class SealedBackend implements SyncBackend {
     if (text === undefined) {
       return undefined
     }
-    return openShardText(this.key, text)
+    return openShardText(this.key, text, name, this.allowUnsealed)
   }
 
   async stat(name: string): Promise<ShardStat | undefined> {
@@ -280,8 +314,11 @@ export class SealedBackend implements SyncBackend {
       if (expected !== undefined && expected !== currentToken) {
         throw new ShardChangedError(name)
       }
-      const existingPlain = existingRaw === undefined ? "" : openShardText(this.key, existingRaw)
-      const sealed = sealShardText(this.key, `${existingPlain}${text}`)
+      const existingPlain =
+        existingRaw === undefined
+          ? ""
+          : openShardText(this.key, existingRaw, name, this.allowUnsealed)
+      const sealed = sealShardText(this.key, `${existingPlain}${text}`, name)
       try {
         await this.raw.replace(name, sealed, existingRaw)
         return
@@ -297,11 +334,13 @@ export class SealedBackend implements SyncBackend {
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     const existingRaw = await this.raw.read(name)
     const currentPlain =
-      existingRaw === undefined ? undefined : openShardText(this.key, existingRaw)
+      existingRaw === undefined
+        ? undefined
+        : openShardText(this.key, existingRaw, name, this.allowUnsealed)
     if (currentPlain !== expected) {
       throw new ShardChangedError(name)
     }
-    const sealed = sealShardText(this.key, text)
+    const sealed = sealShardText(this.key, text, name)
     await this.raw.replace(name, sealed, existingRaw)
   }
 
@@ -310,7 +349,7 @@ export class SealedBackend implements SyncBackend {
     if (object === undefined) {
       return undefined
     }
-    const plain = openBytes(this.key, Buffer.from(object.bytes))
+    const plain = openBytes(this.key, Buffer.from(object.bytes), key, this.allowUnsealed)
     return {
       ...object,
       bytes: new Uint8Array(plain),
@@ -328,7 +367,7 @@ export class SealedBackend implements SyncBackend {
     expected: string | undefined,
   ): Promise<void> {
     const plain = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes)
-    const sealed = sealBytes(this.key, plain)
+    const sealed = sealBytes(this.key, plain, key)
     await this.raw.putObject(key, new Uint8Array(sealed), expected)
   }
 
@@ -358,13 +397,13 @@ export class SealedBackend implements SyncBackend {
       if (kid === undefined) {
         plain = rawText
       } else if (kid === this.key.kid) {
-        plain = openShardText(this.key, rawText)
+        plain = openShardText(this.key, rawText, shard)
       } else {
         throw new Error(
           `sealed shard uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
         )
       }
-      await this.raw.replace(shard, sealShardText(next, plain), rawText)
+      await this.raw.replace(shard, sealShardText(next, plain, shard), rawText)
       shards += 1
     }
     const seen = new Set<string>()
@@ -387,13 +426,13 @@ export class SealedBackend implements SyncBackend {
         if (kid === undefined) {
           plain = rawBytes
         } else if (kid === this.key.kid) {
-          plain = openBytes(this.key, rawBytes)
+          plain = openBytes(this.key, rawBytes, info.key)
         } else {
           throw new Error(
             `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
           )
         }
-        const sealed = sealBytes(next, plain)
+        const sealed = sealBytes(next, plain, info.key)
         await this.raw.putObject(info.key, new Uint8Array(sealed), object.token)
         objects += 1
       }

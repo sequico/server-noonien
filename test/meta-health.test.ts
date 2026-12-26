@@ -9,11 +9,13 @@ import { withAuthoringContext } from "../src/actor.js"
 import { auditTrail } from "../src/audit.js"
 import { createMemoryGraph } from "../src/config.js"
 import { readAllExportMarkers } from "../src/export-store.js"
+import { PeerKnowledge, peersPath } from "../src/gossip/knowledge.js"
 import { MemoryGraph } from "../src/graph/graph.js"
 import { compareOperations } from "../src/graph/operations.js"
 import { healthFor } from "../src/health.js"
 import { startHttpServer } from "../src/http.js"
 import { defaultLocalStateFile, storeId } from "../src/local-state.js"
+import { loadSealingKey } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { MemoryBackend } from "../src/sync/memory.js"
@@ -331,10 +333,9 @@ describe("F16/F21/F22 metadata and health surfaces", () => {
     await mkdir(store, { recursive: true })
     const keyFile = join(home, "key")
     await writeFile(keyFile, Buffer.alloc(32, 7).toString("base64"))
-    await writeFile(
-      join(store, ".nooniend-peers.json"),
-      JSON.stringify({ peer1: { lastSeen: 1, shards: {}, capabilities: ["v1"] } }),
-    )
+    const knowledge = await PeerKnowledge.load(peersPath(store), loadSealingKey(keyFile))
+    knowledge.record("peer1", new Map(), 1, { capabilities: ["v1"] })
+    await knowledge.save()
     const env = {
       HOME: home,
       NOONIEN_CONFIG_FILE: "",

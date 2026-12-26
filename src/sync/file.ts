@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto"
 import type { Dirent, Stats } from "node:fs"
 import {
   type FileHandle,
+  link,
   mkdir,
   open,
   readdir,
@@ -176,14 +177,26 @@ export class FileBackend implements SyncBackend {
 
   async getObject(key: string): Promise<ObjectRead | undefined> {
     const path = this.objectPath(key)
+    let handle: FileHandle
     try {
-      const bytes = await readFile(path)
-      return { bytes: new Uint8Array(bytes), ...objectStatOf(await stat(path)) }
+      handle = await open(path, "r")
     } catch (error) {
       if (isNotFound(error)) {
         return undefined
       }
       throw error
+    }
+    try {
+      const info = await handle.stat()
+      const bytes = await handle.readFile()
+      return { bytes: new Uint8Array(bytes), ...objectStatOf(info) }
+    } catch (error) {
+      if (isNotFound(error)) {
+        return undefined
+      }
+      throw error
+    } finally {
+      await handle.close()
     }
   }
 
@@ -200,20 +213,25 @@ export class FileBackend implements SyncBackend {
     const data = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes
     await mkdir(dirname(path), { recursive: true })
     if (expected === undefined) {
-      let handle: FileHandle
+      const temp = join(dirname(path), `.noonien-${randomBytes(8).toString("hex")}.tmp`)
       try {
-        handle = await open(path, "wx")
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-          throw objectChanged(key)
+        const handle = await open(temp, "w")
+        try {
+          await handle.writeFile(data)
+          await handle.sync()
+        } finally {
+          await handle.close()
         }
-        throw error
-      }
-      try {
-        await handle.writeFile(data)
-        await handle.sync()
+        try {
+          await link(temp, path)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw objectChanged(key)
+          }
+          throw error
+        }
       } finally {
-        await handle.close()
+        await unlink(temp).catch(() => undefined)
       }
       return
     }

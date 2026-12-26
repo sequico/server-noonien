@@ -21,7 +21,7 @@ export const DEFAULT_BLOB_GRACE_MS = 24 * 60 * 60 * 1000
 
 const BLOB_HASH = /^[0-9a-f]{64}$/
 
-function isBlobHash(hash: string): boolean {
+export function isBlobHash(hash: string): boolean {
   return BLOB_HASH.test(hash)
 }
 
@@ -90,8 +90,8 @@ export class BlobStore {
     this.limits = limits
   }
 
-  /** Store bytes by their SHA-256; the same bytes are stored once. Returns metadata. */
-  async put(bytes: Uint8Array, mime: string, name?: string): Promise<BlobMeta> {
+  /** Validate and describe bytes without writing them to the backend. */
+  prepare(bytes: Uint8Array, mime: string, name?: string): BlobMeta {
     if (bytes.byteLength > this.limits.maxBytes) {
       throw new Error(
         `blob exceeds the size limit of ${this.limits.maxBytes} bytes (${bytes.byteLength} bytes)`,
@@ -105,7 +105,18 @@ export class BlobStore {
         `blob mime type ${JSON.stringify(mime)} is not allowed; allowed: ${this.limits.allowedMime.join(", ")}`,
       )
     }
-    const hash = sha256Hex(bytes)
+    return {
+      hash: sha256Hex(bytes),
+      mime,
+      size: bytes.byteLength,
+      ...(name === undefined ? {} : { name }),
+    }
+  }
+
+  /** Store bytes by their SHA-256; the same bytes are stored once. Returns metadata. */
+  async put(bytes: Uint8Array, mime: string, name?: string): Promise<BlobMeta> {
+    const meta = this.prepare(bytes, mime, name)
+    const hash = meta.hash
     const existing = await this.backend.statObject(blobKey(hash))
     if (existing === undefined) {
       await this.backend.putObject(blobKey(hash), bytes, undefined).catch(async (error) => {
@@ -123,12 +134,6 @@ export class BlobStore {
       if (read === undefined) {
         throw new Error(`blob ${hash} disappeared during verification`)
       }
-    }
-    const meta: BlobMeta = {
-      hash,
-      mime,
-      size: bytes.byteLength,
-      ...(name === undefined ? {} : { name }),
     }
     await writeJsonObject(this.backend, blobMetaKey(hash), meta)
     return meta
@@ -245,6 +250,9 @@ export class BlobStore {
   }
 
   async delete(hash: string): Promise<boolean> {
+    if (!isBlobHash(hash)) {
+      throw new Error(`malformed blob hash ${JSON.stringify(hash)}`)
+    }
     const info = await this.backend.statObject(blobKey(hash))
     if (info === undefined) {
       return false

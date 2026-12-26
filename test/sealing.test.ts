@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { ReplicaStore } from "../src/gossip/replica.js"
 import { MemoryGraph } from "../src/graph/graph.js"
-import { loadSealingKey, SealedBackend, sealShardText } from "../src/sealing.js"
+import { loadSealingKey, openText, SealedBackend, sealShardText, sealText } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { createTempDirectory } from "./support/tmp.js"
@@ -54,6 +54,30 @@ describe("F13 encryption at rest", () => {
     await expect(new ShardLog(wrongBackend, "n1").read()).rejects.toThrow(/wrong key/)
   })
 
+  it("refuses plaintext downgrade and ciphertext swapped between positions", async () => {
+    const directory = await tempDirectory()
+    const storeDir = join(directory, "store")
+    const key = loadSealingKey(await keyFile(directory, "key.txt", "e"))
+    const raw = new FileBackend(storeDir)
+    const sealed = new SealedBackend(raw, key)
+    const bytes = new TextEncoder().encode("payload")
+    await sealed.putObject("blobs/a", bytes, undefined)
+    await sealed.putObject("blobs/b", bytes, undefined)
+    const a = await raw.getObject("blobs/a")
+    const b = await raw.getObject("blobs/b")
+    expect(a).toBeDefined()
+    expect(b).toBeDefined()
+    if (a !== undefined && b !== undefined) {
+      await raw.putObject("blobs/a", b.bytes, a.token)
+    }
+    await expect(sealed.getObject("blobs/a")).rejects.toThrow(/cannot be decrypted/)
+    const keyed = sealText(key, "secret", "state/a")
+    expect(openText(key, keyed, "state/a")).toBe("secret")
+    await expect(async () => openText(key, keyed, "state/b")).rejects.toThrow(/cannot be decrypted/)
+    await raw.putObject("n1.jsonl", "plain words\n", undefined)
+    await expect(new ShardLog(sealed, "n1").read()).rejects.toThrow(/unsealed/)
+  })
+
   it("encrypts binary objects, checkpoints and replica reads, and reseals idempotently", async () => {
     const directory = await tempDirectory()
     const storeDir = join(directory, "store")
@@ -86,7 +110,7 @@ describe("F13 encryption at rest", () => {
     // Simulate an interrupted rotation: one shard is already under the new key.
     const rawShard = (await raw.read("n1.jsonl")) as string
     const plaintext = "entity line\n"
-    await raw.replace("n1.jsonl", sealShardText(newKey, plaintext), rawShard)
+    await raw.replace("n1.jsonl", sealShardText(newKey, plaintext, "n1.jsonl"), rawShard)
     const rotated = await sealed.reseal(newKey)
     expect(rotated.shards).toBeGreaterThanOrEqual(1)
     expect(rotated.objects).toBeGreaterThanOrEqual(2)

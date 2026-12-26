@@ -62,11 +62,11 @@ export function relationDigestValue(from: string, to: string, relationType: stri
 
 /** The folded ack and redaction map keys, shared with checkpoint and snapshot code. */
 export function purgeAckKey(markerId: string, ackingNode: string): string {
-  return `${markerId}\u0000${ackingNode}`
+  return JSON.stringify(["purge-ack", markerId, ackingNode])
 }
 
 export function purgeRedactionKey(markerId: string, targetOpId: string): string {
-  return `${markerId}\u0000${targetOpId}`
+  return JSON.stringify(["purge-redaction", markerId, targetOpId])
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: digest extraction branches over every operation type and target kind
@@ -289,7 +289,7 @@ export function visibleOperations(
 export function collectPurgeState(ops: readonly Operation[]): PurgeState {
   const markers = new Map<string, PurgeMarkerRecord>()
   const acks = new Map<string, PurgeAckRecord>()
-  for (const op of ops) {
+  for (const op of completeTransactionOperations(ops)) {
     if (op.type === "purge.marker") {
       const order = stampOf(op)
       const existing = markers.get(op.markerId)

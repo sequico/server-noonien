@@ -4,7 +4,7 @@
 
 import { randomBytes, randomUUID } from "node:crypto"
 import { cliActor, currentAuthoringContext, withAuthoringContext } from "./actor.js"
-import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "./blobs.js"
+import { BlobStore, blobLimitsFromEnv, isBlobHash, referencedBlobHashes } from "./blobs.js"
 import { createBackend, loadConfig } from "./config.js"
 import { nonEmptyTrimmed } from "./env.js"
 import { readAllExportMarkers } from "./export-store.js"
@@ -200,12 +200,17 @@ async function ownShardFrontiers(
   skipDaemon: boolean,
 ): Promise<Record<string, number>> {
   const ownShards = shardSequences()
-  for (const shard of await backend.list()) {
+  const shardNames = await backend.list()
+  if (!shardNames.some((shard) => isPurgeOwnShard(nodeId, shard, skipDaemon))) {
+    return ownShards
+  }
+  const ops = await readAllShardOperations(backend)
+  for (const shard of shardNames) {
     if (!isPurgeOwnShard(nodeId, shard, skipDaemon)) {
       continue
     }
     const stem = nodeOfShard(shard)
-    ownShards[stem] = shardFrontier(await new ShardLog(backend, stem).read(), stem)
+    ownShards[stem] = shardFrontier(ops, stem)
   }
   return ownShards
 }
@@ -218,7 +223,7 @@ async function eraseUnreferencedBlobs(
 ): Promise<string[]> {
   const erased: string[] = []
   for (const hash of candidates) {
-    if (referenced.has(hash)) {
+    if (!isBlobHash(hash) || referenced.has(hash)) {
       continue
     }
     await blobStore.delete(hash).catch(() => false)
@@ -466,7 +471,7 @@ export async function applyForget(
     const erasedBlobs = localBlobCollection
       ? await blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
       : config.backend === "s3"
-        ? await blobStore.collect(referenced, { now: Date.parse(now) }).catch(() => [])
+        ? await blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
         : []
     const ackDraft: OperationDraft = {
       type: "purge.ack",
@@ -568,13 +573,11 @@ export async function applyPendingPurgeMarkers(
     !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
   const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
   const ownShards = shardSequences()
-  const remainingOps: Operation[] = []
+  const remainingOps = await readAllShardOperations(backend)
   for (const shard of await backend.list()) {
-    const stem = nodeOfShard(shard)
-    const shardOps = await new ShardLog(backend, stem).read()
-    remainingOps.push(...shardOps)
     if (isPurgeOwnShard(config.nodeId, shard, true)) {
-      ownShards[stem] = shardFrontier(shardOps, stem)
+      const stem = nodeOfShard(shard)
+      ownShards[stem] = shardFrontier(remainingOps, stem)
     }
   }
   const purgeAfter = collectPurgeState(remainingOps)

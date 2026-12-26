@@ -199,6 +199,44 @@ describe("F34 revert, undo and operation sessions", () => {
     expect(revertOps.length).toBeGreaterThan(0)
   })
 
+  it("restores logical confirmation stamps and is idempotent on repeat", async () => {
+    const graph = newGraph()
+    await inSession("base", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      ])
+      await graph.appendDrafts([
+        {
+          type: "observation.confirm",
+          entityName: "Ada",
+          content: "role: analyst",
+          at: "2026-01-01T00:00:00.000Z",
+          by: "alice",
+        },
+      ])
+    })
+    await inSession("change", async () => {
+      await graph.appendDrafts([
+        {
+          type: "observation.confirm",
+          entityName: "Ada",
+          content: "role: analyst",
+          at: "2026-02-01T00:00:00.000Z",
+          by: "bob",
+        },
+      ])
+    })
+    const first = await inSession("reverter", () => revertSession(graph, "change", { apply: true }))
+    expect(first.applied).toBe(true)
+    const metadata = await graph.metadata()
+    expect(metadata.observations.get("Ada")?.get("role: analyst")).toMatchObject({
+      confirmedAt: "2026-01-01T00:00:00.000Z",
+      confirmedBy: "alice",
+    })
+    const dry = await inSession("reverter", () => revertSession(graph, "change", { apply: false }))
+    expect(dry.changed).toBe(false)
+  })
+
   it("emits each inverse relation, alias and settle draft once per session revert", async () => {
     const graph = newGraph()
     await inSession("base", async () => {

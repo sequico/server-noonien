@@ -79,6 +79,8 @@ export interface OperationLog {
   read(): Promise<Operation[]>
   /** Per-shard snapshots when the log can expose them (the F4 incremental fold). */
   snapshots?(): Promise<ShardSnapshot[]>
+  /** True while this log holds staged operations visible to the current write turn. */
+  hasStagedTransaction?(): boolean
   /** Stamp the drafts as this node and append them to the node's own shard. */
   append(drafts: readonly OperationDraft[]): Promise<void>
   /** Rewrite the local shard, keeping only the operations no later one shadows. */
@@ -530,6 +532,21 @@ export class ShardLog implements OperationLog {
     return shardFileName(this.nodeId)
   }
 
+  /** True only inside the write turn that staged the pending transaction. */
+  private stagedVisible(): boolean {
+    const staged = this.stagedTransaction
+    if (staged === undefined) {
+      return false
+    }
+    const scope = currentAuthoringContext()?.stagedWrite
+    return scope !== undefined && scope.log === this && scope.id === staged.id
+  }
+
+  /** True while the current turn can see staged operations on this log. */
+  hasStagedTransaction(): boolean {
+    return this.stagedVisible()
+  }
+
   /** The store backend this log reads and writes (used for scope config and derived files). */
   get storeBackend(): SyncBackend {
     return this.backend
@@ -641,7 +658,7 @@ export class ShardLog implements OperationLog {
 
   async read(): Promise<Operation[]> {
     const stats = await this.shardStats()
-    const staged = this.stagedTransaction?.ops ?? []
+    const staged = this.stagedVisible() ? (this.stagedTransaction?.ops ?? []) : []
     const stagedSignature =
       staged.length === 0 ? "" : `\u0002${staged.length}:${staged[staged.length - 1]?.id ?? ""}`
     const signature =
@@ -651,7 +668,7 @@ export class ShardLog implements OperationLog {
       return this.merged
     }
 
-    const { scan, ops, live } = await this.collect(stats)
+    const { scan, ops, live } = await this.collect(stats, staged)
     for (const name of [...this.shardOps.keys()]) {
       if (!live.has(name)) {
         this.shardOps.delete(name)
@@ -712,6 +729,7 @@ export class ShardLog implements OperationLog {
   /** Decode every shard (reusing the cache) and merge it into one operation set. */
   private async collect(
     stats: readonly { name: string; token: string; size: number }[],
+    staged: readonly Operation[] = [],
   ): Promise<{ scan: Scan; ops: Operation[]; live: Set<string> }> {
     const scan: Scan = { highestSequence: -1 }
     const byId = new Map<string, Operation>()
@@ -730,7 +748,7 @@ export class ShardLog implements OperationLog {
         mergeUnique(byId, shard.name, op)
       }
     }
-    for (const op of this.stagedTransaction?.ops ?? []) {
+    for (const op of staged) {
       mergeUnique(byId, this.shardName, op)
     }
     return { scan, ops: [...byId.values()], live }
@@ -1082,7 +1100,13 @@ export class ShardLog implements OperationLog {
         if (dropped.size === 0) {
           return 0
         }
-        const kept = reconcileTransactionTags(all.filter((op) => !dropped.has(op)))
+        const incompleteKeys = new Set(incompleteTransactionGroups(all).map((group) => group.key))
+        const kept = reconcileTransactionTags(
+          all.filter((op) => !dropped.has(op)),
+          {
+            preserveIncomplete: incompleteKeys,
+          },
+        )
         const seq = this.nextSequenceFor(all)
         const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(all) + 1 }, seq)
         const rewritten = [...kept, meta]
@@ -1259,17 +1283,17 @@ export class ShardLog implements OperationLog {
     if (own.length === 0) {
       return { before: all.length, after: all.length, frozen: 0, dropped: 0 }
     }
-    const incompleteIds = new Set(
-      incompleteTransactionGroups(all).flatMap((group) => group.ops.map((op) => op.id)),
-    )
+    const incompleteGroups = incompleteTransactionGroups(all)
+    const incompleteIds = new Set(incompleteGroups.flatMap((group) => group.ops.map((op) => op.id)))
+    const incompleteKeys = new Set(incompleteGroups.map((group) => group.key))
     const merged = completeTransactionOperations(await this.read())
     const index = buildIndex(merged)
     const plan = collectionPlan(merged, this.nodeId, collection)
     const keptOwn = own.filter((op) => incompleteIds.has(op.id) || keep(op, index, plan))
-    const kept = reconcileTransactionTags([
-      ...all.filter((op) => op.node !== this.nodeId && op.type !== "shard.compact"),
-      ...keptOwn,
-    ])
+    const kept = reconcileTransactionTags(
+      [...all.filter((op) => op.node !== this.nodeId && op.type !== "shard.compact"), ...keptOwn],
+      { preserveIncomplete: incompleteKeys },
+    )
     // Nothing of ours was dropped: leave the shard (and its generation) untouched.
     if (skipIfUnchanged && keptOwn.length === own.length) {
       return { before: all.length, after: all.length, frozen: plan.frozen, dropped: 0 }
@@ -1292,9 +1316,10 @@ export class ShardLog implements OperationLog {
 
 /** Read every shard in a store through the regular shard log decoder. */
 export async function readAllShardOperations(backend: SyncBackend): Promise<Operation[]> {
-  const ops: Operation[] = []
-  for (const shard of await backend.list()) {
-    ops.push(...(await new ShardLog(backend, nodeOfShard(shard)).read()))
+  const shards = await backend.list()
+  const first = shards[0]
+  if (first === undefined) {
+    return []
   }
-  return ops
+  return new ShardLog(backend, nodeOfShard(first)).read()
 }

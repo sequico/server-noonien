@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { randomUUID } from "node:crypto"
-import { currentAuthoringContext, type OperationActor } from "../actor.js"
+import { currentAuthoringContext, type OperationActor, withAuthoringContext } from "../actor.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
 import { canonicalDigest, compareStrings } from "../canonical.js"
 import { describe, warn } from "../diagnostics.js"
@@ -30,7 +30,13 @@ import type {
   MetadataView,
   ObservationMetadataView,
 } from "./fold.js"
-import { findIdempotencyConflicts, foldOperations, foldOperationsAt, foldState } from "./fold.js"
+import {
+  findIdempotencyConflicts,
+  foldOperations,
+  foldOperationsAt,
+  foldState,
+  observationAttachmentKey,
+} from "./fold.js"
 import type { IdempotencyRecord, Operation, OperationDraft, Stamp } from "./operations.js"
 import {
   annotationDraft,
@@ -56,7 +62,12 @@ import {
   observationMatches,
   observationSnippet,
 } from "./search.js"
-import { idempotencyRecordKey } from "./transactions.js"
+import {
+  idempotencyRecordKey,
+  incompleteTransactionGroups,
+  transactionGroupKey,
+  transactionGroups,
+} from "./transactions.js"
 import { compareRelation, type Entity, type KnowledgeGraph, type Relation } from "./types.js"
 
 export interface ObservationInput {
@@ -559,6 +570,8 @@ export interface ReviewResult {
 export interface MemoryGraphOptions {
   /** The deployment environment (scope, node, config) for health and about reads. */
   readonly env?: NodeJS.ProcessEnv | undefined
+  /** The original source environment before settings resolution, for migration hints. */
+  readonly sourceEnv?: NodeJS.ProcessEnv | undefined
   /** The scope name this graph works in. */
   readonly scope?: string | undefined
   /** Compact the local shard after this many appended operations (0 disables the count). */
@@ -592,6 +605,29 @@ interface FoldCache {
   readonly shards: Map<string, ShardFoldState>
   /** True when no shard has changed since the last graph computation. */
   readonly shardOps: Map<string, readonly Operation[]>
+  /** False when incomplete transactions or purge operations require a full re-fold on change. */
+  readonly incrementalSafe: boolean
+}
+
+/** Whether an operation set can be extended incrementally without re-folding transactions/purge. */
+function incrementalFoldSafe(ops: Iterable<Operation>): boolean {
+  const list = Array.isArray(ops) ? (ops as readonly Operation[]) : [...ops]
+  return (
+    incompleteTransactionGroups(list).length === 0 &&
+    !list.some((op) => op.type === "purge.marker" || op.type === "purge.ack")
+  )
+}
+
+function snapshotOperations(snapshots: readonly ShardSnapshot[]): Generator<Operation> {
+  return (function* () {
+    for (const snapshot of snapshots) {
+      yield* snapshot.ops
+    }
+  })()
+}
+
+function snapshotsIncrementallySafe(snapshots: readonly ShardSnapshot[]): boolean {
+  return incrementalFoldSafe(snapshotOperations(snapshots))
 }
 
 /**
@@ -1011,6 +1047,7 @@ export class MemoryGraph {
   >()
   private readonly checkpoint: CheckpointStore | undefined
   private envOption: NodeJS.ProcessEnv | undefined
+  private sourceEnvOption: NodeJS.ProcessEnv | undefined
   private readonly scopeOption: string
   private activeWrite:
     | {
@@ -1029,6 +1066,7 @@ export class MemoryGraph {
     this.collection = options.collection
     this.checkpoint = options.checkpoint
     this.envOption = options.env
+    this.sourceEnvOption = options.sourceEnv
     this.scopeOption = options.scope ?? "default"
   }
 
@@ -1037,9 +1075,17 @@ export class MemoryGraph {
     return this.envOption ?? process.env
   }
 
+  /** Original source environment, for settings migration warnings. */
+  get sourceEnv(): NodeJS.ProcessEnv {
+    return this.sourceEnvOption ?? process.env
+  }
+
   /** Adopt reloaded environment policy (retention, blob limits) without rebuilding the graph. */
-  updateEnvironment(env: NodeJS.ProcessEnv): void {
+  updateEnvironment(env: NodeJS.ProcessEnv, sourceEnv?: NodeJS.ProcessEnv): void {
     this.envOption = env
+    if (sourceEnv !== undefined) {
+      this.sourceEnvOption = sourceEnv
+    }
   }
 
   get scope(): string {
@@ -1108,7 +1154,14 @@ export class MemoryGraph {
       const active = { id: txId, dryRun, canTransaction, draftCount: 0 }
       this.activeWrite = active
       try {
-        const result = await action()
+        const context = currentAuthoringContext()
+        const result = await withAuthoringContext(
+          {
+            ...(context ?? {}),
+            stagedWrite: { log: this.log, id: txId },
+          },
+          action,
+        )
         if (dryRun) {
           if (canTransaction) {
             this.log.abortTransaction?.()
@@ -1327,7 +1380,8 @@ export class MemoryGraph {
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: fold cache chooses full, incremental or per-shard paths
   private async currentGraph(): Promise<KnowledgeGraph> {
     assertNotCancelled()
-    const snapshotSource = this.log.snapshots
+    const snapshotSource =
+      this.log.hasStagedTransaction?.() === true ? undefined : this.log.snapshots
     if (snapshotSource === undefined) {
       const ops = await this.log.read()
       const cached = this.cached
@@ -1397,9 +1451,17 @@ export class MemoryGraph {
       })
       shardOps.set(snapshot.name, snapshot.ops)
     }
-    const cache: FoldCache = { state, graph, shards, shardOps }
+    const cache: FoldCache = {
+      state,
+      graph,
+      shards,
+      shardOps,
+      incrementalSafe: incrementalFoldSafe(ops),
+    }
     this.foldCache = cache
-    await this.persistCheckpoint(cache)
+    if (cache.incrementalSafe) {
+      await this.persistCheckpoint(cache)
+    }
     return graph
   }
 
@@ -1412,6 +1474,9 @@ export class MemoryGraph {
       return undefined
     }
     if (data.shards.length !== snapshots.length) {
+      return undefined
+    }
+    if (!snapshotsIncrementallySafe(snapshots)) {
       return undefined
     }
     const recorded = new Map(data.shards.map((shard) => [shard.name, shard]))
@@ -1449,7 +1514,13 @@ export class MemoryGraph {
       })
       shardOps.set(snapshot.name, snapshot.ops)
     }
-    return { state, graph: state.graph(), shards, shardOps }
+    return {
+      state,
+      graph: state.graph(),
+      shards,
+      shardOps,
+      incrementalSafe: snapshotsIncrementallySafe(snapshots),
+    }
   }
 
   /**
@@ -1496,6 +1567,26 @@ export class MemoryGraph {
     }
     if (pending.length === 0) {
       return { changed: false, metadataChanged: false }
+    }
+    if (!cache.incrementalSafe) {
+      return undefined
+    }
+    const addedTxKeys = new Set<string>()
+    for (const entry of pending) {
+      for (const op of entry.added) {
+        const key = transactionGroupKey(op)
+        if (key !== undefined) {
+          addedTxKeys.add(key)
+        }
+      }
+    }
+    if (addedTxKeys.size > 0) {
+      const groups = transactionGroups(snapshotOperations(snapshots))
+      for (const group of groups) {
+        if (addedTxKeys.has(group.key) && !group.complete) {
+          return undefined
+        }
+      }
     }
     let changed = false
     for (const { snapshot, saved, added } of pending) {
@@ -1762,7 +1853,7 @@ export class MemoryGraph {
           ),
         )
         const graph = await this.currentGraph()
-        const metadata = mutableMetadata(foldState(await this.log.read()).metadataView())
+        const metadata = mutableMetadata(foldState(await this.log.read()))
         // A working view so the entries of one batch see each other's effect and a
         // collision with a name another entry just vacated is still detected.
         const working = new Map(graph.entities.map((entity) => [entity.name, entity]))
@@ -1986,7 +2077,7 @@ export class MemoryGraph {
           ),
         )
         const graph = await this.currentGraph()
-        const metadata = mutableMetadata(foldState(await this.log.read()).metadataView())
+        const metadata = mutableMetadata(foldState(await this.log.read()))
         const working = new Map(
           graph.entities.map((entity) => [entity.name, new Set(entity.observations)]),
         )
@@ -2032,7 +2123,7 @@ export class MemoryGraph {
           ]),
         )
         const graph = await this.currentGraph()
-        const metadata = mutableMetadata(foldState(await this.log.read()).metadataView())
+        const metadata = mutableMetadata(foldState(await this.log.read()))
         const working = new Map(graph.entities.map((entity) => [entity.name, entity]))
         const relations = [...graph.relations]
         const drafts: OperationDraft[] = []
@@ -2568,7 +2659,6 @@ export class MemoryGraph {
     // F37: historical search over the retained log.
     const historical = options.includeDeleted === true ? collectHistorical(ops, cutMs) : undefined
     if (historical !== undefined) {
-      const currentNames = new Set(graph.entities.map((entity) => entity.name))
       const latestByEntity = new Map<string, Operation>()
       for (const op of ops) {
         if (
@@ -2600,10 +2690,29 @@ export class MemoryGraph {
               }),
         }
       })
+      const mergedByName = new Map(mergedEntities.map((entity) => [entity.name, entity]))
       for (const ghost of historical.ghosts) {
-        if (!currentNames.has(ghost.name) || ghost.state === "historical") {
+        const existing = mergedByName.get(ghost.name)
+        if (existing === undefined) {
           mergedEntities.push(ghost)
+          mergedByName.set(ghost.name, ghost)
+          continue
         }
+        if (ghost.state !== "historical") {
+          continue
+        }
+        const present = new Set(existing.observations)
+        const extras = ghost.observations.filter((content) => !present.has(content))
+        const merged = {
+          ...existing,
+          observations: [...existing.observations, ...extras],
+          state: "historical",
+        }
+        const index = mergedEntities.indexOf(existing)
+        if (index >= 0) {
+          mergedEntities[index] = merged
+        }
+        mergedByName.set(ghost.name, merged)
       }
       const relationByKey = new Map<string, Relation>()
       for (const relation of [...graph.relations, ...historical.relations]) {
@@ -2650,17 +2759,25 @@ export class MemoryGraph {
     }
 
     // Cache the tokenised BM25 index by the merged operation array, which is the same
-    // object for as long as the log is unchanged; historical/as-of views build fresh.
+    // object for as long as the log is unchanged; historical/as-of views and expiry
+    // filtering build fresh over the visible entities.
+    const indexedEntities =
+      metadata === undefined
+        ? graph.entities
+        : graph.entities.flatMap((entity) => {
+            const filtered = applyExpiryFilter(entity, metadata)
+            return filtered === undefined ? [] : [filtered]
+          })
     let bm25Index: Bm25Index
-    if (cutMs === undefined && options.includeDeleted !== true) {
+    if (cutMs === undefined && options.includeDeleted !== true && metadata === undefined) {
       let index = this.bm25Indexes.get(ops)
       if (index === undefined) {
-        index = buildBm25Index(graph.entities)
+        index = buildBm25Index(indexedEntities)
         this.bm25Indexes.set(ops, index)
       }
       bm25Index = index
     } else {
-      bm25Index = buildBm25Index(graph.entities)
+      bm25Index = buildBm25Index(indexedEntities)
     }
     const bm25 = bm25ScoresFromIndex(bm25Index, trimmedQuery)
     const eligible: Entity[] = []
@@ -4257,17 +4374,46 @@ function validateObservationSetMetadata(entry: ObservationSetInput): void {
 
 type MutableMetadata = Map<string, Map<string, ObservationMetadataView>>
 
-function mutableMetadata(metadata: MetadataView): MutableMetadata {
+interface LogicalStamp {
+  readonly at: string
+  readonly by: string
+}
+
+interface MetadataStamps {
+  readonly annotation?: LogicalStamp | undefined
+  readonly attachments: ReadonlyMap<string, LogicalStamp>
+}
+
+const metadataStamps = new WeakMap<ObservationMetadataView, MetadataStamps>()
+
+function mutableMetadata(state: FoldState): MutableMetadata {
+  const metadata = state.metadataView()
   const copy: MutableMetadata = new Map()
   for (const [entityName, byContent] of metadata.observations) {
     const entries = new Map<string, ObservationMetadataView>()
     for (const [content, entry] of byContent) {
-      entries.set(content, {
+      const cloned: ObservationMetadataView = {
         ...entry,
         ...(entry.attachments === undefined
           ? {}
           : { attachments: entry.attachments.map((attachment) => ({ ...attachment })) }),
+      }
+      const obsKey = observationContentKey(entityName, content)
+      const annotation = state.annotations.get(obsKey)
+      const attachments = new Map<string, LogicalStamp>()
+      for (const attachment of entry.attachments ?? []) {
+        const record = state.attachments.get(observationAttachmentKey(obsKey, attachment.hash))
+        if (record !== undefined) {
+          attachments.set(attachment.hash, { at: record.at, by: record.by })
+        }
+      }
+      metadataStamps.set(cloned, {
+        ...(annotation === undefined
+          ? {}
+          : { annotation: { at: annotation.at, by: annotation.by } }),
+        attachments,
       })
+      entries.set(content, cloned)
     }
     copy.set(entityName, entries)
   }
@@ -4287,27 +4433,46 @@ function metadataCopyDrafts(
   if (entry === undefined) {
     return
   }
+  const stamps = metadataStamps.get(entry)
   if (entry.source !== undefined || entry.expiresAt !== undefined) {
     drafts.push(
       annotationDraft(toEntity, toContent, {
         source: entry.source,
         expiresAt: entry.expiresAt,
+        ...(stamps?.annotation === undefined
+          ? {}
+          : { at: stamps.annotation.at, by: stamps.annotation.by }),
       }),
     )
   }
   if (entry.confirmedAt !== undefined) {
-    drafts.push(confirmationDraft(toEntity, toContent))
+    drafts.push(
+      confirmationDraft(toEntity, toContent, {
+        at: entry.confirmedAt,
+        ...(entry.confirmedBy === undefined ? {} : { by: entry.confirmedBy }),
+      }),
+    )
   }
   for (const attachment of entry.attachments ?? []) {
-    drafts.push(attachmentDraft(toEntity, toContent, attachment))
+    const stamp = stamps?.attachments.get(attachment.hash)
+    drafts.push(
+      attachmentDraft(toEntity, toContent, {
+        ...attachment,
+        ...(stamp === undefined ? {} : { at: stamp.at, by: stamp.by }),
+      }),
+    )
   }
   const byContent = metadata.get(toEntity) ?? new Map<string, ObservationMetadataView>()
-  byContent.set(toContent, {
+  const cloned: ObservationMetadataView = {
     ...entry,
     ...(entry.attachments === undefined
       ? {}
       : { attachments: entry.attachments.map((attachment) => ({ ...attachment })) }),
-  })
+  }
+  if (stamps !== undefined) {
+    metadataStamps.set(cloned, stamps)
+  }
+  byContent.set(toContent, cloned)
   metadata.set(toEntity, byContent)
 }
 

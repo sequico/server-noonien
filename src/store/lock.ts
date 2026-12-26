@@ -10,6 +10,7 @@ import {
   holderToken,
   removeOwnHolderFile,
   startHolderHeartbeat,
+  stealStaleHolderFile,
 } from "../file-lock.js"
 import { delay } from "../sync/backend.js"
 
@@ -69,17 +70,21 @@ function installExitHook(): void {
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: guard acquisition retries with stale takeover and deadline checks
-async function takeGuard(locksDir: string, deadline: number): Promise<boolean> {
+async function takeGuard(locksDir: string, deadline: number): Promise<string | undefined> {
   const guard = join(locksDir, GUARD_FILE)
+  const token = holderToken()
   for (;;) {
     try {
       const handle = await open(guard, "wx")
       try {
-        await handle.writeFile(holderToken(4))
-      } finally {
+        await handle.writeFile(token)
+      } catch (error) {
         await handle.close()
+        await unlink(guard).catch(() => undefined)
+        throw error
       }
-      return true
+      await handle.close()
+      return token
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === "ENOENT") {
@@ -89,25 +94,19 @@ async function takeGuard(locksDir: string, deadline: number): Promise<boolean> {
       if (code !== "EEXIST") {
         throw error
       }
-      try {
-        const info = await stat(guard)
-        if (Math.abs(Date.now() - info.mtimeMs) > LOCK_STALE_MS) {
-          await unlink(guard).catch(() => undefined)
-          continue
-        }
-      } catch {
+      if (await stealStaleHolderFile(guard, LOCK_STALE_MS)) {
         continue
       }
       if (Date.now() >= deadline) {
-        return false
+        return undefined
       }
       await delay(RETRY_MS)
     }
   }
 }
 
-async function dropGuard(locksDir: string): Promise<void> {
-  await unlink(join(locksDir, GUARD_FILE)).catch(() => undefined)
+async function dropGuard(locksDir: string, token: string): Promise<void> {
+  await removeOwnHolderFile(join(locksDir, GUARD_FILE), token)
 }
 
 async function liveHolders(locksDir: string, prefix: string): Promise<string[]> {
@@ -125,10 +124,13 @@ async function liveHolders(locksDir: string, prefix: string): Promise<string[]> 
     const path = join(locksDir, name)
     try {
       const info = await stat(path)
-      if (Math.abs(Date.now() - info.mtimeMs) <= LOCK_STALE_MS) {
+      if (Date.now() - info.mtimeMs <= LOCK_STALE_MS) {
         live.push(name)
-      } else {
-        await unlink(path).catch(() => undefined)
+      } else if (!(await stealStaleHolderFile(path, LOCK_STALE_MS))) {
+        // Refreshed between the two checks, or already gone; still present means live.
+        if ((await stat(path).catch(() => undefined)) !== undefined) {
+          live.push(name)
+        }
       }
     } catch {
       // gone
@@ -158,8 +160,8 @@ export async function acquireStoreLock(
     mode === "shared" ? `${SHARED_PREFIX}${process.pid}-${token.split(":")[1]}` : EXCLUSIVE_FILE
   const path = join(locksDir, filename)
   for (;;) {
-    const guarded = await takeGuard(locksDir, Math.max(deadline, Date.now() + 5_000))
-    if (!guarded) {
+    const guardToken = await takeGuard(locksDir, Math.max(deadline, Date.now() + 5_000))
+    if (guardToken === undefined) {
       if (Date.now() >= deadline) {
         throw new StoreLockedError(
           `store ${directory} is busy: the lock guard did not free in time`,
@@ -194,7 +196,7 @@ export async function acquireStoreLock(
         acquired = await createHolderFile(path, token)
       }
     } finally {
-      await dropGuard(locksDir)
+      await dropGuard(locksDir, guardToken)
     }
     if (failure !== undefined) {
       throw failure
@@ -220,11 +222,12 @@ export async function acquireStoreLock(
         released = true
         clearInterval(heartbeat)
         held.delete(path)
-        if (await takeGuard(locksDir, Date.now() + 5_000)) {
+        const guardToken = await takeGuard(locksDir, Date.now() + 5_000)
+        if (guardToken !== undefined) {
           try {
             await removeOwnHolderFile(path, token)
           } finally {
-            await dropGuard(locksDir)
+            await dropGuard(locksDir, guardToken)
           }
         }
         await rmdir(locksDir).catch(() => undefined)

@@ -127,6 +127,7 @@ export function createMemoryGraph(
   let reported = false
   return new MemoryGraph(log, scopedMetrics, {
     env,
+    sourceEnv: source,
     scope: config.scope,
     compactAfter: config.compactAfter,
     compactBytes: config.compactBytes,
@@ -300,10 +301,11 @@ export function createRootBackend(config: Config): SyncBackend {
 export function createBackend(
   config: Config,
   source: NodeJS.ProcessEnv = process.env,
+  options: { readonly allowUnsealed?: boolean } = {},
 ): SyncBackend {
   const scoped = createRootBackend(config).scoped(config.scope)
   if (config.keyFile === undefined) {
     return scoped
   }
-  return new SealedBackend(scoped, loadSealingKey(config.keyFile, source))
+  return new SealedBackend(scoped, loadSealingKey(config.keyFile, source), options)
 }

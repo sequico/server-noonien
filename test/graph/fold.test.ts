@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest"
 import { foldOperations, foldState } from "../../src/graph/fold.js"
-import { collectPurgeState } from "../../src/graph/purge.js"
+import { collectPurgeState, purgeAckKey } from "../../src/graph/purge.js"
 import { op, T1, T2, T3 } from "../support/operations.js"
 import { ownValue } from "../support/properties.js"
 
@@ -179,11 +179,11 @@ describe("foldOperations", () => {
       },
       { ts: T2, node: "a", seq: 1 },
     )
-    const folded = foldState([first, second]).purgeAcks.get("marker-1\u0000n1")
+    const folded = foldState([first, second]).purgeAcks.get(purgeAckKey("marker-1", "n1"))
     expect(Object.hasOwn(folded?.shards ?? {}, "__proto__")).toBe(true)
     expect(ownValue(folded?.shards, "__proto__")).toBe(4)
     expect(folded?.shards["constructor"]).toBe(2)
-    const collected = collectPurgeState([first, second]).acks.get("marker-1\u0000n1")
+    const collected = collectPurgeState([first, second]).acks.get(purgeAckKey("marker-1", "n1"))
     expect(ownValue(collected?.shards, "__proto__")).toBe(4)
   })
 

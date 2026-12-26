@@ -19,7 +19,7 @@ export interface TransactionGroup {
 
 /** The composite key of a transaction id authored on one node. */
 export function transactionKey(node: string, txId: string): string {
-  return `${node}\u0000${txId}`
+  return JSON.stringify([node, txId])
 }
 
 /** The transaction group key: a transaction id is scoped to its author shard. */
@@ -104,6 +104,7 @@ export function completeTransactionOperations(ops: Iterable<Operation>): Operati
 }
 
 interface TransactionTagGroup {
+  readonly key: string
   readonly id: string
   readonly count: number
   readonly countConflict: boolean
@@ -118,7 +119,7 @@ function recordTaggedGroup(groups: Map<string, TransactionTagGroup>, op: Operati
   const existing = groups.get(key)
   const group: TransactionTagGroup =
     existing === undefined
-      ? { id: op.tx.id, count: op.tx.count, countConflict: false, entries: [] }
+      ? { key, id: op.tx.id, count: op.tx.count, countConflict: false, entries: [] }
       : { ...existing, countConflict: existing.countConflict || existing.count !== op.tx.count }
   group.entries.push({ index: op.tx.index, op })
   groups.set(key, group)
@@ -143,13 +144,19 @@ function isCompleteTagGroup(
  * (single-operation writes stay untagged); a surviving multi-operation group is
  * closed again with indices `0..n-1` and count `n`.
  */
-export function reconcileTransactionTags(ops: readonly Operation[]): Operation[] {
+export function reconcileTransactionTags(
+  ops: readonly Operation[],
+  options: { readonly preserveIncomplete?: ReadonlySet<string> } = {},
+): Operation[] {
   const groups = new Map<string, TransactionTagGroup>()
   for (const op of ops) {
     recordTaggedGroup(groups, op)
   }
   const replacements = new Map<string, Operation>()
   for (const group of groups.values()) {
+    if (options.preserveIncomplete?.has(group.key) === true) {
+      continue
+    }
     const sorted = [...group.entries].sort((left, right) => left.index - right.index)
     if (isCompleteTagGroup(group, sorted)) {
       continue
@@ -179,7 +186,7 @@ export function reconcileTransactionTags(ops: readonly Operation[]): Operation[]
 
 /** The canonical key of one replicated idempotency record. */
 export function idempotencyRecordKey(record: Pick<IdempotencyRecord, "actor" | "scope" | "key">) {
-  return `${record.actor}\u0000${record.scope}\u0000${record.key}`
+  return JSON.stringify([record.actor, record.scope, record.key])
 }
 
 /** One operation carrying an idempotency record, with its stream position. */

@@ -10,6 +10,7 @@ import type {
   ClearRecord,
   ConfirmationRecord,
   FoldState,
+  IdempotencyRecordView,
 } from "./fold.js"
 import {
   FoldState as FoldStateClass,
@@ -24,13 +25,14 @@ import {
   settleTargetKey,
 } from "./operations.js"
 import { type PurgeDigestTarget, purgeAckKey, purgeRedactionKey } from "./purge.js"
+import { idempotencyRecordKey } from "./transactions.js"
 
 /**
  * Version of the checkpoint payload. Bump whenever a phase adds or changes a
  * metadata side map: a checkpoint with an older version is never read, it
  * triggers one full fold and is replaced.
  */
-export const CHECKPOINT_SCHEMA_VERSION = 2
+export const CHECKPOINT_SCHEMA_VERSION = 3
 
 /** The checkpointed bookkeeping of one shard. */
 export interface ShardCheckpoint {
@@ -70,6 +72,7 @@ export interface SerializedFold {
   readonly purgeMarkers: readonly unknown[]
   readonly purgeRedactions: readonly unknown[]
   readonly purgeAcks: readonly unknown[]
+  readonly idempotency: readonly unknown[]
 }
 
 /** The full checkpoint file payload. */
@@ -115,6 +118,7 @@ export function serializeFold(state: FoldState): SerializedFold {
     purgeMarkers: [...state.purgeMarkers.values()].map((record) => serializeRecord(record)),
     purgeRedactions: [...state.purgeRedactions.values()].map((record) => serializeRecord(record)),
     purgeAcks: [...state.purgeAcks.values()].map((record) => serializeRecord(record)),
+    idempotency: [...state.idempotency.values()].map((record) => serializeRecord(record)),
   }
 }
 
@@ -459,6 +463,41 @@ export function deserializeFold(raw: unknown): FoldState {
       blobs,
     })
   }
+  for (const record of parseRecords(raw["idempotency"], "idempotency")) {
+    const base = parseRecordBase(record)
+    const node = optionalString(record, "node")
+    const opId = optionalString(record, "opId")
+    const key = optionalString(record, "key")
+    const actor = optionalString(record, "actor")
+    const scope = optionalString(record, "scope")
+    const requestHash = optionalString(record, "requestHash")
+    const txId = optionalString(record, "txId")
+    if (
+      node === undefined ||
+      opId === undefined ||
+      key === undefined ||
+      actor === undefined ||
+      scope === undefined ||
+      requestHash === undefined ||
+      txId === undefined
+    ) {
+      throw new Error("corrupt checkpoint: invalid idempotency record")
+    }
+    const view: IdempotencyRecordView = {
+      order: base.order,
+      at: base.at,
+      by: base.by,
+      node,
+      opId,
+      key,
+      actor,
+      scope,
+      requestHash,
+      ...(record["result"] === undefined ? {} : { result: record["result"] }),
+      txId,
+    }
+    state.idempotency.set(idempotencyRecordKey(view), view)
+  }
   return state
 }
 
@@ -529,6 +568,8 @@ export function parseCheckpoint(raw: unknown): CheckpointData {
       appliedIds: parseStrings(entry["appliedIds"], "appliedIds"),
     })
   }
+  // Validate the folded payload now, so inspection never reports a corrupt fold as matching.
+  deserializeFold(raw["fold"])
   return {
     schemaVersion: CHECKPOINT_SCHEMA_VERSION,
     shards,

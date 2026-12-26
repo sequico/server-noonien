@@ -63,11 +63,15 @@ export function startHolderHeartbeat(path: string, heartbeatMs: number): NodeJS.
 export async function stealStaleHolderFile(path: string, staleMs: number): Promise<boolean> {
   try {
     const before = await stat(path)
-    if (Math.abs(Date.now() - before.mtimeMs) <= staleMs) {
+    if (Date.now() - before.mtimeMs <= staleMs) {
       return false
     }
     const again = await stat(path)
-    if (again.mtimeMs !== before.mtimeMs) {
+    if (
+      again.mtimeMs !== before.mtimeMs ||
+      again.size !== before.size ||
+      again.ino !== before.ino
+    ) {
       return false
     }
     await unlink(path)

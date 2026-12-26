@@ -46,6 +46,22 @@ describe("F37 global historical search", () => {
     ).toBe(true)
   })
 
+  it("returns a current entity with deleted history once, marked historical", async () => {
+    const g = newGraph()
+    await g.createEntities([
+      { name: "Ada", entityType: "person", observations: ["old: one", "keep: two"] },
+    ])
+    await g.deleteObservations([{ entityName: "Ada", observations: ["old: one"] }])
+    const found = await g.findNodes("", { includeDeleted: true })
+    expect(found.entities).toHaveLength(1)
+    expect(found.count).toBe(1)
+    expect(found.entities[0]).toMatchObject({
+      name: "Ada",
+      state: "historical",
+      observations: ["keep: two", "old: one"],
+    })
+  })
+
   it("combines asOf with includeDeleted up to the cut and labels current matches", async () => {
     const g = newGraph()
     await withAuthoringContext({ actor: { kind: "cli", subject: "tester" } }, async () => {

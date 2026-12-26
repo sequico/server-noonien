@@ -162,6 +162,8 @@ describe("F6 find_nodes", () => {
 
     const fresh = await graph.findNodes("", { includeExpired: false })
     expect(fresh.entities.map((entity) => entity.name)).toEqual(["Bob"])
+    const expiredOnlyMatch = await graph.findNodes("analyst", { includeExpired: false })
+    expect(expiredOnlyMatch.entities).toEqual([])
 
     await expect(graph.findNodes("", { updatedSince: "-1" })).rejects.toThrow(/updatedSince/)
     await expect(graph.findNodes("", { asOf: "-1" })).rejects.toThrow(/asOf/)

@@ -10,22 +10,29 @@ wire contract in [Protocol](protocol.md).
 - **Data**: entities (unique `name`, `entityType`, observations), relations
   (`from`, `to`, `relationType`), observations (strings; `key: value` facts).
 - **Storage**: each node writes only its own `<node>.jsonl` shard plus one-off
-  shards (`-import`, `-restore`, `-daemon`); a read folds every shard.
+  shards (`-import`, `-restore`, `-daemon`); a read folds every shard. The
+  default scope lives at the store root and a non-default scope under
+  `scopes/<name>/` (see [Scopes](scopes.md)).
 - **CRDT**: elements are LWW registers ordered by `(HLC, node, seq)`; adds and
   tombstones are operations; merge is idempotent, commutative, associative and
   convergent.
 - **Metadata** (annotations, confirmations, attachments, aliases, conflict
   settles, purge markers) is folded into side maps and is never a graph element;
-  v1 peers ignore it, v2 peers replicate it among themselves, and snapshots
-  preserve it (a v1 relay's loss is not automatically re-pulled).
+  v1 peers ignore metadata operations and strip additive envelope fields (`actor`,
+  `session`, `tx`, `idempotency`), v2 peers replicate metadata among themselves,
+  and snapshots preserve it (a v1 relay's loss is not automatically re-pulled).
 - **Reads** are incremental: changed shards are decoded once, the fold is
   memoized, and current-state reads are checkpointed at
   `state/<node>/checkpoint.json`; historical/as-of reads fold the retained log.
 - **Deletion** writes tombstones; physical collection is gated per element on
-  durable peer knowledge (or the `gc` single-writer promise without a daemon).
+  durable peer knowledge (or the `gc` single-writer promise without a daemon; see
+  [Configuration](configuration.md#core-fields) and
+  [Operations](operations.md#retention-and-verified-deletion)).
 - **Isolation and protection**: scopes partition the mesh (`scopes/<name>/`),
-  optional AES-256-GCM sealing protects data at rest, quotas bound authored
-  growth, and `forget` writes contentless purge markers.
+  optional AES-256-GCM sealing (`keyFile`) protects data at rest, quotas bound
+  authored growth, and `forget` writes contentless purge markers (see
+  [Operations](operations.md#retention-and-verified-deletion) and
+  [CLI reference](cli.md)).
 
 ## Data model
 
@@ -41,10 +48,12 @@ endpoints to exist and skips duplicates. Deleting an entity tombstones its
 observations and incident relations.
 
 The graph representation of the official server is unchanged: entities carry
-observations, relations are triples. `read_graph` adds optional
-`limit`/`offset`/`entityTypes`/`observationLimit`; `search_nodes` adds optional
-`limit`/`offset`/`entityType`/`observationLimit`; `open_nodes` adds optional
-`observationLimit`. Extension tools add everything else.
+observations, relations are triples. The nine drop-in tools accept every input
+the official server accepts and preserve its outputs and messages; additive
+optional inputs on the official reads — `limit`/`offset`/`entityTypes`/
+`observationLimit` on `read_graph`, `limit`/`offset`/`entityType`/
+`observationLimit` on `search_nodes`, and `observationLimit` on `open_nodes` —
+do not break drop-in compatibility. Extension tools add everything else.
 
 ## Operations and the CRDT fold
 
@@ -59,9 +68,10 @@ Every mutation is an append-only operation in a shard. The six graph operations:
 An entity is present when the greatest `(hlc, node, seq)` operation for it is an
 `entity.create`; relations and entities follow last-writer-wins. Observations
 are grouped per `(entityName, content)`: each occurrence slot keeps its latest
-add, a content-level delete hides every add older than it, and surviving adds
-are ordered by the operation total order. Observations appear only while their
-entity is present; relations only while both endpoints are present.
+add; a content-level delete hides every add older than it while later adds
+survive, and surviving adds are ordered by the operation total order.
+Observations appear only while their entity is present; relations only while
+both endpoints are present.
 
 **Observed invariants** (property-tested):
 
@@ -71,28 +81,32 @@ entity is present; relations only while both endpoints are present.
 - Convergent — two nodes with the same operation set produce byte-identical
   graphs; entities sort by name, relations by `(from, to, relationType)`.
 
-**Official-server compatibility** (2.2.4 alignment): `create_entities`
-deduplicates repeated contents inside one created entity; `add_observations`
-collapses duplicates within one request and skips content already present;
-deleting an observation is content-level and removes every occurrence; skipped
-entities/relations are reported with notices. The nine tool names, inputs,
-outputs and messages stay drop-in exact.
+**Official-server compatibility** (upstream `@modelcontextprotocol/server-memory@2.2.4`):
+`create_entities` deduplicates repeated contents inside one created entity;
+`add_observations` collapses duplicates within one request and skips content
+already present; deleting an observation is content-level and removes every
+occurrence; skipped entities/relations are reported with notices. The nine tool
+names, official inputs, outputs and messages stay drop-in exact; the additive
+optional read inputs above do not change that contract.
 
 **Editing** uses only those six graph operations plus metadata operations:
 rename/retype tombstones the old entity and observations, creates the new entity
 and repoints relations; `update_observations` deletes the old content and adds
 the new; `merge_entities` unions observations, repoints relations, copies
 metadata, tombstones the source and records an alias; `set_observations` deletes
-every observation owned by the key and adds the new `key: value`;
-`resolve_conflict` writes a fresh add/delete plus a `conflict.settle` marker so
-the element leaves `read_conflicts`. Entries in one batch apply in order.
+every observation owned by the key and adds the new `key: value`. `resolve_conflict`
+is conditional: when the folded state must change it writes a fresh add or
+delete; a contested element also writes a `conflict.settle` marker even when the
+state already agrees; an uncontested element already standing as requested
+writes nothing and reports `changed: false`. Entries in one batch apply in order.
 
 ## Hybrid Logical Clock (HLC)
 
 Operations carry a lexicographically sortable stamp
 `PPPPPPPPPPPPPPP:CCCCCC` (15-digit physical milliseconds : 6-digit counter) and
-the fold orders by `(hlc, node, seq)`, falling back to the physical millisecond
-of `ts` for legacy operations. The clock is monotonic within a node: a wall
+the fold orders by `(hlc, node, seq)`, falling back for a missing `hlc` to
+`legacyHlc(ts)`: the physical millisecond of `ts` padded to 15 digits plus the
+counter `000000` (the same order as `ts` for legacy operations). The clock is monotonic within a node: a wall
 clock step backward repeats the previous physical time with an increased
 counter, and observing a remote stamp advances past it so a correction reliably
 wins. A remote stamp further than 60 seconds in the future is clamped for the
@@ -103,8 +117,9 @@ display and filtering.
 
 ## Metadata side maps
 
-Metadata operation types are additive, not graph elements, and are ignored by
-v1 codecs:
+Metadata operation types are additive, not graph elements; v1 peers ignore
+unknown metadata operations and strip additive envelope fields, while v2 peers
+replicate them:
 
 - **Element-scoped**: `observation.annotate` (`source`, `expiresAt`),
   `observation.confirm`, `observation.metadata.clear` (per-field
@@ -133,7 +148,7 @@ Each scope has a directory (or S3 prefix):
   <node>-import.jsonl          import/adoption shard
   <node>-restore.jsonl         snapshot restore shard
   <node>-daemon.jsonl          live purge/acknowledgement metadata shard (server, CLI and daemon)
-  state/<node>/                checkpoint, export/import markers
+  state/<node>/                checkpoint, export marker, memoryFilePath adoption marker
   config/                      quotas.json
   blobs/<sha256>               content-addressed attachments
   blobs/meta/<sha256>.json     MIME/name sidecar
@@ -142,7 +157,10 @@ Each scope has a directory (or S3 prefix):
 ```
 
 The default scope keeps the v1 layout at the store root; other scopes live under
-`scopes/<name>/` (see [Scopes](scopes.md)). A shard has one writer: appends
+`scopes/<name>/` (see [Scopes](scopes.md)). `state/<node>/import.json` is the
+`memoryFilePath` auto-import adoption marker recording the source file hash; it
+is not written by `noonien import` (which imports into the `<node>-import` shard
+only). A shard has one writer: appends
 carry the fingerprint they were derived from and are synced before
 acknowledgement; a second writer on the same node id loses the guard and
 re-derives (or fails on a conflicting operation id), so give every writer a
@@ -162,7 +180,8 @@ and as-of reads bypass it and fold the retained log at the requested cut.
 
 ## Compaction and generations
 
-Compaction rewrites a shard keeping, per element, only operations not shadowed
+Compaction (`noonien compact`; see [CLI reference](cli.md) and
+[Operations](operations.md#maintenance)) rewrites a shard keeping, per element, only operations not shadowed
 by a later operation (including operations from other nodes), so the winner of
 every element survives. It is a compare-and-swap rewrite (atomic temp+rename on
 `file`, conditional write on `s3`) that re-reads and retries on a lost race; it
@@ -204,12 +223,15 @@ add it beats still exists would revive the element, so physical deletion is
    **retired frontier** (elementwise maximum per author, bounded by the shards
    held); an unaccounted peer leaves a durable **blanket** ("could hold
    anything"). Expiry changes where protection lives, never which elements are
-   guarded, and forfeits nothing. A node must be departed before its window
-   expires to lift its contribution.
+   guarded, and forfeits nothing. The retired frontier is **permanent** — a
+   maximum cannot be un-merged — so a node must be departed **before** its window
+   expires to lift its contribution; departing it afterwards does not remove the
+   retired frontier it contributed to.
 5. **Forfeiture**: `departed` discards the replica, refuses the node and drops
    its authorship from the gate; `revoked` refuses it on every route but keeps
    existing operations until it is also departed. `daemon.revoked` /
-   `daemon.departed` need mTLS identities to take effect.
+   `daemon.departed` are enforced by the client certificate CN and have no
+   effect without mTLS client identities (the daemon warns at startup).
 
 Without a daemon there is no knowledge to gate on, so maintenance prunes only
 and a physical collection requires the operator's promise that this node writes
@@ -225,17 +247,21 @@ operations, removes unreferenced blobs where local collection is allowed
 (`memory`, `s3`, or a daemon-less `file` store with `gc: true` and no other
 node's shard; a daemon-owned directory is collected by the daemon after
 `blobs.graceMs`, and a daemon-less `file` store with `gc: false` keeps them
-until collection is allowed), leaves
-`purge.redacted` proofs and records `purge.ack` per peer, and hides covered
+until collection is allowed), leaves `purge.redacted` proofs and records
+`purge.ack` acknowledgements — the local node writes its own ack, and each peer
+writes its own ack when it applies the pending marker — and hides covered
 operations immediately in every view (folds, history, changes, search,
-conflicts, exports, doctor) even before replicas are compacted. Applying a
-pending purge marker or enforced retention erases any attachment blobs the node
-still holds for the purged operations immediately when no remaining operation
-references them, regardless of that collection gate and grace window. Copies
-exported outside the store cannot be certified; the export markers under
+conflicts, exports, doctor) even before replicas are compacted. `noonien forget
+--status` can remain `pending` while peer blob acknowledgements are missing
+(`pendingBlobs`) even after every peer acknowledged the marker's shards. Applying
+a pending purge marker or enforced retention erases any attachment blobs the
+node still holds for the purged operations immediately when no remaining
+operation references them, regardless of that collection gate and grace window.
+Copies exported outside the store cannot be certified; the export markers under
 `state/<node>/export.json` list retained snapshots, `memory://health` reports
 the last verification and warns when purge markers coexist with retained
-snapshots.
+snapshots (see [CLI reference](cli.md) and
+[Operations](operations.md#retention-and-verified-deletion)).
 
 ## Search, provenance and time
 
@@ -271,7 +297,7 @@ snapshots.
   bytes, authored operations per window (`windowMs`) and optional soft warnings.
   Local authored writes over a limit are refused; peer operations are never
   refused and cleanup is allowed. `memory://quota` and `noonien quota` show
-  usage.
+  usage (see [Operations](operations.md#quotas)).
 
 ## Scopes and encryption
 
@@ -284,25 +310,29 @@ allowlist: with no URI grant the certificate serves `default` only, while any
 grant serves only the listed scopes, so include `default` alongside a non-default
 scope when both are needed.
 
-`keyFile` (a key file: base64, hex or raw 32 bytes, or `keyring:<name>`)
-enables AES-256-GCM sealing of shards, objects, checkpoints,
-state, config, blobs, quarantine and daemon peer knowledge. A wrong key or
-ciphertext moved to another key/location fails loudly; plaintext is refused
-while legacy v1 sealed records still decrypt. A sealed shared area requires every
+`keyFile` (a key file: base64, hex or raw 32 bytes, or `keyring:<name>`; see
+[Configuration](configuration.md#core-fields)) enables AES-256-GCM sealing of
+shards, objects, checkpoints, state, config, blobs, quarantine and daemon peer
+knowledge. v2 authenticated context binds ciphertext to the key id, its location
+and its scope, so a wrong key or ciphertext moved to another key, location or
+scope fails loudly; plaintext is refused while legacy v1 sealed records (which
+use the old key-id-only AAD) still decrypt. A sealed shared area requires every
 writer to be v2; a node-local sealed store behind `nooniend` stays compatible
 with v1 peers because the daemon decrypts ordinary operations for transfer over
-mTLS. `noonien reseal` seals a plaintext store or re-encrypts under a new key under an
+TLS/mTLS. `noonien reseal` seals a plaintext store or re-encrypts under a new key under an
 exclusive lock on `file`; set `keyFile` to the key and pass the same path to seal plaintext, or
 pass a new key file to rotate and then put that key at the configured `keyFile` path (or edit
-`keyFile`) before restarting. See [Scopes and deployment](scopes.md).
+`keyFile`) before restarting. See [Scopes and deployment](scopes.md) and
+[CLI reference](cli.md) for `reseal`.
 
 ## Snapshots and backups
 
 `noonien export` builds a canonical folded graph plus every replicated metadata
-side map and an `foldDigest` SHA-256 over the normalized logical state (graph,
+side map and a `foldDigest` SHA-256 over the normalized logical state (graph,
 sorted metadata with logical stamps and clear tombstones, blob hashes),
-excluding replay envelope identity/time/node. Restore is a
+excluding replay envelope identity, node, scope and time. Restore is a
 per-element merge into `<node>-restore` with purge scrubbing and optional
 bundled blobs verified by hash; `verify-backup` restores into a temporary store
 and compares digests. `--format md` renders a human view (not restorable). See
-[Export format](export-format.md).
+[Export format](export-format.md), [Operations](operations.md#backup-export-restore-and-verify)
+and [CLI reference](cli.md) for the commands.

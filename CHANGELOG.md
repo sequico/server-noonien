@@ -10,7 +10,8 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 ## Unreleased
 
-- **Agent-facing embedded help**: complete resource templates with query forms in the server help and field guide, a refusals and troubleshooting section in `memory://guide`, an explicit statement that live tool schemas are the per-field contract, and parity tests over CLI commands, tools/actions, resources and settings.
+- **Agent-facing embedded help**: complete resource templates with query forms in the server help and field guide, a refusals and troubleshooting section in `memory://guide`, an explicit statement that live tool schemas are the per-field contract, and parity tests over CLI commands, tools/actions, resources and settings. Strict hygiene is documented as a structured limit refusal, and the `set_observations` example no longer suggests `confirm` applies to a new value.
+- **Documentation accuracy**: corrected security, migration, backup/restore, tool/result, protocol, CLI and operations guidance across `README.md` and `docs/`, standardized client snippet entry names and config paths, verified Cursor deeplink and VS Code CLI snippets in tests, and aligned `noonien doctor` wording with its optional derived-checkpoint refresh.
 
 ## 2.0.0 (2026-12-26)
 

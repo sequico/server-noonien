@@ -1,7 +1,7 @@
 # Authentication and tool profiles
 
-Secure the HTTP transport and limit what an agent can do. Stdio needs no HTTP
-auth: the MCP client already runs the process under the local user account.
+Secure the HTTP transport and limit what an agent can do. Stdio needs no HTTP auth: the MCP
+client already runs the process under the local user account.
 
 ## At a glance
 
@@ -14,69 +14,72 @@ auth: the MCP client already runs the process under the local user account.
 | Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "noonien_find"]`              |
 | Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                      |
 
-These are fields of the single v2 JSON settings file (`config.json`; see
-[Configuration](configuration.md)). The v1 `NOONIEN_*` environment variables with
-the same meaning are migration inputs only: on the first v2 start they are written
-into the JSON settings file and ignored afterwards. On an existing v2 install, set
-the JSON fields or use `server-noonien --profile/--tools`.
+These are fields of the single v2 settings file (config.json); see
+[Configuration](configuration.md) for the file location, full precedence and reloadable subset.
+`server-noonien --config <path>`, `--profile` and `--tools` override the file for that process.
+The v1 `NOONIEN_*` environment variables are migration inputs only: on the first v2 start they are
+written into the settings file (config.json) and ignored afterwards.
 
-- **Scopes authorize, profiles expose.** Effective tools are
-  `tools(profile) ∩ tools(token.scopes)`.
-- **Three scopes**: `memory:read` (read tools, resources, metrics), `memory:write`
-  (write tools), `memory:admin` (admin routes).
-- **Non-loopback safety**: authenticated plain HTTP is refused off loopback
-  unless `http.behindProxy: true`; `http.allowInsecure: true` is only an explicit
-  opt-out for `auth.mode: "off"`.
+**Scopes authorize, profiles expose**: effective tools are
+`tools(profile) ∩ tools(token.scopes)`. The three scopes are `memory:read` (read tools, resources,
+metrics), `memory:write` (write tools) and `memory:admin` (admin routes and profile reload).
 
-```json
-{
-  "version": 2,
-  "auth": { "mode": "bearer", "token": "<ADMIN_TOKEN>" },
-  "http": {
-    "host": "0.0.0.0",
-    "port": 3001,
-    "tls": { "cert": "/etc/noonien/http.crt", "key": "/etc/noonien/http.key" }
-  }
-}
-```
-
-```sh
-# Minimal bearer-authenticated HTTPS server
-server-noonien --transport streamable-http
-
-# Read-only MCP server over stdio
-server-noonien --profile read-only
-```
-
-## Transports and auth
+## Transports, auth and exposure
 
 `server-noonien --transport streamable-http` serves `/mcp` on `127.0.0.1:3001` by default. It
 serves both protocol eras: the legacy era through per-session Streamable HTTP transports and the
 modern era (protocol revision `2026-07-28`) through the SDK handler. Foreign browser origins are
-refused with `403`; no CORS headers are sent. Every request must carry a `Host` naming the bound
-host or an allowed-origin hostname (`403` otherwise), so a DNS-rebinding page cannot reach the port
-through a foreign name; request bodies larger than the configured payload limit are answered `413`.
+refused with `403`; no CORS headers are sent. Request bodies larger than the configured payload
+limit are answered `413`.
 
-| `auth.mode`     | Behaviour                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------ |
-| `off` (default) | No authentication; non-loopback binds are refused unless `http.allowInsecure: true`.                         |
-| `bearer`        | Static bearer tokens from `auth.token` and/or `auth.tokensFile`; calls need `Authorization: Bearer <token>`. |
+**Host header**: every request must carry a `Host` matching the bound host or an allowed-origin
+hostname; an absent or invalid `Host` is refused with `403`. A wildcard bind (`0.0.0.0`/`::`)
+accepts only IPv4 or bracketed IPv6 literal hosts, never arbitrary DNS names; a loopback bind
+(`127.0.0.1`, `localhost`, `::1`) also accepts `localhost`, `127.0.0.1` and `::1`/`[::1]`, and
+`http.allowedOrigins` adds its hostnames. This prevents a DNS-rebinding page from reaching the
+port through a foreign name.
 
-An authenticated server (`bearer`) refuses a non-loopback bind over plain HTTP: configure TLS
-(`http.tls.cert`/`http.tls.key`, and optionally `http.tls.ca`, `http.tls.minVersion`,
-`http.tls.ciphers`) or declare a trusted TLS-terminating proxy with `http.behindProxy: true` while
-keeping the origin port private. `http.allowInsecure: true` is the explicit opt-out only for
-`auth.mode: "off"`.
+| `auth.mode`     | Behaviour                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `off` (default) | No authentication; loopback trusts any local process; non-loopback binds are refused unless `http.allowInsecure: true`. |
+| `bearer`        | Static bearer tokens from `auth.token` and/or `auth.tokensFile`; calls need `Authorization: Bearer <token>`.            |
 
-### Static bearer tokens
+Exact exposure and transport rules:
 
-- `auth.token` is one convenience token with subject `operator` and all three scopes. Put a
-  scoped token in `auth.tokensFile` for anything beyond a single operator token.
+- **`auth.mode: off` on loopback** trusts local processes that can reach the loopback port: the
+  caller gets the anonymous subject with all three scopes (`memory:read`, `memory:write`,
+  `memory:admin`), so every tool allowed by the profile, all graph data and memory resources,
+  `/metrics` and `POST /admin/reload` are reachable without credentials. The Host and origin checks
+  do not authenticate local processes.
+- **`auth.mode: off` with `http.allowInsecure: true` on a non-loopback host** exposes all tools,
+  graph data, memory resources, read/write/admin routes, `/metrics` and `POST /admin/reload`
+  without authentication to anyone who can reach the port. Never use it on a shared network.
+- **`auth.mode: bearer`** refuses a non-loopback plain HTTP bind unless `http.tls.cert`/`http.tls.key`
+  (with optional `http.tls.ca`, `http.tls.minVersion`, `http.tls.ciphers`) configure TLS or
+  `http.behindProxy: true` declares a TLS-terminating proxy. `http.allowInsecure` does not relax
+  bearer mode.
+- **`http.behindProxy: true`** makes the origin accept bearer-authenticated plain HTTP: tokens sent
+  by clients over the proxy's TLS are forwarded from proxy to origin over plain HTTP, and the
+  proxy's identity is not verified. Keep the origin port on a private segment or firewall so only
+  the proxy can reach it.
+- **TLS and mTLS**: HTTP bearer tokens travel only on TLS unless `behindProxy` is set. The
+  replication daemon authenticates peers only with mTLS (`daemon.tls.cert`/`key`/`ca` and
+  `daemon.tls.requireClient: true`); a non-default daemon scope requires mTLS at startup, and
+  `requireClient: false` encrypts without authenticating (any client can push any node's shard and
+  `revoked`/`departed` have no effect). Scope certificate grants and mTLS details are in
+  [`scopes.md`](scopes.md).
+
+## Static bearer tokens
+
+- `auth.token` is one convenience token with subject `operator` and all three scopes. It resolves
+  `file:<path>` (mode-`0600` file, trimmed contents) and `keyring:<name>` references through the
+  shared secret resolver; any other value is literal. Put a scoped token in `auth.tokensFile` for
+  anything beyond a single operator token.
 - `auth.tokensFile` points to a JSON array (or `{ "tokens": [...] }`) whose entries carry `id`,
-  `tokenHash` (SHA-256 hex of the raw token), `subject`, `scopes` and optional `expiresAt`. The
-  file must be mode `0600`. Its stat fingerprint is checked when a request authenticates, so
-  editing it (adding or revoking a token) takes effect without a restart or explicit reload.
-  Example entry:
+  `tokenHash` (SHA-256 hex of the raw token, e.g. from `printf '%s' "$TOKEN" | sha256sum`),
+  `subject`, `scopes` and optional `expiresAt`. The file must be mode `0600`; its stat fingerprint
+  is checked when a request authenticates, so editing it (adding or revoking a token) takes effect
+  without a restart or explicit reload. Example:
 
   ```json
   {
@@ -92,28 +95,41 @@ keeping the origin port private. `http.allowInsecure: true` is the explicit opt-
   }
   ```
 
-  Generate the hash with `printf '%s' "$TOKEN" | sha256sum` and keep the raw token in the client.
-- `auth.token` and `keyring` values in `config.json` mark the file as secret-bearing: it must also
-  be mode `0600` or loading refuses it.
+  If the file is edited to be missing, mispermissioned or malformed, bearer requests fail closed
+  with `401` and an `auth_failure` structured log entry until it is fixed; replace the file
+  atomically (write a temporary file and rename). A missing or malformed file at startup fails the
+  server load, and at reload refuses the reload with the previous settings kept.
+- `auth.token` and non-empty `keyring` values in the settings file (config.json) mark the file as
+  secret-bearing: it must also be mode `0600` or loading refuses it. `keyFile` is separate and is
+  not subject to the `tokensFile` or settings-file permission rule.
 
-Token scopes: `memory:read` (tools that read, resources, metrics), `memory:write` (tools that
-write) and `memory:admin` (profile reload and admin routes). The actor recorded on operations is
-the authenticated subject; stdio `clientInfo` is advisory.
+The actor recorded on operations is the authenticated subject; stdio `clientInfo` is advisory.
 
-An open legacy session is bound to the authenticated subject that created it: a request authenticated
-as a different subject is refused with `403`. It refreshes its exposed tool profile and
-resource-access permission (listing, reads and subscriptions) from the current request's token on
-every request, and on `SIGHUP`/`POST /admin/reload` from its token while that token still verifies
-or otherwise from its subject's active tokens. Revoking or narrowing a token therefore applies to
-an existing session too, while rotating a subject's token keeps the session bound to that subject. A
-session whose subject has no active token left is left without scopes and subscriptions until a
-valid token for that subject authenticates again. The server keeps at most 256 legacy sessions,
-evicting the oldest session first (its transport is closed and its subscriptions cleared).
+## Sessions and reload
+
+An open legacy session is bound to the authenticated subject that created it: a request
+authenticated as a different subject is refused with `403`. It refreshes its exposed tool profile
+and resource-access permission (listing, reads and subscriptions) from the current request's token
+on every request, and on `SIGHUP`/`POST /admin/reload` from its token while that token still
+verifies or otherwise from its subject's active tokens (the union of that subject's active token
+scopes). Revoking or narrowing a token therefore applies to an existing session too, while rotating
+a subject's token keeps the session bound to that subject. A session whose subject has no active
+token left is left without scopes and subscriptions until a valid token for that subject
+authenticates again. A reload that switches `auth.mode` between `off` and `bearer` changes the
+effective legacy-session subject (anonymous versus token subject): sessions whose subject no longer
+exists are closed and their subscriptions cleared, and kept sessions re-resolve their scopes from
+the active tokens. The server keeps at most 256 legacy sessions, evicting the oldest session first
+(its transport is closed and its subscriptions cleared).
+
+`POST /admin/reload` requires `memory:admin`; a refused reload answers `400` with
+`{ "error": ... }` and keeps the previous settings. `SIGHUP` logs `config reload failed: ...` and
+keeps the previous settings. The full reloadable and restart-only field list is in
+[`configuration.md`](configuration.md).
 
 ## Tool profiles
 
-A profile selects which tools the server exposes; scopes authorize. The effective tools are
-`tools(profile) ∩ tools(token.scopes)`.
+A profile selects which tools the server exposes; scopes authorize them (see the scope summary
+above).
 
 - `full` (default): every registered tool.
 - `read-only`: read tools, resources and subscriptions; every write tool is absent from
@@ -124,13 +140,10 @@ A profile selects which tools the server exposes; scopes authorize. The effectiv
 { "profile": "custom", "tools": ["read_graph", "search_nodes", "noonien_find"] }
 ```
 
-The `profile` and `tools` JSON settings choose the deployment profile; `--profile` and `--tools`
+The `profile` and `tools` settings choose the deployment profile; `--profile` and `--tools`
 override them on `server-noonien`, and the v1 environment variables with the same meaning are
-migration inputs only. `POST /admin/reload` (`memory:admin`) or `SIGHUP` re-reads the
-configuration file and reapplies the reloadable subset — profile, limits and hygiene, HTTP
-auth/origin policy and runtime policy — emitting `notifications/tools/list_changed` to open
-sessions, as described in [`configuration.md`](configuration.md). A surviving deprecated flat
-extension name (a 1.x name or the pre-grouping 2.0 `attach_blob` alias) in a custom profile
-resolves to its grouped tool (`find_nodes` → `noonien_find`, `update_entities` → `noonien_edit`).
-Deprecated alias calls are never listed and obey the same read/write classification as their
-group.
+migration inputs only. A reload emits `notifications/tools/list_changed` to open sessions as
+described in [`configuration.md`](configuration.md). A surviving deprecated flat extension name (a
+1.x name or the pre-grouping 2.0 `attach_blob` alias) in a custom profile resolves to its grouped
+tool (`find_nodes` → `noonien_find`, `update_entities` → `noonien_edit`). Deprecated alias calls
+are never listed and obey the same read/write classification as their group.

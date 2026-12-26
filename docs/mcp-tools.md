@@ -14,7 +14,7 @@ request arguments and the shape of the structured result.
 | Grouped write actions (`noonien_edit`)          | `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `attach_blob`                                                                                                     |
 | Grouped conflict action (`noonien_decide`)      | `resolve_conflict`                                                                                                                                                                                                    |
 | Deprecated aliases (callable, never listed)     | `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`, `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `resolve_conflict`, `attach_blob` |
-| In-band documentation                           | `memory://guide`, `memory://diff`, `memory://health`, `memory://quota`                                                                                                                                                |
+| MCP resources (see [Resources](#resources))     | `memory://guide`, `memory://knowledge-graph`, `memory://changes`, `memory://diff`, `memory://health`, `memory://entity/{name}/versions`, `memory://alias/{name}`, `memory://quota`, `memory://blobs/{hash}`           |
 | Transports                                      | stdio (default), Streamable HTTP (`/mcp`), both protocol eras (`initialize`, 2026-07-28 `server/discover`)                                                                                                            |
 
 Shared rules in one paragraph:
@@ -24,7 +24,10 @@ Shared rules in one paragraph:
   are strings; `key: value` is the convention for facts kept current.
 - Every mutation is an append-only operation on this node's shard; the graph is
   a conflict-free LWW fold replicated across machines. Deletes are durable
-  tombstones; edits (rename, replace, merge, set) are a tombstone plus an add.
+  tombstones. Many edits (rename, merge, relation repoint, observation replace)
+  are a tombstone plus an add, but a type-only `update_entities` writes a new
+  `entity.create`, a `set_observations` confirmation or metadata-only update
+  writes metadata operations, and a no-op writes nothing.
 - **Transactions and idempotency**: a v2 write producing two or more operations
   is one closed transaction on the author shard (additive `tx` tags; v2 peers
   apply it all-or-nothing; a partial tail is unapplied and reported by
@@ -34,21 +37,42 @@ Shared rules in one paragraph:
   (actor/scope scoped: same-payload retry returns the stored result, different
   payload is refused with `refused: "idempotency"`, concurrent cross-node
   duplicates flag the loser in `read_conflicts`/`doctor` for revert) and `batch`
-  (ordered `{ action, ...fields }` write entries of that tool, validated against
-  each action schema and committed as one transaction; a refused entry aborts the
-  batch and writes nothing). `dryRun` also skips blob writes and resource
-  notifications. HTTP extension write calls (`noonien_edit`/`noonien_decide` and
-  their deprecated aliases) also read `Idempotency-Key` or `X-Idempotency-Key`
-  and `X-Dry-Run` headers; the nine official tools ignore those headers and keep
-  their exact schemas.
-- JSON-result tools return JSON text in `content` and the same value as
-  `structuredContent` (grouped tools add `action` to `structuredContent`). The
-  official delete tools return their message string in `content` (with
-  `structuredContent: { success: true, message }`), and skipped entities or
-  relations add the official notice as a second text block. Errors set
-  `isError: true`. Limit, stale-precondition and idempotency refusals return
-  structured refusals (`refused: "limit" | "precondition" | "idempotency"`) and
-  write nothing.
+  (ordered write entries committed together; see [Batch writes](#batch-writes)).
+  `dryRun` also skips blob writes and resource notifications.
+- **Write controls are extension-only**: HTTP extension write calls
+  (`noonien_edit`/`noonien_decide` and their deprecated aliases) also read
+  `Idempotency-Key` or `X-Idempotency-Key`, and `Dry-Run` or `X-Dry-Run`
+  headers; explicit arguments override the headers. **The nine official tools
+  ignore these headers and ignore `dryRun`/`idempotencyKey`/`batch` arguments
+  rather than refusing them — passing `dryRun: true` or an idempotency key to
+  `create_entities` or another official tool performs a real write.**
+- **Result envelope**: JSON-result tools put JSON text in `content` and the
+  result in `structuredContent`. `create_entities` and `create_relations` put
+  the JSON array of created items only in `content[0].text`, with
+  `structuredContent` shaped `{ entities, skipped? }` / `{ relations, skipped? }`;
+  a skipped notice is a separate second text block, not part of
+  `content[0].text`. `add_observations` (and the grouped row-based write
+  actions) put the `results` array in `content[0].text` and `{ results }` in
+  `structuredContent`. Other JSON tools return the same result object in both
+  `content[0].text` and `structuredContent`. The official delete tools return
+  their message string in `content` with
+  `structuredContent: { success: true, message }`. Grouped single-action calls
+  return the action's payload in `content[0].text` without the echoed action or
+  `dryRun`, while `structuredContent` adds `action` and `dryRun: true` on dry
+  runs; grouped batch calls return a JSON array of per-entry
+  `{ action, ...result }` in `content[0].text` and
+  `structuredContent: { action, results: [{ action, ...result }], dryRun? }`.
+  Deprecated flat aliases strip the echoed `action` and return the legacy
+  shape.
+- **Errors and refusals**: every failure sets `isError: true`. Structured
+  refusals (`refused: "limit" | "precondition" | "idempotency"`) write nothing
+  and appear in `structuredContent`; other failures (missing entity or
+  observation, invalid arguments, disabled tool, blob errors) are text-only tool
+  errors. Refusals raised by the limit gate, idempotency conflict and batch-entry
+  paths are returned directly without an echoed grouped `action`; a top-level
+  precondition refusal on a grouped action includes `action` (and
+  `dryRun: true` on a dry run). See
+  [Preconditions and refusals](#preconditions-and-refusals).
 - Reads accept `limit`/`offset` where listed, and `result` carries relations
   touching the returned entities (including relations to entities outside the
   result set). `read_graph` additionally takes `entityTypes`; the three official
@@ -57,6 +81,11 @@ Shared rules in one paragraph:
   client written for `@modelcontextprotocol/server-memory` keeps working.
 
 ## Tools: official nine
+
+These nine tools keep their exact official schemas. `dryRun`, `idempotencyKey`,
+`batch` and the HTTP write-control headers do not apply to them: they are
+ignored, not refused, so a controlled write must use `noonien_edit` or
+`noonien_decide`.
 
 ### `create_entities`
 
@@ -72,7 +101,9 @@ given.
 | ---------- | ------------------------------------------------------- | -------- | ------------------ |
 | `entities` | array of `{ name, entityType, observations: string[] }` | yes      | Entities to create |
 
-**Result:** `{ entities: created[], skipped?: string[] }`
+**Result:** `content[0].text` is the JSON array of created entities only;
+`structuredContent` is `{ entities: created[], skipped?: string[] }`. When
+anything is skipped, `content[1].text` is the separate official skipped notice.
 
 ```json
 {
@@ -102,7 +133,9 @@ endpoint fails the whole call with `Entity with name ... not found`. Relations
 already present, or repeated in the same call, are skipped and listed in
 `skipped` with a notice.
 
-**Result:** `{ relations: added[], skipped?: relations[] }`
+**Result:** `content[0].text` is the JSON array of added relations only;
+`structuredContent` is `{ relations: added[], skipped?: relations[] }`. When
+anything is skipped, `content[1].text` is the separate official skipped notice.
 
 ```json
 {
@@ -121,7 +154,8 @@ repeated inside one request is added once.
 
 **Input:** `{ observations: [{ entityName, contents: string[] }] }`
 
-**Result:** `{ results: [{ entityName, addedObservations: string[] }] }`
+**Result:** `content[0].text` is the JSON array of per-entity results;
+`structuredContent` is `{ results: [{ entityName, addedObservations: string[] }] }`.
 
 ```json
 {
@@ -136,7 +170,8 @@ repeated inside one request is added once.
 
 Deletes entities, their observations and their incident relations (durable
 tombstones). Unknown names are ignored rather than failing; the message names the
-ones not found, and a fully successful call reports success.
+ones not found, and a fully successful call reports success. Counts cover
+distinct requested names, so a repeated name counts once.
 
 **Input:** `{ entityNames: string[] }`  
 **Result:** `{ success: true, message }`
@@ -153,7 +188,10 @@ ones not found, and a fully successful call reports success.
 
 Deletes observation content from entities. Deletion is content-level: every
 occurrence of a listed content goes. A batch is not all-or-nothing; missing
-entities are named in the message. Prefer `noonien_edit` action
+entities are named in the message (`Entities not found: ...`). A missing
+observation on an existing entity is counted as not deleted but is not reported
+as a missing entity. Counts cover distinct requested `(entityName, content)`
+pairs, so duplicates count once. Prefer `noonien_edit` action
 `update_observations` to replace a content in place.
 
 **Input:** `{ deletions: [{ entityName, observations: string[] }] }`  
@@ -169,8 +207,11 @@ entities are named in the message. Prefer `noonien_edit` action
 ### `delete_relations`
 
 Deletes relations matched by their exact `(from, to, relationType)` triple;
-unmatched entries are ignored and counted. To delete an entity and its edges
-use `delete_entities`.
+unmatched entries are ignored and counted. Counts cover distinct requested
+triples, so duplicates count once; when every distinct triple matched the
+message is `Relations deleted successfully`, otherwise it reports
+`Deleted X of Y relations. The rest matched nothing.` To delete an entity and
+its edges use `delete_entities`.
 
 **Input:** `{ relations: [{ from, to, relationType }] }`  
 **Result:** `{ success: true, message }`
@@ -200,8 +241,8 @@ are those touching the returned entities.
 Literal case-insensitive substring search over entity names, types and
 observation contents; matches are returned in name order with their incident
 relations. `entityType` narrows to one exact type; `observationLimit`,
-`limit` and `offset` apply as above. For ranked natural-language search use
-`noonien_find` action `find_nodes`.
+`limit` and `offset` apply as above. `query` is at most 2048 characters. For
+ranked natural-language search use `noonien_find` action `find_nodes`.
 
 ```json
 {
@@ -223,17 +264,87 @@ result. `observationLimit` applies.
 ## Tools: grouped extensions
 
 The extension surface is grouped into three multi-action tools. `action` is
-required; every other field is the action's own input; the result echoes
-`action` in `structuredContent` together with the action's result shape. The
-surviving 1.x flat names and the pre-grouping 2.0 `attach_blob` name remain
-callable as deprecated, unlisted aliases that return the legacy result shape
-(without the echoed action); see [Migration](migration.md) for removed 1.x
-additions such as `find_duplicates`.
+required; every other field is the action's own input. A single-action call
+returns the action's payload in `content[0].text` and
+`structuredContent: { action, ...result }`, with `dryRun: true` added for a dry
+run; the payload text itself does not echo `action` or `dryRun`. The surviving
+1.x flat names and the pre-grouping 2.0 `attach_blob` name remain callable as
+deprecated, unlisted aliases that return the legacy result shape (without the
+echoed action); see [Migration](migration.md) for removed 1.x additions such as
+`find_duplicates`.
+
+### Batch writes
+
+Both write tools (`noonien_edit` and `noonien_decide`) accept `batch` alongside
+their required top-level `action` (the top-level `action` is required and
+echoed in the result even when every entry has its own action):
+
+- `batch` is a non-empty array of write entries. Each entry has its own
+  `action`, which must be a write action of the same tool
+  (`update_entities`, `update_observations`, `update_relations`,
+  `set_observations`, `merge_entities`, `attach_blob` for `noonien_edit`;
+  `resolve_conflict` for `noonien_decide`), plus that action's fields. Entries
+  are validated against their action schema and apply in request order, so
+  later entries see earlier entries' changes.
+- Root `dryRun` and `idempotencyKey` apply to the whole batch: `dryRun` previews
+  every entry and writes nothing, and the idempotency key is scoped to
+  `{ action, batch }`. Entry-level `dryRun`, `idempotencyKey` and `batch` are
+  stripped and ignored.
+- Hard refusals (invalid entry or action, limit, stale precondition, idempotency
+  conflict, missing entity/observation, blob error) abort the batch, roll back
+  its transaction and write nothing. Soft per-entry results such as
+  `updated: false`, `merged: false` or `changed: false` are ordinary results:
+  they do not abort the batch, and the other entries commit.
+- `content[0].text` is the JSON array of per-entry `{ action, ...result }`
+  objects. `structuredContent` is
+  `{ action, results: [{ action, ...result }], dryRun?: true }`.
+
+```json
+{
+  "name": "noonien_edit",
+  "arguments": {
+    "action": "update_entities",
+    "batch": [
+      { "action": "update_entities", "entities": [{ "name": "Ada", "newName": "Ada Lovelace" }] },
+      {
+        "action": "set_observations",
+        "entries": [{ "entityName": "Ada Lovelace", "key": "role", "value": "analyst" }]
+      }
+    ]
+  }
+}
+```
+
+```json
+{
+  "action": "update_entities",
+  "results": [
+    {
+      "action": "update_entities",
+      "results": [
+        { "name": "Ada", "renamedTo": "Ada Lovelace", "entityType": "person", "updated": true }
+      ]
+    },
+    {
+      "action": "set_observations",
+      "results": [
+        {
+          "entityName": "Ada Lovelace",
+          "key": "role",
+          "content": "role: analyst",
+          "action": "added"
+        }
+      ]
+    }
+  ]
+}
+```
 
 ### `noonien_find` — read actions
 
 Read-only. The tool accepts `limit`/`offset` across its paged actions and
-**rejects write requests**.
+**rejects write requests**. Its deprecated flat read names are callable but
+unlisted.
 
 #### `find_nodes`
 
@@ -245,32 +356,36 @@ observations that matched are returned.
 
 **Inputs**
 
-| Field                       | Type / default         | Meaning                                                                     |
-| --------------------------- | ---------------------- | --------------------------------------------------------------------------- |
-| `query`                     | string                 | Words to match; omit when filters alone select entities                     |
-| `entityType`                | string                 | Exact entity type filter                                                    |
-| `key`                       | string                 | Entities holding an observation of this key (exact key or `key: value`)     |
-| `value`                     | string                 | With `key`, its current value; without `key`, exact observation content     |
-| `relatedTo`, `relationType` | strings                | Entities related to `relatedTo` (optionally one relation type)              |
-| `updatedSince`              | ISO-8601               | Entities touched by any operation (metadata included) at/after the instant  |
-| `sort`                      | `relevance` (default)  | Order by relevance or by newest touching operation first                    |
-| `depth`                     | 0..5, default 0        | Include graph neighbours up to this many hops with decaying proximity boost |
-| `includeExpired`            | boolean, default true  | Whether expired TTL facts are shown                                         |
-| `resolveAliases`            | boolean, default false | Resolve canonical aliases in query and filters                              |
-| `asOf`                      | ISO-8601               | Search the graph as it stood at the cut                                     |
-| `includeDeleted`            | boolean                | Also match deleted/replaced history retained in the log                     |
-| `observationLimit`          | number                 | Return at most N matched observations per entity and add observationCount   |
-| `snippets`                  | boolean                | Add a snippets map (content -> excerpt around the first query match)        |
-| `limit`, `offset`           | numbers                | Page of ranked results                                                      |
+| Field              | Type / default         | Meaning                                                                                                      |
+| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `query`            | string, max 2048       | Words to match; omit when filters alone select entities                                                      |
+| `entityType`       | string                 | Exact entity type filter                                                                                     |
+| `key`              | string                 | Entities holding an observation of this key (exact key or `key: value`)                                      |
+| `value`            | string                 | With `key`, its current value; without `key`, exact observation content                                      |
+| `relatedTo`        | string                 | Entities related to this entity (either relation direction)                                                  |
+| `relationType`     | string                 | With `relatedTo`, only relations of this type to it; alone, entities with any incident relation of this type |
+| `updatedSince`     | ISO-8601               | Entities touched by any operation (metadata included) at/after the instant                                   |
+| `sort`             | `relevance` (default)  | Order by relevance (`relevance`) or by newest touching operation first (`recent`)                            |
+| `depth`            | 0..5, default 0        | With query text, include neighbours of strong matches up to this many hops with decaying proximity boost     |
+| `includeExpired`   | boolean, default true  | Whether expired TTL observations are shown; `false` can hide an entity whose observations all expired        |
+| `resolveAliases`   | boolean, default false | Resolve canonical aliases in `query` (whole words), `relatedTo` and `value`                                  |
+| `asOf`             | ISO-8601               | Search the graph as it stood at the cut                                                                      |
+| `includeDeleted`   | boolean                | Also match deleted/replaced history retained in the log                                                      |
+| `observationLimit` | number                 | Return at most N matched observations per entity and add `observationCount`                                  |
+| `snippets`         | boolean                | With query text, add a snippets map (content -> excerpt around the first query match)                        |
+| `limit`, `offset`  | numbers                | Page of ranked results                                                                                       |
 
 **Result:** `{ entities: [{ name, entityType, observations, observationCount?, snippets?,
-version, updatedAt, changedBy, state?, node?, ts?, actor? }],
-relations, count, scores: { [name]: { bm25|fuzzy, proximity? } },
-scoring: { bm25, fuzzy?, proximity }, truncated?, historicalLimit? }`
-where `count` is the total before paging, `observationCount` is the number of matching
-observations before `observationLimit`, and `updatedAt`/`changedBy` report the newest
-touching operation's timestamp and node. With historical/`includeDeleted` searches,
-`state` is `current`, `historical` for deleted observations or `deleted` for deleted entities.
+version?, updatedAt?, changedBy?, state?, node?, ts?, actor? }], relations, count,
+scores: { [name]: { bm25|fuzzy, proximity? } }, scoring: { bm25, fuzzy?, proximity },
+truncated?, historicalLimit? }` where `count` is the total before paging,
+`observationCount` is the number of matching observations before `observationLimit`
+(present only when `observationLimit` is given), and `updatedAt`/`changedBy` report the
+newest touching operation's timestamp and node. `depth` and `snippets` only take effect
+when query text is present. With `includeDeleted: true`, the retained log is searched and
+current entities carry `state: "current"` while deleted-observation and deleted-entity
+ghosts carry `state: "historical"` or `"deleted"` plus `version`, `node`, `ts`, `actor`
+and `historicalLimit: "retained-log"`; `asOf` alone does not add those ghost fields.
 
 ```json
 {
@@ -330,8 +445,10 @@ names skipped, relation direction ignored).
 No inputs. Lists elements more than one author has written, each author's latest
 value and timestamp, and the operation count. Authors are shards; an import
 writes `<node>-import`, so an import and a later local deletion appear as two
-authors. An element settled by a newer `resolve_conflict` `conflict.settle` is
-excluded.
+authors. An element settled by `resolve_conflict` is excluded only while its
+`conflict.settle` marker is newer than every author's latest operation and the
+folded state still matches the settle outcome; a later competing operation or a
+fold state that disagrees reopens the conflict.
 
 **Result:** `{ conflicts: [{ element, authors: [{ node, ts, value }], operations }],
 idempotencyConflicts?: [{ key, actor, scope, canonical: { node, txId, requestHash, opId },
@@ -339,60 +456,143 @@ losing: [{ node, txId, requestHash, opIds }] }] }`. The optional `idempotencyCon
 lists concurrent same-key writes from different nodes, with the canonical record that won
 and the losing records to inspect or revert.
 
+```json
+{ "name": "noonien_find", "arguments": { "action": "read_conflicts" } }
+```
+
+```json
+{
+  "action": "read_conflicts",
+  "conflicts": [
+    {
+      "element": "observation \"Ada\" \"role: analyst\"",
+      "authors": [
+        { "node": "n1", "ts": "2026-01-01T00:00:00.000Z", "value": "role: analyst" },
+        { "node": "n2", "ts": "2026-01-01T00:00:01.000Z", "value": "(deleted)" }
+      ],
+      "operations": 2
+    }
+  ]
+}
+```
+
 #### `read_history`
 
-Operations that touched the named entities, newest first. At least `entityNames`,
-`content` or `key` is required.
+Operations that touched the named entities, newest first. At least a non-empty
+`entityNames` array, `content` or `key` is required (`entityNames: []` without
+`content`/`key` is invalid).
 
-| Field         | Default      | Meaning                                                                    |
-| ------------- | ------------ | -------------------------------------------------------------------------- |
-| `entityNames` | optional     | Entities to trace; a relation counts under both of its endpoints           |
-| `content`     | —            | Only operations on observations with exactly this content                  |
-| `key`         | —            | Only operations on observations whose key token (text before `: `) is this |
-| `since`       | —            | Only operations at/after this ISO-8601 moment (HLC-physical)               |
-| `until`       | —            | Only operations at/before this ISO-8601 moment (HLC-physical)              |
-| `limit`       | 50 (max 500) | Page size                                                                  |
-| `offset`      | 0            | Skip this many operations                                                  |
-| `session`     | —            | Only operations authored in this operation session                         |
+| Field         | Default      | Meaning                                                                                                |
+| ------------- | ------------ | ------------------------------------------------------------------------------------------------------ |
+| `entityNames` | optional     | Entities to trace; a relation op counts for either endpoint but is returned once under the first match |
+| `content`     | —            | Only operations on observations with exactly this content                                              |
+| `key`         | —            | Only operations on observations whose key token (text before `: `) is this                             |
+| `since`       | —            | Only operations at/after this ISO-8601 moment (HLC-physical)                                           |
+| `until`       | —            | Only operations at/before this ISO-8601 moment (HLC-physical)                                          |
+| `limit`       | 50 (max 500) | Page size                                                                                              |
+| `offset`      | 0            | Skip this many operations                                                                              |
+| `session`     | —            | Only operations authored in this operation session                                                     |
 
 **Result:** `{ entries: [{ entityName, ts, node, kind, detail, actor?, session? }] }`.
-`actor` is `{ kind: "http"|"stdio"|"cli", subject?, client?, transport?,
-advisory? }` when stamped; aliases appear under both names; `shard.compact` is
-omitted.
+Each operation produces at most one entry even when it names two endpoints or an
+alias and its target; `entityName` is the first name in the operation's name order
+that matches the filter. `actor`
+is `{ kind: "http"|"stdio"|"cli", subject?, client?: { name, version }, transport?,
+advisory? }` when stamped; `shard.compact` is omitted.
+
+```json
+{
+  "name": "noonien_find",
+  "arguments": { "action": "read_history", "entityNames": ["Ada"], "limit": 10 }
+}
+```
+
+```json
+{
+  "action": "read_history",
+  "entries": [
+    {
+      "entityName": "Ada",
+      "ts": "2026-01-01T00:00:00.000Z",
+      "node": "n1",
+      "kind": "observation.add",
+      "detail": "role: analyst",
+      "actor": { "kind": "http", "subject": "alice", "transport": "streamable-http" },
+      "session": "session-1"
+    }
+  ]
+}
+```
 
 #### `read_changes`
 
-What moved in a window: entities touched (as they are now) and deleted names.
+What moved in a window: entities touched (as they are at the end of the window,
+or now without `until`) and deleted names.
 
-| Field             | Meaning                                                                                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `since`           | ISO-8601 moment to read after; omit for the last five minutes, or pass the previous `until` with a fresh explicit `until`                                                                                                |
-| `until`           | Optional upper edge; with both `since` and `until` the window is the HLC-physical half-open `(since, until]` with no overlap and normalized cursors; with `until` alone, `since` defaults to five minutes before `until` |
-| `limit`, `offset` | Page the entities                                                                                                                                                                                                        |
+| Field             | Meaning                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `since`           | ISO-8601 lower edge; omit for the last five minutes, or pass the previous `until` with a fresh `until` |
+| `until`           | Optional upper edge; with both `since` and `until`, the half-open HLC-physical window `(since, until]` |
+| `limit`, `offset` | Page the entities                                                                                      |
 
-Without `until`, the window ends at this node's clock and reaches five minutes
-further back than `since` to absorb clock skew. With `until` alone, `since`
-defaults to five minutes before `until`; pass the previous `until` as `since`
-together with an explicit fresh `until` for an exact non-overlapping delta.
+Without `until`, the window uses timestamp comparison and is inclusive from five
+minutes before `since` (or before now when `since` is omitted) up to this node's
+clock; a future `since` is clamped to now, and operations stamped after the end are
+excluded. With `until` alone, `since` defaults to five minutes before `until`. With
+both `since` and `until`, the window is the HLC-physical half-open `(since, until]`
+with no overlap; the response reports the normalized `since` and `until` cursors,
+so pass the previous `until` as `since` with a fresh `until` for an exact delta.
 Reading the same window twice is harmless.
 
 **Result:** `{ entities, relations, since, until, deleted: string[] }`
 
+`deleted` lists only names deleted in the window that are absent from the current
+fold (or from the fold at `until` when an explicit `until` is given). Filters
+`entityType` and `relation` omit deleted names from `deleted`, which can match `entity`
+and `node` only.
+
+```json
+{
+  "name": "noonien_find",
+  "arguments": {
+    "action": "read_changes",
+    "since": "2026-01-01T00:00:00.000Z",
+    "until": "2026-01-01T00:05:00.000Z"
+  }
+}
+```
+
+```json
+{
+  "action": "read_changes",
+  "entities": [{ "name": "Ada", "entityType": "person", "observations": ["role: analyst"] }],
+  "relations": [],
+  "since": "2026-01-01T00:00:00.000Z",
+  "until": "2026-01-01T00:05:00.000Z",
+  "deleted": ["Bob"]
+}
+```
+
 ### `noonien_edit` — write actions
 
 A write tool: absent from and refused by a read-only profile; `destructiveHint`
-is true because edits tombstone what they replace. `update_entities`,
-`update_observations`, `update_relations`, `set_observations` and `merge_entities`
-accept optional per-target version preconditions (see
-[Preconditions and refusals](#preconditions-and-refusals)); `attach_blob` takes
-none. Each entry in a batch applies in order. `action` is required and echoed.
+is true because some edits tombstone what they replace (a type-only update,
+metadata-only `set_observations` and no-op entries write no tombstone or nothing
+at all). `update_entities`, `update_observations`, `update_relations`,
+`set_observations` and `merge_entities` accept optional per-target version
+preconditions (see [Preconditions and refusals](#preconditions-and-refusals));
+`attach_blob` takes none. Each entry in a batch applies in order (see
+[Batch writes](#batch-writes)). `action` is required and echoed.
 
 #### `update_entities`
 
 Renames and/or changes the entity type, keeping observations, relations and
-metadata. A rename records a canonical alias from the old name to the new one; a
-rename onto an existing name is refused rather than merging. Unknown names are
-reported in `reason`; the batch keeps its other entries.
+metadata. A rename tombstones the old entity and writes a canonical alias from the
+old name to the new one; a rename onto an existing name is refused rather than
+merging. A type-only change writes a new `entity.create`. `updated: true` means the
+entry was accepted/applicable, even when it changes nothing (same name and type
+writes no operation); `updated: false` with `reason` reports an unknown name or an
+existing target name, and the batch keeps its other entries.
 
 | Field                   | Meaning                                           |
 | ----------------------- | ------------------------------------------------- |
@@ -417,7 +617,9 @@ reported in `reason`; the batch keeps its other entries.
 
 Replaces observation content in place. Content-level: every occurrence of
 `oldContent` goes and `newContent` is added once; replacing with content the
-entity already holds only removes the old. Unknown entity/content returns
+entity already holds only removes the old. `updated: true` means the replacement
+was accepted/applicable, even when `oldContent === newContent` on a present
+observation (a no-op writes nothing). Unknown entity or content returns
 `updated: false` with a reason.
 
 | Field                  | Meaning                           |
@@ -443,7 +645,10 @@ entity already holds only removes the old. Unknown entity/content returns
 
 Changes the type of existing relations and/or repoints endpoints. Matched by
 current `(from, to, relationType)`; target endpoints must exist. Missing
-relation or endpoint is reported with `updated: false`, not thrown.
+relation or endpoint is reported with `updated: false`, not thrown. `updated: true`
+means accepted/applicable, even when the new triple equals the current one (a
+no-op writes nothing). The result echoes the requested/current original triple,
+not the new values.
 
 | Field                                                  | Meaning                          |
 | ------------------------------------------------------ | -------------------------------- |
@@ -452,6 +657,25 @@ relation or endpoint is reported with `updated: false`, not thrown.
 | `relations[].version`                                  | Precondition: relation version   |
 
 **Result:** `{ results: [{ from, to, relationType, updated, reason? }] }`
+
+```json
+{
+  "name": "noonien_edit",
+  "arguments": {
+    "action": "update_relations",
+    "relations": [
+      { "from": "Ada", "to": "Bob", "relationType": "knows", "newRelationType": "mentors" }
+    ]
+  }
+}
+```
+
+```json
+{
+  "action": "update_relations",
+  "results": [{ "from": "Ada", "to": "Bob", "relationType": "knows", "updated": true }]
+}
+```
 
 #### `set_observations`
 
@@ -471,9 +695,12 @@ twin cannot survive. `key` may not contain `: `. A missing entity fails as
 | `entries[].version?`   | Precondition: newest version of the key                           |
 
 **Result:** `{ results: [{ entityName, key, content, action: "added"|"replaced"|"unchanged",
-confirmed?, metadataUpdated? }] }`. An unchanged value with `confirm`
-reports `confirmed: true`; unchanged with metadata reports
-`metadataUpdated: true`; unchanged with neither writes nothing.
+confirmed?, metadataUpdated? }] }`. On `added` or `replaced`, `source`/`expiresAt`
+write observation metadata without an extra flag, while `confirm` has no effect
+(it only affects an unchanged value); the result is just `action`. On
+`unchanged`, `confirm: true` records freshness and reports `confirmed: true`,
+`source`/`expiresAt` write annotation metadata and report `metadataUpdated: true`
+(both may be true together), and unchanged with neither writes nothing.
 
 ```json
 {
@@ -486,20 +713,41 @@ reports `confirmed: true`; unchanged with metadata reports
         "key": "role",
         "value": "lead",
         "source": "team notes",
-        "expiresAt": "2026-12-31T00:00:00.000Z",
-        "confirm": true
+        "expiresAt": "2026-12-31T00:00:00.000Z"
       }
     ]
   }
 }
 ```
 
+```json
+{
+  "action": "set_observations",
+  "results": [
+    {
+      "entityName": "Ada",
+      "key": "role",
+      "content": "role: lead",
+      "action": "replaced"
+    }
+  ]
+}
+```
+
+To confirm an unchanged value without rewriting it, send the same entry with
+`"confirm": true`; the result reports `"action": "unchanged", "confirmed": true`
+(and `metadataUpdated: true` if `source`/`expiresAt` were also supplied).
+
 #### `merge_entities`
 
 Merges one entity into another: union of observations (deduplicated), relations
 repointed to the target, metadata copied, target keeps its name, source deleted
-and recorded as a canonical alias. `dryRun: true` reports the same counts and
-writes nothing. Each entry accepts `fromVersion`/`intoVersion` preconditions.
+and recorded as a canonical alias. For observations already on the target, the
+target's metadata wins over the source's. `observationsJoined` counts only
+observations newly added to the target. `dryRun: true` reports the same counts
+and `applied: false`, writing nothing; `applied` is `false` on a dry run or a
+refused entry (`merged: false` with `reason`), and `true` when written. Each
+entry accepts `fromVersion`/`intoVersion` preconditions.
 
 **Input:** `{ merges: [{ from, into, fromVersion?, intoVersion? }], dryRun? }`  
 **Result:** `{ results: [{ from, into, merged, reason?, observationsJoined?,
@@ -519,11 +767,16 @@ relationsRepointed?, removedName?, applied? }] }`
 #### `attach_blob`
 
 Attaches a content-addressed binary blob (screenshot, PDF, audio) to an existing
-observation without touching its text. Supply base64 `data` plus `mime`, or the
-`hash` of an existing blob; optional `name` is a display name. Bytes are
-deduplicated by SHA-256 and replicated by the daemon; size and MIME limits from
-`blobs.*` apply. `dryRun: true` validates the request, computes the metadata and
-writes neither the blob nor the attachment.
+observation without touching its text. Supply exactly one of: base64 `data` plus a
+non-empty `mime` (required with `data`), or the `hash` of an existing stored blob.
+If both `data` and `hash` are supplied, `data` is used and `hash` is ignored. With
+`hash`, the stored blob's own MIME type is returned and any supplied `mime` is
+ignored; optional `name` is a display name (and overrides the stored name when
+using `hash`). The target entity and exact observation must exist before any bytes
+are stored. Bytes are deduplicated by SHA-256 and replicated by the daemon; size
+and MIME limits from `blobs.*` apply, and a store backend is required.
+`dryRun: true` validates the request, computes the metadata and writes neither the
+blob nor the attachment.
 
 **Result:** `{ hash, mime, size, name? }`
 
@@ -548,17 +801,21 @@ A write tool (absent from and refused by a read-only profile); the result echoes
 
 #### `resolve_conflict`
 
-Settles a contested observation or relation after `noonien_find` action `read_conflicts`: `keep: true`
-makes it stand, `keep: false` makes it go, with a fresh stamp ordering after
-everything this node has seen (clamped to the clock-skew bound). Re-creating an
-existing element is skipped and deleting an already tombstoned one changes
-nothing, so use this action instead. A non-contested element already standing as
-asked writes nothing and reports `changed: false`; a contested element already
-standing as asked still writes the `conflict.settle` marker and reports
-`changed: true`. Each entry names exactly one observation
-(`entityName` + `content`) or one relation (`from` + `to` + `relationType`), and
-accepts an optional `version` precondition. An observation requires the entity
-to exist; a kept relation requires both endpoints.
+Settles a contested observation or relation after `noonien_find` action
+`read_conflicts`: `keep: true` makes it stand, `keep: false` makes it go. A fresh
+add or delete is written only when the folded state disagrees with `keep`, with a
+stamp ordering after everything this node has seen (clamped to the clock-skew
+bound); when the fold already agrees, no graph operation is written. A
+non-contested element already standing as asked writes nothing and reports
+`changed: false`. A contested element (one listed by `read_conflicts`) writes the
+`conflict.settle` marker even when the fold already agrees, reports
+`changed: true`, and is excluded from conflicts only while the marker remains
+newer than every author's latest operation and the fold still matches the settle
+outcome; a later competing operation reopens it. Each entry names exactly one
+observation (`entityName` + `content`) or one relation
+(`from` + `to` + `relationType`), never both and never neither, and accepts an
+optional `version` precondition. An observation requires the entity to exist; a
+kept relation requires both endpoints.
 
 **Result:** `{ results: [{ element, keep, changed }] }`
 
@@ -568,6 +825,16 @@ to exist; a kept relation requires both endpoints.
   "arguments": {
     "action": "resolve_conflict",
     "elements": [{ "entityName": "Ada", "content": "role: analyst", "keep": true }]
+  }
+}
+```
+
+```json
+{
+  "name": "noonien_decide",
+  "arguments": {
+    "action": "resolve_conflict",
+    "elements": [{ "from": "Bob", "to": "Rome", "relationType": "lives in", "keep": false }]
   }
 }
 ```
@@ -585,38 +852,124 @@ Extension writes accept optimistic-concurrency preconditions:
 | `set_observations`    | `version`                    | newest version of `key`   |
 | `resolve_conflict`    | `version`                    | contested element version |
 
-Read a version from `memory://knowledge-graph?meta=1` (`versions.entities`,
-`versions.observations`, `versions.relations`), `find_nodes` entities
-(`version`), or `expand_nodes` entities. A stale write returns `isError: true`
-with `structuredContent: { refused: "precondition", expected, actual, current? }`
-and changes nothing. `current` is present for entity, observation and key targets
-and omitted for relation targets; `attach_blob` takes no version precondition.
+Read a version from `memory://knowledge-graph?meta=1`: the canonical observation
+version is `metadata[entity][content].version`, entity versions are under
+`versions.entities[name]`, and relation versions are under
+`versions.relations[JSON.stringify(["relation", from, to, relationType])]`.
+`versions.observations` retains internal JSON-encoded keys
+`JSON.stringify(["observation-content", entityName, content])`. `find_nodes`
+entities and `expand_nodes` entities also carry `version` (`find_nodes` reports the
+version at the `asOf` cut when `asOf` is given).
 
-Limit refusals return `isError: true` with `structuredContent: { refused: "limit",
-limit, message }` where `limit` is `elements`, `payload`, `hygiene`, `batch`,
-`observation`, `entities`, `observations`, `response`, `rate` or `concurrent`.
+A stale write returns `isError: true` with
+`structuredContent: { refused: "precondition", expected, actual, current? }` and
+changes nothing. `current` is the full current `Entity` (not a version string): it
+is present for entity, observation and key targets when the entity exists, absent
+when the entity is missing, and omitted for relation targets. `attach_blob` takes
+no version precondition.
+
+Structured refusals set `isError: true` and put the refusal in `structuredContent`:
+
+- **Precondition**: `{ refused: "precondition", expected, actual, current? }`.
+- **Limit**: `{ refused: "limit", limit, message }` where `limit` is `elements`,
+  `payload`, `hygiene`, `batch`, `observation`, `entities`, `observations`,
+  `response`, `rate` or `concurrent`. Strict hygiene is a structured limit refusal
+  with `limit: "hygiene"`.
+- **Idempotency**: `{ refused: "idempotency", key, message }` when an idempotency
+  key is reused with a different request payload.
+
+A limit refusal from the call gate, an idempotency refusal, and a refusal thrown by
+a batch entry are returned directly without the grouped `action`; a top-level
+precondition refusal on a grouped action includes `action` (and `dryRun: true` on a
+dry run). All structured refusals write nothing.
+
+Other tool failures are text-only `isError: true` results without a structured
+refusal: a missing entity or observation (`Entity with name ... not found`,
+`Observation ... not found`), invalid arguments or schema validation failures, a
+tool disabled by the active profile or token scope, missing blob store/data/hash,
+blob policy or integrity errors, and other thrown errors.
 
 ## Resources
 
-All resources are read-only and answer JSON (or markdown for the guide) through
-one query-aware dispatcher. Unknown, duplicate or malformed query parameters are
-refused by name; resource listing, reads and subscriptions require `memory:read`
-under HTTP auth.
+All resources are read-only and served through one query-aware dispatcher. They
+answer JSON text except `memory://guide` (markdown) and `memory://blobs/{hash}`
+(base64 `blob` binary content, no `text`). Unknown, duplicate or malformed query
+parameters are refused by name; resource listing, reads and subscriptions require
+`memory:read` under HTTP auth.
 
-| Resource                          | Query parameters                                                                  | Returns                                                                                                                                                                                                                                                                                 |
-| --------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory://guide`                  | none                                                                              | Self-contained markdown field guide with tools, actions, workflows, limits and examples                                                                                                                                                                                                 |
-| `memory://knowledge-graph`        | `asOf=<ISO>`, `meta=1`, `attachments=1`                                           | Folded graph; with `asOf` the graph at that cut; with `meta=1` or `attachments=1`, per-observation metadata (and with `meta=1`, graph versions and top-level actors)                                                                                                                    |
-| `memory://changes`                | `since`, `until`, `entity`, `entityType`, `relation`, `node`, `limit`, `offset`   | Same body as `read_changes`; bare URI is the last five minutes                                                                                                                                                                                                                          |
-| `memory://diff`                   | `from` (required ISO-8601 cut), `to` (ISO-8601 cut, default now)                  | Entities added, removed or changed and relations added or removed between the two cuts                                                                                                                                                                                                  |
-| `memory://health`                 | `days=<n>` (review/unconfirmed window, default 30; stale window fixed at 90 days) | Health counts (stale, conflicts, expired, unconfirmed, pending purges, purged facts, missing blobs, hygiene), mesh state, cost signals (`shardsHeld`, `shardCeiling`, `nearShardCeiling`, `operationCount`, `foldTimeMs`, checkpoint age/bytes/matches), last verification and warnings |
-| `memory://entity/{name}/versions` | `limit`, `offset`                                                                 | Entity content at each cut where it changed; resolves aliases and includes the alias chain                                                                                                                                                                                              |
-| `memory://alias/{name}`           | none                                                                              | Canonical target and redirect chain of a retired name                                                                                                                                                                                                                                   |
-| `memory://quota`                  | none                                                                              | Scope usage, limits, remaining capacity, over-quota entries and warnings                                                                                                                                                                                                                |
-| `memory://blobs/{hash}`           | none                                                                              | Content-addressed binary body (base64 in resource contents, original MIME type)                                                                                                                                                                                                         |
+| Resource template                                                                                    | Query parameters                                                                | Returns                                                                  |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `memory://guide`                                                                                     | none                                                                            | Markdown field guide with tools, actions, workflows, limits and examples |
+| `memory://knowledge-graph`                                                                           | `asOf`, `meta`, `attachments`                                                   | Folded graph; optional metadata, versions and actors                     |
+| `memory://changes` and `memory://changes{?since,until,entity,entityType,relation,node,limit,offset}` | `since`, `until`, `entity`, `entityType`, `relation`, `node`, `limit`, `offset` | Same body as `read_changes`                                              |
+| `memory://diff{?from,to}`                                                                            | `from` (required), `to` (default now)                                           | Graph diff between cuts; rejects `from > to`                             |
+| `memory://health`                                                                                    | `days`                                                                          | Health counts, mesh, cost, lastVerified and warnings                     |
+| `memory://entity/{name}/versions`                                                                    | `limit`, `offset`                                                               | Entity versions oldest first; aliases resolved                           |
+| `memory://alias/{name}`                                                                              | none                                                                            | Alias canonical target and redirect chain                                |
+| `memory://quota`                                                                                     | none                                                                            | Scope usage, limits, remaining capacity and warnings                     |
+| `memory://blobs/{hash}`                                                                              | none                                                                            | Base64 binary body and stored MIME type                                  |
 
-`limit` and `offset` on `memory://entity/{name}/versions` page the `versions` array while keeping
-the alias metadata. Examples:
+### Resource details
+
+- `memory://guide`: `text/markdown` field guide with tools, actions, workflows, limits and examples.
+- `memory://knowledge-graph`: `{ entities, relations }`; query `asOf=<ISO>` for a cut,
+  `meta=1` and/or `attachments=1` for metadata; see
+  [Knowledge graph metadata](#knowledge-graph-metadata).
+- `memory://changes` (bare, last five minutes) and
+  `memory://changes{?since,until,entity,entityType,relation,node,limit,offset}`:
+  query `since`, `until`, `entity`, `entityType`, `relation`, `node`, `limit`,
+  `offset`; same body as `read_changes`
+  (`{ entities, relations, since, until, deleted }`).
+- `memory://diff{?from,to}`: `from` is a required ISO-8601 cut and `to` is an
+  ISO-8601 cut defaulting to now; rejects invalid timestamps and `from > to`.
+  Returns `{ from, to, entities: { added, removed, changed: [{ name, before,
+  after }] }, relations: { added, removed } }`.
+- `memory://health`: optional `days=<n>` for the review/unconfirmed window
+  (default 30; stale window fixed at 90 days). Returns `{ staleEntities,
+  openConflicts, expiredFacts, unconfirmed, observationsPerEntity,
+  pendingPurges, purgedFacts, missingBlobs, hygiene, mesh, days, cost,
+  lastVerified?, warnings }`; `cost` has `shardsHeld`, `shardCeiling`,
+  `nearShardCeiling`, `operationCount`, `foldTimeMs` and optional
+  `checkpointAgeMs`, `checkpointBytes`, `checkpointMatches`; `lastVerified` is
+  `{ node, time, file, digest?, result }` when a verification marker exists;
+  `mesh` varies with daemon availability.
+- `memory://entity/{name}/versions`: optional `limit`, `offset` page the
+  `versions` array while keeping alias metadata. Returns `{ name, versions: [{ at,
+  version, present, entity }] }` oldest first; `version` is the operation id of
+  the newest touching operation at the cut; a deletion cut has `present: false,
+  entity: null`. Resolves aliases to the canonical entity and, when queried by a
+  retired name, adds `alias: { name, canonical, chain }`.
+- `memory://alias/{name}`: returns `{ name, canonical?, chain, dangling, present }`.
+  `chain` starts at `name`; `canonical` is omitted when unresolved; `dangling` is
+  true when the chain ends at an absent name; `present` reports whether `name`
+  exists now. A cyclic alias chain is an error.
+- `memory://quota`: returns `{ scope, entities, relations, observations, bytes,
+  opsWindow, windowMs, limits, remaining, overQuota, warnings }`. `limits` holds
+  the configured quota fields (`maxEntities`, `maxRelations`, `maxObservations`,
+  `maxBytes`, `maxOpsPerWindow`, `windowMs`, `softWarnings`); `remaining` holds
+  the per-limit room left.
+- `memory://blobs/{hash}`: one `contents[0]` `{ uri, mimeType, blob }` where `blob`
+  is base64 of the stored bytes and `mimeType` is the stored MIME type; requires a
+  store backend, and an unknown hash is an error.
+
+### Knowledge graph metadata
+
+With `meta=1` or `attachments=1`, `memory://knowledge-graph` adds
+`metadata[entity][content]`: per-observation metadata (`source?`, `expiresAt?`,
+`expired?`, `confirmedAt?`, `confirmedBy?`, `attachments?` with
+`{ hash, mime, name? }`) plus `version` and `actor` when present. With `meta=1`
+the body also adds top-level:
+
+- `versions`: `{ entities, observations, relations }`; `entities` is keyed by
+  entity name, while `observations` and `relations` retain internal JSON-encoded
+  keys `JSON.stringify(["observation-content", entityName, content])` and
+  `JSON.stringify(["relation", from, to, relationType])`.
+- `actors`: `{ entities, observations }` mapping entities and observation contents
+  to their newest operation's actor (`{ kind, subject?, client?: { name, version },
+  transport?, advisory? }`).
+
+With `asOf`, the graph, metadata, versions and actors are all taken at that cut.
+Examples:
 
 ```text
 memory://knowledge-graph?asOf=2026-01-01T00:00:00.000Z&meta=1
@@ -633,16 +986,22 @@ Subscriptions:
   filter list; the SDK sends `resources/updated` on that stream.
 - Subscribe to `memory://knowledge-graph` for graph changes, or to a concrete
   `memory://changes` URI with filters (`entity`, `entityType`, `relation`, `node`,
-  `since`, `until`). Filters are validated at subscribe and read; a refused
-  stream never becomes active.
+  `since`, `until`). Notification matching uses the `entity`, `entityType`,
+  `relation` and `node` filters; `since`/`until` are validated as ISO-8601 when
+  present but are not used for notification matching. A deleted name matches
+  `entity`/`node` filters only and is skipped when `entityType` or `relation` is
+  supplied. Filters are validated at subscribe and read; a refused stream never
+  becomes active.
 - Metadata-only changes notify the changes resources but not the
   knowledge-graph resource. A mutation that writes nothing is silent.
 
 ## MCP-native features
 
 - **Progress**: calls carrying a progress token receive ordered
-  `notifications/progress` events (`read_graph`, `search_nodes`, `read_changes`
-  and `find_nodes`).
+  `notifications/progress` events on a best-effort basis (notification failures
+  are ignored). `read_graph` and `search_nodes` emit `0/2` then `1/2`;
+  `read_changes` and `find_nodes` emit `0/2` then `2/2`. Other tools emit no
+  progress events, and a terminal completion notification is not guaranteed.
 - **Logging**: runtime notices are emitted through the era-appropriate logging
   channel (`notifications/message`, with legacy `logging/setLevel` filtering and
   modern per-request log levels).
@@ -658,18 +1017,43 @@ Foreign browser origins are refused with `403`; no CORS
 headers are sent. See [Authentication and tool profiles](authentication.md) for
 auth modes, scopes, TLS and profiles.
 
-| Route           | Method            | Scope / notes                                                                                                                                           |
-| --------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/mcp`          | POST, GET, DELETE | MCP over both protocol eras (legacy sessions and modern handler); authenticated unless `auth=off` on loopback                                           |
-| `/metrics`      | GET               | Prometheus text format; requires `memory:read` when auth is on; memory/scope gauges, tool call, per-request server and graph/log series                 |
-| `/admin/reload` | POST              | Re-read the configuration file and reapply the reloadable subset (profile, limits/hygiene, auth/origin policy, runtime policy); requires `memory:admin` |
+| Route           | Method            | Scope / notes                                                                                                                                                                                                   |
+| --------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/mcp`          | POST, GET, DELETE | `POST` opens/continues a legacy session or reaches the modern 2026-07-28 handler; `GET`/`DELETE` are for legacy sessions and require `mcp-session-id` (else `400`); authenticated unless `auth=off` on loopback |
+| `/metrics`      | GET               | Prometheus text format; requires `memory:read` when auth is on; memory/scope gauges, tool call, per-request server and graph/log series                                                                         |
+| `/admin/reload` | POST              | Re-read the configuration file and reapply the reloadable subset (profile, limits/hygiene, auth/origin policy, runtime policy); requires `memory:admin`                                                         |
 
-Streamable HTTP JSON responses are compressed with Brotli or gzip above 1 KiB
-when the client accepts it; SSE streams are compressed through the streaming
-transform whenever the client accepts it. Graceful shutdown drains in-flight
-requests; per-peer limits and byte budgets apply to the daemon, while
+Streamable HTTP JSON responses are compressed with Brotli or gzip at or above
+1 KiB (1024 bytes) when the client accepts it; SSE streams are compressed through
+the streaming transform whenever the client accepts it. Graceful shutdown drains
+in-flight requests; per-peer limits and byte budgets apply to the daemon, while
 per-subject rate/concurrency limits, payload/batch/observation/response limits
 and request timeouts apply to MCP calls.
+
+HTTP statuses and troubleshooting:
+
+- **`400`**: malformed header/body (for example an invalid `Dry-Run`/`X-Dry-Run`
+  value, a legacy non-`POST` request without `mcp-session-id`, or a bad admin
+  reload payload).
+- **`401`**: missing or invalid bearer token when auth is on.
+- **`403`**: missing scope (`memory:read` on `/metrics` or resources,
+  `memory:admin` on `/admin/reload`), forbidden `Host`, forbidden browser
+  `Origin`, or a session belonging to another authenticated subject. Tool profile
+  or scope narrowing instead exposes fewer tools and rejects their calls as tool
+  errors (`isError: true`), not as HTTP `403`.
+- **`404`**: unknown path or unknown legacy session (for example after a server
+  restart) — clear the stale session id and `initialize` again.
+- **`405`**: unsupported method on `/mcp`, `/metrics` or `/admin/reload`.
+- **`413`**: request body above `limits.payloadBytes` (the response closes the
+  connection).
+- **`429`/`503`**: `/mcp` does not emit `429`; per-subject call rate and
+  concurrency limits are tool refusals (`refused: "limit"`, `limit: "rate"` or
+  `"concurrent"`). The daemon listener may answer `429` with `Retry-After`; `/mcp`
+  answers `503` when the server is draining or the modern handler is unavailable.
+- **`500`**: internal error.
+- **TLS**: plain HTTP on a non-loopback address is refused at startup unless
+  `http.tls` is configured or `http.behindProxy` is set behind a trusted
+  TLS-terminating proxy; TLS configuration errors also fail startup.
 
 ## Limits and defaults
 
@@ -692,5 +1076,6 @@ and request timeouts apply to MCP calls.
 Cancellation aborts a write batch before commit and writes nothing. The response
 cap applies to read calls; a write response is never refused after its commit.
 `hygiene: "strict"` refuses control, NUL, bidi and invisible format characters
-with a named error; the default `permissive` mode stores them byte-for-byte and
-reports them in `memory://health` and `doctor`.
+with the structured limit refusal `{ refused: "limit", limit: "hygiene",
+message }`; the default `permissive` mode stores them byte-for-byte and reports
+them in `memory://health` and `doctor`.

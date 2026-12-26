@@ -12,8 +12,9 @@ for agents that never open a file.
 
 - New to the project? Read the [README](../README.md) introduction, then
   [Getting started](getting-started.md).
-- New to 2.0? Read [What's new in 2.0](whats-new-2.0.md) for the highlights, then
-  [Migration](migration.md).
+- Upgrading from 1.x or the official server? Read [Migration](migration.md)
+  for the ordered upgrade and mixed-version compatibility; [What's new in 2.0](whats-new-2.0.md)
+  summarizes the capability additions.
 - Connecting an agent? Use [Client setup](clients.md), then the complete
   [MCP tools and resources reference](mcp-tools.md).
 - Operating a server, daemon or backup? Read [Configuration](configuration.md)
@@ -34,7 +35,7 @@ for agents that never open a file.
 | Replicate across machines or scopes         | [Getting started](getting-started.md) -> [Configuration](configuration.md) -> [Scopes](scopes.md) -> [Protocol](protocol.md) |
 | Expose the server over HTTP with auth       | [Authentication](authentication.md) -> [Configuration](configuration.md) -> [Operations](operations.md)                      |
 | Use the typed SDK                           | [Extensions and SDK](extensions.md)                                                                                          |
-| Upgrade from 1.x or the official server     | [Migration](migration.md) -> [Recipes](recipes.md)                                                                           |
+| Upgrade from 1.x or the official server     | [Migration](migration.md) -> [What's new in 2.0](whats-new-2.0.md) -> [Recipes](recipes.md)                                  |
 | Understand the CRDT and collection gate     | [Concepts](concepts.md) -> [Plan](plan.md) -> [Technical report](paper.md)                                                   |
 | Evaluate performance and compare tools      | [Evaluation report](evaluation.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                       |
 
@@ -42,7 +43,7 @@ for agents that never open a file.
 
 | Document                                              | What it covers                                                                                                                                                           |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [README](../README.md)                                | Project overview, comparison, quick start, sharing models, capabilities and security summary                                                                             |
+| [README](../README.md)                                | Project overview, quick start, high-level capabilities, sharing models, comparison, compatibility and security summary; canonical details are linked to this set         |
 | [What's new in 2.0](whats-new-2.0.md)                 | Highlights of the 2.0 additions in priority order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption |
 | [Getting started](getting-started.md)                 | Install, connect a client, first tool calls, choosing a transport, upgrading and where to go next                                                                        |
 | [MCP tools and resources](mcp-tools.md)               | Every listed tool and grouped action (inputs, outputs, semantics, examples), resources, protocol features and HTTP surface                                               |
@@ -76,16 +77,25 @@ The package is designed to be usable without these files:
 - **`nooniend --help` / `--version`** print every daemon setting, discovery rule,
   route group and TLS option, or the version.
 - **MCP clients** receive the full tool/action descriptions, input and output
-  schemas and `initialize.instructions`; the server also serves
-  `memory://guide` (self-contained field guide with workflows and examples),
-  `memory://diff`, `memory://health` and `memory://quota`.
+  schemas and `initialize.instructions`; the server also serves the read-only
+  `memory://` resources `memory://guide`, `memory://knowledge-graph` (query
+  `asOf`, `meta=1`, `attachments=1`), `memory://changes` (query `since`,
+  `until`, `entity`, `entityType`, `relation`, `node`, `limit`, `offset`),
+  `memory://diff` (`from` required, `to` defaults to now), `memory://health`
+  (`?days=<n>`), `memory://entity/{name}/versions` (`limit`, `offset`),
+  `memory://alias/{name}`, `memory://quota` and `memory://blobs/{hash}`. See
+  the [README resource table](../README.md#resources).
 
 ## Accuracy gate
 
-`npm run docs:check` verifies that the README tables and `noonien help` list
-the registered tools and CLI commands, the README lists the registered resource
-templates, the protocol document covers the wire routes, the configuration
-documents cover every setting environment variable read by the code, the client
-ids from the single clients table agree with `docs/clients.md`, and every
-relative Markdown link and anchor resolves. `npm run test` verifies that the
-client snippets equal the shipped setup snippets. The same checks run in CI.
+`npm run docs:check` checks that the README tools table matches the tools
+registered in `src/`, CLI commands are present in `noonien help` and the README,
+every registered `memory://` resource template prefix appears in the README,
+`docs/protocol.md` covers the wire routes and
+additive protocol capabilities, the configuration documents cover every
+setting environment variable read by the code (and the README `## Configuration`
+section only mentions documented variables), every client id from the setup
+table appears in `docs/clients.md`, and every relative Markdown link and anchor
+in the tracked Markdown resolves. `npm run test` verifies that the README tools
+table matches the server's registered tools and that the JSON snippets in
+`docs/clients.md` equal the shipped setup snippets. The same checks run in CI.

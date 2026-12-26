@@ -2,23 +2,24 @@
 
 Normative description of the protocol the `nooniend` daemon speaks over the network, as implemented
 in `src/gossip/`. It is the technical reference for interoperability, for reviewing the replication
-design, and for the port and discovery model of the service (see [Port](#port)). The daemon
-configuration is listed in
-[`configuration.md`](configuration.md#daemon) and is not repeated here.
+design, and for the port and discovery model of the service (see [Port](#port)). The CRDT fold is
+described in [Concepts](concepts.md), scope deployment and certificate grants in
+[Scopes](scopes.md), and daemon configuration in
+[`configuration.md`](configuration.md#daemon); configuration is not repeated here.
 
 ## At a glance
 
-| Concern                 | Protocol choice                                                                                                                                                                                                                    |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                                                                              |
-| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                                                                              |
-| Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                                                                                |
-| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly, a bare candidate must answer `GET /info` first                                           |
-| Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                                                                      |
-| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)                                                                   |
-| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                                                                    |
-| Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                                                                     |
-| Errors                  | `{"error":"<message>"}`; `400` malformed, `403` unauthorized/revoked, `404` unknown path or other unsupported method, `405` method on the operations route, `413` too large, `429` rate limit, `500` internal, `507` shard ceiling |
+| Concern                 | Protocol choice                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                                                                                                                                                                                                                                                                                                                              |
+| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                                                                                                                                                                                                                                                                                                                              |
+| Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                                                                                                                                                                                                                                                                                                                                |
+| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly on the first discovery only, while DNS SRV, Tailscale and bare candidates must answer `GET /info` first                                                                                                                                                                                                                                   |
+| Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)                                                                                                                                                                                                                                                                                                                   |
+| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                                                                                                                                                                                                                                                                                                                    |
+| Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                                                                                                                                                                                                                                                                                                                     |
+| Errors                  | `{"error":"<message>"}`; `400` malformed (including invalid scope/after cursor/digest buckets, invalid UTF-8, malformed or unsafe node id), `403` unauthorized/revoked/scope, `404` unknown path or wrong method, `405` method on the operations route or local sync listener, `413` too large or `/graph` ceiling, `416` unsupported/unsatisfiable range, `429` rate/concurrency/bytes limit with `Retry-After: 1`, `500` internal, `503` server is draining, `507` shard ceiling |
 
 Quick probes:
 
@@ -50,8 +51,9 @@ completeness.
   per message (no persistent application session, no WebSocket, no multiplexing).
 - **Optional TLS.** When a certificate and key are configured the service speaks **HTTPS**; with
   `daemon.tls.requireClient` (on by default) it also requires a **client certificate** and
-  verifies it against `daemon.tls.ca`, or the system trust store when no CA is set (mTLS). Plain
-  HTTP is intended only on a trusted underlay — a VPN (WireGuard, Tailscale, …) or a LAN.
+  verifies it against `daemon.tls.ca`, or the system trust store when no CA is set (mTLS). The CA
+  is optional; client connections always verify the peer certificate. Plain HTTP is intended only
+  on a trusted underlay — a VPN (WireGuard, Tailscale, …) or a LAN.
 - **No broadcast or multicast.** Peers are reached by unicast at a known `host:port`; discovery
   produces candidate addresses that are then contacted directly.
 
@@ -65,7 +67,10 @@ completeness.
   `GET /info`; the node id always comes from that answer, never from the discovery source, so a
   device on the network that does not run `nooniend` is never adopted. A static `node@host:port`
   seed names its node id explicitly: it is operator intent and enters the membership directly on
-  the first discovery.
+  the first discovery only. Later discovery refreshes never re-seed it directly; they add
+  candidates (DNS SRV and Tailscale always produce candidates) that must answer `GET /info`. A
+  static seed without a port takes the daemon's configured `daemon.listen` port (an SRV record
+  supplies its own port, with the configured port as fallback).
 - Every request carries the caller's identity in three request headers:
 
   | Header              | Meaning                                |
@@ -84,40 +89,58 @@ completeness.
 
 ## Messages
 
-All routes are read-only except the operations push. Responses are `application/json` unless noted;
-the operations routes use `application/x-ndjson`.
+All routes are read-only except the operations push. Responses are `application/json`, except the
+`GET /shards/{node}/ops` response and the gzip-compressed `/shards/{node}/snapshot` body, which are
+`application/x-ndjson` (one operation per line). A `POST /shards/{node}/ops` request body is NDJSON
+and its response is JSON `{"appended","maxSeq"}`.
 
 | Method | Path                         | Response                                                                                                                                                                                                                     |
 | ------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET`  | `/health`                    | Liveness: `{"status":"ok"}`.                                                                                                                                                                                                 |
-| `GET`  | `/info`                      | This node's entry (`node`, `address`, `version`), the protocol revision (`protocol`), the advertised `capabilities`, served `scopes` and responder clock `now` milliseconds.                                                 |
-| `GET`  | `/sync`                      | Replication view for one scope: per-peer health, last exchange, clock skew, per-shard acknowledged/local/lag sequences, stable watermark and blockers. Also served on the local loopback listener.                           |
-| `GET`  | `/peers`                     | The peer set with live health, the local node included: `{"peers":[{"node","address","version","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                                                     |
-| `GET`  | `/membership`                | The peer set without health, the local node included — the payload nodes gossip: `{"peers":[{"node","address","version"}]}`.                                                                                                 |
+| `GET`  | `/info`                      | This node's entry (`node`, `address`, `version`, optional `capabilities`/`scopes`), the protocol revision (`protocol`), the advertised `capabilities`, served `scopes` and responder clock `now` milliseconds.               |
+| `GET`  | `/sync`                      | Replication view for one scope: per-peer health, last exchange, clock skew, per-shard acknowledged/local/lag sequences, stable watermark and blockers. Also served on the local loopback listener (see below).               |
+| `GET`  | `/peers`                     | The peer set with live health, the local node included: `{"peers":[{"node","address","version","capabilities?","scopes?","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                           |
+| `GET`  | `/membership`                | The peer set without health, the local node included — the payload nodes gossip: `{"peers":[{"node","address","version","capabilities?","scopes?"}]}`.                                                                       |
 | `GET`  | `/status`                    | Summary: `{"node","version","protocol","uptimeSec","shards","peers":{"total","alive","suspect","dead"}}` (peer counts exclude the local node).                                                                               |
 | `GET`  | `/graph`                     | The whole knowledge graph folded from the replicas on disk through the purge view: `{"entities","relations"}`. Above 50 000 operations it answers `413` and asks for the shards, which serve the same data a page at a time. |
 | `GET`  | `/shards`                    | Per-shard summaries: `{"shards":[{"node","count","maxSeq","generation"}]}`.                                                                                                                                                  |
 | `GET`  | `/shards/digest`             | The shard digest: `{"root","buckets":[{"index","hash","count"}]}`. With `?buckets=1,3,5`, just those buckets' summaries as `{"shards":[…]}`.                                                                                 |
 | `GET`  | `/shards/coverage`           | Per-shard coverage: `{"shards":[{"node","generation","maxSeq","sequenceCount","coverageDigest","contentDigest","ranges"}]}`.                                                                                                 |
-| `GET`  | `/shards/{node}/snapshot`    | Gzip-compressed exact shard sequence at `(generation, maxSeq)` with checksum/length headers and `Range` byte-offset resume; filtered by scope grant and purge view.                                                          |
-| `GET`  | `/shards/{node}/ops?after=N` | The operations of `{node}` after sequence `N`, as NDJSON (see below).                                                                                                                                                        |
-| `POST` | `/shards/{node}/ops`         | Append operations to `{node}`'s replica (NDJSON body); returns `{"appended","maxSeq"}`. Accepts only operations authored by `{node}`.                                                                                        |
+| `GET`  | `/shards/{node}/snapshot`    | Gzip-compressed `application/x-ndjson` exact shard sequence at `(generation, maxSeq)` with checksum/length headers and `Range` byte-offset resume; filtered by scope grant and purge view.                                   |
+| `GET`  | `/shards/{node}/ops?after=N` | The operations of `{node}` after sequence `N`, as `application/x-ndjson` (see below).                                                                                                                                        |
+| `POST` | `/shards/{node}/ops`         | Append operations to `{node}`'s replica (NDJSON request body); answers JSON `{"appended","maxSeq"}`. Accepts only operations authored by `{node}`.                                                                           |
 | `HEAD` | `/blobs/{hash}`              | Blob metadata: `content-type`, `content-length` and `x-noonien-sha256`; `404` when absent.                                                                                                                                   |
-| `GET`  | `/blobs/{hash}`              | Blob bytes with `x-noonien-sha256`; supports `Range` (partial `206`, unsatisfiable `416`).                                                                                                                                   |
+| `GET`  | `/blobs/{hash}`              | Blob bytes with `x-noonien-sha256`; supports single-range `Range` (partial `206`, unsatisfiable `416`).                                                                                                                      |
 | `GET`  | `/metrics`                   | Prometheus metrics (`text/plain; version=0.0.4`).                                                                                                                                                                            |
 | `GET`  | `/watermark`                 | Per-shard stable high-water mark across the contactable peers: `{"<node>": <seq>, …}`.                                                                                                                                       |
 
 Snapshot responses carry a versioned content-addressed manifest in the
 `x-noonien-snapshot-format` (`noonien-shard-snapshot`), `x-noonien-snapshot-version` (`1`) and
 `x-noonien-snapshot-address` (the compressed body's SHA-256 content address) headers beside the
-node, generation, max sequence, length and digest headers.
+node, generation, max sequence, length and digest headers. The same single-range parser serves blob
+and snapshot `Range` headers: one explicit or suffix range, with an end past the body clipped; a
+multi-range or unsupported syntax answers `416` `unsupported range`, and an unsatisfiable range
+answers `416` `range not satisfiable` with `content-range: bytes */<length>`.
 
-An unknown path answers `404`; an unsupported method on the operations route answers `405`, while
-other routes answer `404` to a wrong method. A revoked caller or an unauthorized push (including a
-push for the local node's own shard) answers `403`, a malformed node id or bucket list `400`, an
-oversized body or a graph past the fold ceiling `413`, a store already holding as many shards as a
-peer may advertise `507`, and an internal failure `500`. Every error body is `{"error":"<message>"}`
-and never echoes server-side state.
+Error statuses are part of the wire contract:
+
+- `400`: malformed input — invalid scope syntax, invalid `after` cursor, invalid digest bucket list,
+  request body not valid UTF-8, malformed or unsafe node id in a path, malformed or invalid pushed
+  NDJSON lines or a torn tail, or an operation belonging to another node.
+- `403`: unauthorized or revoked caller, a scope not granted or not served, a push refused
+  (including a push for the local node's own shard, or a shard whose owner does not match the client
+  certificate), or an invalid local sync token.
+- `404`: unknown path, a wrong method on a non-operations route, or an absent blob.
+- `405`: an unsupported method on the `/shards/{node}/ops` route, or a non-`GET` method on the local
+  `/sync` listener with a valid token.
+- `413`: oversized request body or a `/graph` fold past its operation ceiling.
+- `416`: unsupported or unsatisfiable byte range.
+- `429`: per-peer request rate, concurrent connection cap or per-peer byte budget exceeded; the
+  response carries `Retry-After: 1` and a named limit in `error`.
+- `500`: internal failure; `503`: `server is draining` (with `connection: close`); `507`: the store
+  already holds as many shards as a peer may advertise.
+
+Every error body is `{"error":"<message>"}` and never echoes server-side state.
 
 ## Operations
 
@@ -141,38 +164,44 @@ trailing comma, no wrapper array. Each operation is an envelope plus a type-spec
 
 Operation types:
 
-| `type`                                | Payload                                                                         | Effect                                                             |
-| ------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `entity.create`                       | `name`, `entityType`                                                            | Adds an entity.                                                    |
-| `entity.delete`                       | `name`                                                                          | Tombstones an entity.                                              |
-| `observation.add`                     | `entityName`, `content`, `slot?`                                                | Adds an observation occurrence.                                    |
-| `observation.delete`                  | `entityName`, `content`                                                         | Tombstones all occurrences of a content.                           |
-| `relation.add`                        | `from`, `to`, `relationType`                                                    | Adds a relation.                                                   |
-| `relation.delete`                     | `from`, `to`, `relationType`                                                    | Tombstones a relation.                                             |
-| `shard.compact`                       | `generation`                                                                    | Per-shard metadata written on compaction; **ignored by the fold**. |
-| `observation.annotate`                | `entityName`, `content`, `source?`, `expiresAt?`, `at?`, `by?`                  | Element-scoped annotation metadata side map.                       |
-| `observation.confirm`                 | `entityName`, `content`, `at?`, `by?`                                           | Element-scoped confirmation side map.                              |
-| `observation.metadata.clear`          | `entityName`, `content`, `fields[]`, `at?`, `by?`                               | Per-field LWW clear for annotation, confirmation or attachment.    |
-| `observation.attachment`              | `entityName`, `content`, `hash`, `mime`, `name?`, `at?`, `by?`                  | Element-scoped attachment link side map.                           |
-| `conflict.settle`                     | `target`, `present`, `value`, `at?`, `by?`                                      | Element-scoped conflict settlement.                                |
-| `entity.alias`, `entity.alias.remove` | `alias`, `target` (or clear), `at?`, `by?`                                      | Scope-scoped canonical alias map and tombstone.                    |
-| `purge.marker`                        | `markerId`, `targets{opIds,digests}`, `createdAt`, `at?`, `by?`                 | Durable contentless purge marker.                                  |
-| `purge.redacted`                      | `markerId`, `targetOpId`, `kind`, `opaqueRef`, `preserve?`, `on?`, `at?`, `by?` | Redaction proof of an erased operation.                            |
-| `purge.ack`                           | `markerId`, `ackingNode`, `shards`, `blobs?`, `at?`, `by?`                      | Per-peer purge acknowledgement.                                    |
+| `type`                       | Payload                                                                         | Effect                                                                                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `entity.create`              | `name`, `entityType`                                                            | Adds an entity.                                                                                                                                                                      |
+| `entity.delete`              | `name`                                                                          | Tombstones an entity.                                                                                                                                                                |
+| `observation.add`            | `entityName`, `content`, `slot?`                                                | Adds an observation occurrence.                                                                                                                                                      |
+| `observation.delete`         | `entityName`, `content`                                                         | Tombstones all occurrences of a content.                                                                                                                                             |
+| `relation.add`               | `from`, `to`, `relationType`                                                    | Adds a relation.                                                                                                                                                                     |
+| `relation.delete`            | `from`, `to`, `relationType`                                                    | Tombstones a relation.                                                                                                                                                               |
+| `shard.compact`              | `generation`                                                                    | Per-shard metadata written on compaction; **ignored by the fold**.                                                                                                                   |
+| `observation.annotate`       | `entityName`, `content`, `source?`, `expiresAt?`, `at?`, `by?`                  | Element-scoped annotation metadata side map.                                                                                                                                         |
+| `observation.confirm`        | `entityName`, `content`, `at?`, `by?`                                           | Element-scoped confirmation side map.                                                                                                                                                |
+| `observation.metadata.clear` | `entityName`, `content`, `fields[]`, `at?`, `by?`                               | Per-field LWW clear; `fields` is a non-empty list of `annotation`, `confirmation`, `attachment`.                                                                                     |
+| `observation.attachment`     | `entityName`, `content`, `hash`, `mime`, `name?`, `at?`, `by?`                  | Element-scoped attachment link side map.                                                                                                                                             |
+| `conflict.settle`            | `target`, `present`, `value`, `at?`, `by?`                                      | Element-scoped conflict settlement; `target` is `{entityName?, content?, from?, to?, relationType?}` naming an observation or relation, `present` is a boolean and `value` a string. |
+| `entity.alias`               | `alias`, `target`, `at?`, `by?`                                                 | Scope-scoped canonical alias map.                                                                                                                                                    |
+| `entity.alias.remove`        | `alias`, `at?`, `by?`                                                           | Scope-scoped alias tombstone.                                                                                                                                                        |
+| `purge.marker`               | `markerId`, `targets{opIds,digests}`, `createdAt`, `at?`, `by?`                 | Durable contentless purge marker; each digest is `{kind,salt,sha256}` with `kind` one of `entityName`, `observation`, `content`, `key`, `relationKey`.                               |
+| `purge.redacted`             | `markerId`, `targetOpId`, `kind`, `opaqueRef`, `preserve?`, `on?`, `at?`, `by?` | Redaction proof of an erased operation.                                                                                                                                              |
+| `purge.ack`                  | `markerId`, `ackingNode`, `shards`, `blobs?`, `at?`, `by?`                      | Per-peer purge acknowledgement; `shards` maps node to acknowledged sequence (`node -> seq`) and `blobs?` is a list of blob hashes.                                                   |
 
-The total order used to fold (last-writer-wins) is `(hlc, node, seq)`, with `ts` substituted for a
-missing `hlc`. Only the six graph operations and their tombstones change graph elements; the
-metadata operation types are folded into side maps (element-scoped, scope-scoped or durable purge
-markers) and never count as elements. They are additive and ignorable: a v1 peer skips an unknown
-type and strips the optional `actor`/`session` envelope fields, while v2 peers replicate the
-metadata among themselves and preserve it in snapshots. Reconciliation compares `maxSeq` and
-`generation` only; the coverage endpoint reports per-shard `contentDigest`/`coverageDigest` for
-inspection and does not trigger an automatic re-pull when a v1 relay drops metadata or strips
-envelope fields.
+The total order used to fold (last-writer-wins) is `(hlc, node, seq)`. A missing `hlc` uses
+`legacyHlc(ts)`: the physical milliseconds of `ts` (from `Date.parse`, or `0` if unparseable or
+negative) padded to 15 digits, followed by `:000000` (the same legacy stamp described in
+[Concepts](concepts.md#hybrid-logical-clock-hlc)). Only the six graph operations and their
+tombstones change graph elements; the metadata operation types are folded into side maps
+(element-scoped, scope-scoped or durable purge markers) and never count as elements. They are
+additive and ignorable: a v1 peer skips an unknown metadata type and strips the optional additive
+envelope fields (`actor`, `session`, `tx`, `idempotency`), while v2 peers replicate the metadata
+among themselves and preserve it in snapshots. Reconciliation compares `maxSeq` and `generation`
+only; the coverage endpoint reports per-shard `contentDigest`/`coverageDigest` for inspection and
+does not trigger an automatic re-pull when a v1 relay drops metadata or strips envelope fields.
 
-A `GET /shards/{node}/ops?after=N` response streams the operations **in sequence order**; the cursor
-`after` is exclusive and defaults to `-1`. A client that reaches the response cap continues from the
-last sequence received, so a shard larger than one response is pulled page by page.
+A `GET /shards/{node}/ops?after=N` response streams **all** matching operations **in sequence order**;
+the cursor `after` is exclusive and defaults to `-1`. The server has no page-limit parameter: it
+streams the whole matching set, and the client enforces its 64 MiB response cap (`OPS_PAGE_BYTES`),
+cuts the page back to the last complete line and resumes with `after=<last complete op seq>` until
+the shard ends. A truncated page that carried no complete operation is an error (`operation larger
+than the page budget`) rather than a silent partial pull.
 
 ## Synchronisation
 
@@ -203,19 +232,32 @@ last sequence received, so a shard larger than one response is pulled page by pa
   (`/shards/{node}/snapshot`) and `blobs` (`HEAD`/`GET /blobs/{hash}`). `/info` also carries
   `now` (responder wall-clock milliseconds) for clock offset sampling. Every route except `/info`
   accepts the optional `scope` query parameter; malformed values are `400`, ungranted or unserved
-  scopes `403`, each naming the scope. `GET /sync` is served on the peer listener like the other
-  routes, and the daemon additionally opens a loopback-only `/sync` listener whose per-start token
-  lives in its runtime file; that local listener never binds beyond loopback. Snapshot responses
-  carry the manifest headers `x-noonien-snapshot-format` (`noonien-shard-snapshot`),
-  `x-noonien-snapshot-version` (`1`) and `x-noonien-snapshot-address`
-  (the compressed body's SHA-256 content address), beside `x-noonien-node`, `x-noonien-generation`,
-  `x-noonien-max-seq`, `x-noonien-length`, `x-noonien-sha256` and
-  `x-noonien-compressed-sha256`; a peer without the manifest headers is still accepted after the
-  body checks. Blob GET supports `Range` (including suffix ranges and a clipped
-  end past the body) and returns `x-noonien-sha256`. Pushed bodies must be clean
-  NDJSON for the named shard: malformed/invalid lines or torn tails are refused
-  with `400` and write nothing, and resumed `206` snapshot responses are checked
-  against the partial range and headers before they are used.
+  scopes `403`, each naming the scope (see [Scopes](scopes.md)). `GET /sync` is served on the peer
+  listener like the other routes, and the daemon additionally opens a loopback-only `/sync`
+  listener that never binds beyond loopback:
+  - **Local `/sync` listener.** Enabled by default (`daemon.local.status`, default `true`), bound to
+    `daemon.local.listen` (default `127.0.0.1:0`). Only `GET /sync` exists: an unknown path answers
+    `404`, any other method on `/sync` answers `405`, and the caller must send the per-start token
+    in the `x-noonien-local-token` header (a query-string token is not accepted); a missing or wrong
+    token answers `403`. An optional `?scope=` must be served by the daemon, otherwise `403`. The
+    per-start `url`, `token`, `pid`, `startedAt` and `scopes` live in a runtime file outside the
+    store (`0700` directory, `0600` file, removed on close): `daemon.local.stateFile` if set, else
+    `<daemon.local.stateDir | $XDG_RUNTIME_DIR/noonien | ~/.local/state/noonien>/<store-id>/daemon.json`,
+    where `<store-id>` is the first 16 hex characters of the SHA-256 of the canonical store identity
+    (`file:<absolute dir>`, `s3:<endpoint>:<bucket>:<prefix>` or `memory`). See
+    [`configuration.md`](configuration.md#daemon) and
+    [Operations](operations.md#mesh-health).
+
+  Snapshot responses carry the manifest headers `x-noonien-snapshot-format`
+  (`noonien-shard-snapshot`), `x-noonien-snapshot-version` (`1`) and
+  `x-noonien-snapshot-address` (the compressed body's SHA-256 content address), beside
+  `x-noonien-node`, `x-noonien-generation`, `x-noonien-max-seq`, `x-noonien-length`,
+  `x-noonien-sha256` and `x-noonien-compressed-sha256`; a peer without the manifest headers is still
+  accepted after the body checks. Snapshot and blob `GET` support a single `Range` (including suffix
+  ranges and a clipped end past the body, with `416` on unsupported/multi-range or unsatisfiable
+  ranges) and return `x-noonien-sha256`. Pushed bodies must be clean NDJSON for the named shard:
+  malformed/invalid lines or torn tails are refused with `400` and write nothing, and resumed `206`
+  snapshot responses are checked against the partial range and headers before they are used.
 
 ## Limits
 
@@ -225,32 +267,48 @@ last sequence received, so a shard larger than one response is pulled page by pa
 | Single operation                               | 64 MiB                            |
 | Push batch (client)                            | 8 MiB (one larger operation)      |
 | Response the client buffers                    | 64 MiB                            |
+| `/shards/{node}/ops` client page cap           | 64 MiB                            |
 | Entries in one list (`/membership`, `/shards`) | 10 000                            |
 | Capabilities in `/info`                        | 64                                |
+| Scopes per daemon / advertised per peer        | 64                                |
+| Label length (capability, scope, node id)      | 128 characters                    |
 | Digest buckets (fixed)                         | 16                                |
+| `/graph` operations ceiling                    | 50 000 operations                 |
+| Per-peer request rate                          | 200 req/s                         |
+| Concurrent connections                         | 512                               |
+| Per-peer byte budget                           | 64 MiB per 60 s window            |
+| Graceful drain bound                           | 10 s                              |
 | Server request timeout                         | 60 s                              |
 | Server headers timeout                         | 20 s                              |
 | Client request timeout                         | 10 s                              |
 
-The list, capability and bucket caps are fixed constants of the wire contract: a digest with a
-different bucket count is rejected rather than silently reconciled against the wrong buckets, and a
-single response cannot force unbounded state out of a peer.
+The list, capability, scope, label and bucket caps are fixed constants of the wire contract: a
+digest with a different bucket count is rejected rather than silently reconciled against the wrong
+buckets, and a single response cannot force unbounded state out of a peer. A request over the
+per-peer rate, the concurrent connection cap or the byte budget answers `429` with `Retry-After: 1`
+and a named error, including connections above the concurrency cap.
 
 ## Security
 
-- **Optional mTLS.** With a certificate and key the service speaks HTTPS; with a CA and
+- **Optional mTLS.** With a certificate and key the service speaks HTTPS; with
   `daemon.tls.requireClient` (default on) every route requires a client certificate whose
-  **common name is the peer's node id**. A peer may therefore only push the shards it owns (the
+  **common name is the peer's node id** and a safe node id. The CA (`daemon.tls.ca`) is optional:
+  when unset, the system trust store applies; client certification is always verified. Under mTLS
+  the certificate CN is the authoritative identity: a peer may only push the shards it owns (the
   base shard and its one-off variants), while reads stay open to any authenticated peer — which is
-  what lets a node relay the shards it holds.
-- **Membership controls.** `daemon.revoked` refuses specific node ids on every route;
-  `daemon.departed` additionally discards a departed node's replica and unblocks collection.
+  what lets a node relay the shards it holds. Without mTLS (`requireClient` false) `daemon.revoked`
+  and `daemon.departed` have no identity to enforce and the daemon warns at startup.
+- **Membership controls.** `daemon.revoked` refuses specific node ids on every route, enforced
+  against the client certificate CN; `daemon.departed` additionally discards a departed node's
+  replica and unblocks collection. Both need mTLS client identities to take effect.
 - **Deployment.** The service is designed to run behind a VPN or firewall; without TLS its routes are
   unauthenticated and must not be exposed to an untrusted network.
 - **Peer limits and TLS policy.** Requests are rate limited per peer (certificate CN under mTLS,
-  otherwise remote IP), answering `429` with `Retry-After` and a named limit; connections above the
-  cap are refused; TLS minimum version is 1.2 and a client certificate whose CN is not a safe node
-  id is refused. A node holding a sealed store decrypts for transfer over mTLS.
+  otherwise remote IP) at 200 req/s, the server allows 512 concurrent connections, and each peer has
+  a 64 MiB/60 s byte budget; exceeding any of these answers `429` with `Retry-After: 1` and a named
+  limit, including connections above the concurrency cap. TLS minimum version is 1.2 and a client
+  certificate whose CN is not a safe node id is refused. A node holding a sealed store decrypts
+  ordinary operations for transfer over TLS/mTLS.
 
 ## Port
 
@@ -259,4 +317,5 @@ Nothing assigns it and nothing has to: the expected deployment is a private netw
 or another VPN, with the port reachable only over it — where every peer is configured with the
 port instead of looking it up, so a number reserved by an authority buys nothing. The number is
 part of the mesh configuration, not of the service: a seed that names no port takes the
-**dialer's** own (a DNS SRV record names one), so the same number must be set on every node.
+**dialer's** configured `daemon.listen` port (a DNS SRV record names one, with the configured port
+as fallback), so the same number must be set on every node.

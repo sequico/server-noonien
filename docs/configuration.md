@@ -2,13 +2,14 @@
 
 ## At a glance
 
-- **One structured JSON file is the single runtime settings source** (`$NOONIEN_CONFIG_FILE`,
-  otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
+- **The settings file (config.json) is the single runtime settings source**
+  (`$NOONIEN_CONFIG_FILE`, otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
   `~/.config/noonien/config.json`). It carries the `version: 2` format marker and groups every
   setting into core identity/storage/profile fields and the `limits`, `blobs`, `auth`, `http`,
-  `keyring`, `s3` and `daemon` sections.
-- **Precedence**: CLI operation flags > JSON settings > defaults. v1 setting environment variables
-  are not read as runtime values or aliases.
+  `keyring`, `s3` and `daemon` sections. `server-noonien --config <path>` is equivalent to setting
+  `NOONIEN_CONFIG_FILE` for that process.
+- **Precedence**: CLI operation flags > settings file (config.json) > defaults. v1 setting
+  environment variables are not read as runtime values or aliases once a v2 settings file exists.
 - **Seamless automatic v1 migration**: every v2 entry point (stdio server, HTTP server, daemon,
   one-shot CLI) detects an unversioned v1 config file and/or recognised v1 environment variables,
   merges them with v1 precedence (`env > file > defaults`), writes the canonical v2 JSON atomically
@@ -16,18 +17,27 @@
   `config.json.v1.bak`; an environment-only migration creates the v2 file without a backup. Once
   the v2 JSON exists, v1 environment variables are ignored and `status`/`doctor` report a named
   migration hint.
-- **Unknown fields and wrong types fail at load** with the field path; a file
-  holding `auth.token` or `keyring` must be mode `0600`.
-- **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile,
-  limits/hygiene, HTTP auth/origin policy and runtime policy from the JSON file. Storage,
-  identity, compaction/collection (`compactAfter`, `compactBytes`, `gc`), TLS and `keyFile` need
-  a restart; `daemon.*` belongs to `nooniend`, which has no reload.
+- **`NOONIEN_CONFIG_FILE=""`** (explicit empty value) disables the settings file: no v2 file is
+  read or created, recognised legacy `NOONIEN_*` environment variables resolve at runtime with v1
+  precedence, and the migration hint is suppressed. An explicit non-empty `NOONIEN_CONFIG_FILE`
+  path that does not exist fails migration/startup (`configuration file ... does not exist`); an
+  environment-only migration cannot create it.
+- **Unknown fields and wrong types fail at load** with the field path; a settings file (config.json)
+  holding `auth.token` or `keyring` values must be mode `0600`.
+- **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile, limits/hygiene,
+  HTTP auth/origin policy and runtime policy from the settings file (config.json). Restart-only
+  fields (`backend`, `dir`, `nodeId`, `scope`, `s3`, `compactAfter`, `compactBytes`, `gc`,
+  `keyFile`, `http.host`/`port` and TLS) are rejected atomically; `daemon.*` is read only by
+  `nooniend`, which has no reload.
 - **Old environment names are migration inputs only** and are listed in
   [`configuration-env.md`](configuration-env.md).
 
 ```sh
-# Validate the JSON settings by starting with an explicit file
+# Validate the settings by starting with an explicit file
 NOONIEN_CONFIG_FILE=~/.config/noonien/config.json noonien status --json
+
+# Equivalent explicit file for server-noonien
+server-noonien --config ~/.config/noonien/config.json
 ```
 
 ## Configuration file location
@@ -39,35 +49,57 @@ Settings live in one structured JSON file:
 - otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
   `~/.config/noonien/config.json`.
 
+`server-noonien --config <path>` sets the same `NOONIEN_CONFIG_FILE` value for that process.
+
 Every field is optional and falls back to its default; the `version: 2` marker is written by
 migration and by `noonien upgrade`. The file is validated at load: an unknown field or a wrong
-value type fails with the field path instead of being ignored. A file that carries
-`auth.token` or `keyring` values must be mode `0600`. CLI operation flags override the JSON settings; v1 environment variables are
-migration inputs only and are ignored at runtime once the v2 JSON exists (see
-[`configuration-env.md`](configuration-env.md)).
+value type fails with the field path instead of being ignored. A settings file (config.json) that
+carries `auth.token` or `keyring` values must be mode `0600`. CLI operation flags override the
+settings file (config.json); v1 environment variables are migration inputs only and are ignored at
+runtime once the v2 JSON exists (see [`configuration-env.md`](configuration-env.md)).
 
-`noonien upgrade` writes a starter `config.json` (mode `0600`) at the default path when none
-exists; `noonien upgrade --check` reports without creating scope containers or a starter config
-(the one-time automatic v1 settings migration still writes the config file on first start), and an
-explicit `NOONIEN_CONFIG_FILE` path must already exist. A running server reads the file at startup;
-one-shot CLI commands read it on each invocation. To apply a changed file to a running server
-without restarting, send `SIGHUP` (stdio and Streamable HTTP) or `POST /admin/reload` (Streamable
-HTTP, `memory:admin` scope). The reload re-reads the JSON file and applies the non-bind subset:
+When the file is disabled by an explicit empty `NOONIEN_CONFIG_FILE`, no file is read or created
+and the recognised legacy `NOONIEN_*` variables apply at runtime with v1 precedence; no migration
+hint is reported. An explicit non-empty `NOONIEN_CONFIG_FILE` path that does not exist fails
+startup and migration with `configuration file <path> does not exist`; an environment-only
+migration cannot create an explicitly named missing path.
 
-- **Tool profile** — `profile` and `tools` (existing sessions get
-  `notifications/tools/list_changed`);
+`noonien upgrade` writes a starter settings file (config.json, mode `0600`) at the effective
+configuration path when none exists (the resolved settings-file path, not an assumed default);
+`noonien upgrade --check` reports without creating scope containers or a starter config (the
+one-time automatic v1 settings migration still writes the config file on first start), and an
+explicit `NOONIEN_CONFIG_FILE` path must already exist. `noonien upgrade` takes an exclusive store
+lock only on the `file` backend; on `s3` and `memory` there is no lock or live-writer detection, so
+stop writers (`server-noonien` and `nooniend`) manually before running it. `noonien doctor` does
+not modify authored shards or configuration during the check, but may refresh the derived
+checkpoint.
+
+A running server reads the settings file (config.json) at startup; one-shot CLI commands read it
+on each invocation. To apply a changed file to a running server without restarting, send `SIGHUP`
+(stdio and Streamable HTTP) or `POST /admin/reload` (Streamable HTTP, `memory:admin` scope, returns
+`200` with a report or `400` with `{ "error": ... }`). A refused reload leaves the previous settings
+in force atomically: `SIGHUP` logs `config reload failed: ...` to stderr and keeps the old settings;
+`POST /admin/reload` answers `400` and keeps the old settings. The reload re-reads the settings file
+(config.json) and applies the non-bind subset:
+
+- **Tool profile** — `profile` and `tools` (existing legacy sessions get
+  `notifications/tools/list_changed` and refreshed tools);
 - **Limits and hygiene** — every `limits.*` field and `hygiene`, including rate/concurrency limits
-  and `toolInputElements`;
+  and `toolInputElements`; existing legacy sessions refresh their profile, limits and scopes, and
+  new calls observe the new limits;
 - **HTTP policy** — `auth.*` (mode, bearer token or token file), `http.allowedOrigins`,
-  `http.behindProxy` and `http.allowInsecure` (with the same non-loopback TLS/proxy safety check);
-- **Runtime policy** — blob limits and retention are read from the refreshed settings on their
-  next use.
+  `http.behindProxy` and `http.allowInsecure` (with the same non-loopback TLS/proxy safety check).
+  Switching `auth.mode` between `off` and `bearer` changes the legacy session subject (anonymous
+  versus token subject) and closes legacy sessions whose subject no longer exists;
+- **Runtime policy** — `retention` and blob `maxBytes`/`mime` are read from the refreshed settings
+  on their next use; `blobs.graceMs` is consumed by blob collection, not by the live server.
 
-Bind and identity settings still require a restart: `dir`, `nodeId`, `scope`, `backend`, `s3`,
-`compactAfter`, `compactBytes`, `gc`, `http.host`/`port`, TLS certificates and minimum/cipher
-policy, and `keyFile`. A reload that changes one of these settings is refused with a validation
-error naming the JSON field and keeps the previous settings in force. `daemon.*` belongs to
-`nooniend`, which has no reload; restart it after changing its configuration.
+Restart-only settings are rejected atomically naming the JSON field: `backend`, `dir`, `nodeId`,
+`scope`, `s3`, `compactAfter`, `compactBytes`, `gc` (collection), `keyFile`, `http.host`,
+`http.port` and TLS certificates/minimum/cipher policy. `daemon.*` belongs only to `nooniend`, which
+reads it at startup and has no reload; the HTTP server reload ignores `daemon.*` changes, so
+restart `nooniend` after changing them. `memoryFilePath` auto-import applies only on first start of
+the MCP server transports (stdio and Streamable HTTP), not to other CLI commands or on reload.
 
 ## Configuration file
 
@@ -108,18 +140,23 @@ error naming the JSON field and keeps the previous settings in force. `daemon.*`
 - `dir` (`~/.noonien`) — store directory (`file`/`memory` default).
 - `scope` (`default`) — scope this process works in.
 - `backend` (`file`) — `file`, `memory` or `s3`.
-- `memoryFilePath` — official-server memory file auto-imported on first start.
+- `memoryFilePath` — official-server memory file auto-imported once on first start by the MCP
+  server transports (stdio and Streamable HTTP), not by other CLI commands.
 - `compactAfter` (`1000`) — online maintenance after this many appended operations (`0` off).
 - `compactBytes` (`8388608`) — online maintenance after this many appended bytes (`0` off).
 - `gc` (`false`) — declare this node the sole writer of a daemon-less directory; collection is
   refused where a daemon owns the directory or another node's shard contradicts the promise.
-- `keyFile` — key file (base64/hex/raw) or `keyring:<name>`; unset keeps plaintext.
-- `retention` — `enforce` purges expired TTL facts during maintenance.
+- `keyFile` — key file path (base64/hex/raw) or `keyring:<name>`; not a `file:<path>` reference.
+  Unset keeps plaintext. Key file permissions are not enforced; use mode `0600` or the keyring
+  (see [`scopes.md`](scopes.md)).
+- `retention` — `enforce` purges expired TTL facts during maintenance; default flags them.
 - `hygiene` (`permissive`) — `strict` refuses control/bidi/invisible characters; `permissive` stores
   and flags them.
 - `profile` (`full`) — tool profile: `full`, `read-only` or `custom`.
 - `tools` — tool list for `custom` (string array).
-- `log` — structured log mode (`json`).
+- `log` — structured log mode (`json`): structured events are written as one JSON object per line
+  to stderr only (never stdout, which carries the MCP protocol on stdio); regular diagnostic lines
+  stay prefixed text.
 
 ### `s3`
 
@@ -145,21 +182,32 @@ profiles, instance roles, …); the region comes from `s3.region` (default `us-e
 - `concurrent` (`64`) — per-subject concurrent call limit.
 - `requestTimeoutMs` (`120000`) — per-request timeout in milliseconds.
 
+Per-scope hard/soft quotas are separate from this file: they live in `config/quotas.json` and are
+validated by a strict schema (unknown fields and wrong value types fail as malformed); see
+[`operations.md`](operations.md).
+
 ### `blobs`
 
 - `maxBytes` (`10485760`) — maximum blob size.
 - `mime` — allowed blob MIME types (string array).
-- `graceMs` (`86400000`) — blob collection grace window in milliseconds.
+- `graceMs` (`86400000`) — blob collection grace window in milliseconds, consumed by blob
+  collection (not by live server requests).
 
 ### `auth`
 
 - `mode` (`off`) — HTTP auth mode (`off` or `bearer`); `bearer` requires a token source.
-- `token` — single bearer token (subject `operator`, all three scopes).
-- `tokensFile` — mode-`0600` JSON file of named bearer tokens with subjects, scopes and optional
-  expiries; re-read when its stat fingerprint changes.
-- `auth.token` and `keyring` values require the configuration file itself to be mode `0600`.
-  Secret values may also reference a mode-`0600` file with `file:<path>` or the keyring with
-  `keyring:<name>` through the shared secret resolver.
+- `token` — single bearer token (subject `operator`, all three scopes). Only this setting resolves
+  `file:<path>` and `keyring:<name>` references through the shared secret resolver (file references
+  must be mode `0600`); any other value is literal.
+- `tokensFile` — mode-`0600` JSON file (array or `{ "tokens": [...] }`) of named bearer tokens with
+  `id`, `tokenHash` (SHA-256 hex), `subject`, `scopes` and optional `expiresAt`; its stat
+  fingerprint is re-read when a request authenticates. Editing it to a missing, mispermissioned or
+  malformed file makes bearer requests fail closed with `401` and an `auth_failure` structured log
+  until fixed; replace it atomically (write a temporary file and rename) rather than in place.
+- The settings file (config.json) itself must be mode `0600` when it carries `auth.token` or
+  `keyring` values. `auth.tokensFile` has its own mode-`0600` enforcement; `keyFile` is separate
+  and is not subject to that rule.
+- `keyring` values: see [`keyring`](#keyring).
 
 ### `http`
 
@@ -167,18 +215,33 @@ profiles, instance roles, …); the region comes from `s3.region` (default `us-e
 - `port` (`3001`) — Streamable HTTP port.
 - `allowedOrigins` — extra allowed browser origins (string array of exact HTTP(S) origins, without
   credentials, paths or wildcards).
-- `allowInsecure` (`false`) — allow non-loopback plain HTTP without authentication (not recommended;
-  authenticated modes require TLS or `behindProxy`).
-- `behindProxy` (`false`) — allow non-loopback plain HTTP behind a trusted TLS-terminating proxy.
+- `allowInsecure` (`false`) — allow a non-loopback plain HTTP bind with `auth.mode: off`. This
+  exposes every tool, all graph/data and memory resources, `memory:read`/`memory:write`/`memory:admin`
+  routes, `/metrics` and `POST /admin/reload` without authentication; never use it on a shared
+  network. It does not relax `auth.mode: bearer`, which requires TLS or `http.behindProxy`.
+- `behindProxy` (`false`) — allow non-loopback plain HTTP with bearer auth behind a trusted
+  TLS-terminating proxy. Bearer tokens travel between proxy and origin over plain HTTP and the
+  proxy's identity is not verified; restrict the origin port with a firewall or private segment so
+  only the proxy can reach it.
+- Host header: every request must carry a `Host` matching the bound host (a wildcard bind accepts
+  only IPv4 or bracketed IPv6 literal hosts; a loopback bind also accepts `localhost`, `127.0.0.1`
+  and `::1`/`[::1]`) or an allowed-origin hostname; an absent or mismatched `Host` is refused with
+  `403`.
 - `tls.cert` / `tls.key` / `tls.ca` — certificate, key and CA bundle for Streamable HTTP.
 - `tls.minVersion` (`TLSv1.2`) — minimum TLS version (`TLSv1.2` or `TLSv1.3`).
 - `tls.ciphers` — colon-separated TLS cipher list, validated against Node's ciphers.
 
 ### `keyring`
 
-- `keyring` — object mapping a keyring entry name to its override secret.
+- `keyring` — object mapping a keyring entry name to its literal override secret (`keyring.<name>`
+  wins over the OS keyring). Values are literal strings, not `file:`/`keyring:` references; they
+  override `secret-tool lookup service noonien account <name>` for any `keyring:<name>` reference
+  (`auth.token`, `keyFile`).
 
 ### `daemon`
+
+`nooniend` requires `backend: "file"` and refuses `backend: "memory"` or `"s3"`. The daemon reads
+this section at startup and has no reload.
 
 - `listen` (`0.0.0.0:49778`) — gossip listen address.
 - `advertise` (derived) — advertised host:port.
@@ -199,11 +262,17 @@ profiles, instance roles, …); the region comes from `s3.region` (default `us-e
 - `deadRetry` (`300`) — seconds before retrying a dead peer.
 - `membershipTtl` (`604800`) — seconds before forgetting a dead peer.
 - `hookUrl` — watermark callback URL.
-- `revoked` / `departed` — revoked and departed node ids (string arrays).
+- `revoked` / `departed` — revoked and departed node ids (string arrays); both require an mTLS
+  identity to take effect.
 - `scopes` (current scope) — scopes this daemon serves and replicates (string array); any
   non-default scope requires mTLS (`tls.cert`/`key` with `tls.requireClient` true) at startup.
-- `tls.cert` / `tls.key` / `tls.ca` — daemon TLS certificate, key and CA bundle.
-- `tls.requireClient` (`true`) — require client certificates (mTLS).
+- `tls.cert` / `tls.key` / `tls.ca` — daemon TLS certificate, key and CA bundle. The daemon's own
+  certificate CN must be a safe node id at startup.
+- `tls.requireClient` (`true`) — require client certificates (mTLS). With `false` TLS encrypts but
+  does not authenticate: any client can push any node's shard, `daemon.revoked`/`daemon.departed`
+  have no effect, and the peer client-certificate CN safety check applies only when `requireClient`
+  is true. Non-default `daemon.scopes` still require mTLS (`requireClient` true) and the daemon
+  refuses to start otherwise.
 - `tls.minVersion` (`TLSv1.2`) / `tls.ciphers` — TLS policy, validated at load.
 - `local.listen` (`127.0.0.1:0`) — loopback-only `/sync` listener.
 - `local.status` (`true`) — enable the local `/sync` listener.
@@ -212,12 +281,19 @@ profiles, instance roles, …); the region comes from `s3.region` (default `us-e
 
 ## Environment variables and v1 migration
 
-The only runtime environment pointer is `NOONIEN_CONFIG_FILE` (the settings-file path; an explicit
-empty value disables the file and keeps an explicit in-memory test environment). Every
-v1 setting variable in [`configuration-env.md`](configuration-env.md) — `NOONIEN_*`, `NOONIEND_*`
-and `MEMORY_FILE_PATH` — is a **migration input** for the automatic first-start migration, not a
-runtime alias: `MEMORY_FILE_PATH` migrates into `memoryFilePath`, and after the v2 JSON exists they
-are ignored and reported by `status`/`doctor`.
+The only runtime environment pointer is `NOONIEN_CONFIG_FILE` (the settings-file path;
+`server-noonien --config <path>` is its CLI equivalent). An explicit empty value (`""`) disables
+the settings file: no v2 file is read or created, recognised legacy `NOONIEN_*` variables resolve
+at runtime with v1 precedence, and the migration hint is suppressed. An explicit non-empty path
+that does not exist fails migration/startup; an environment-only migration cannot create it and
+writes only when the effective path is the default derived path.
+
+Every v1 setting variable in [`configuration-env.md`](configuration-env.md) — `NOONIEN_*`,
+`NOONIEND_*` and `MEMORY_FILE_PATH` — is a **migration input** for the automatic first-start
+migration, not a runtime alias: `MEMORY_FILE_PATH` migrates into `memoryFilePath`, and after the v2
+settings file (config.json) exists they are ignored and reported by `status`/`doctor`. The dynamic
+`NOONIEN_KEYRING_<name>` variables are likewise migration-only and become literal `keyring.<name>`
+entries; they are not read as runtime overrides once the v2 file exists.
 
 v1 settings migration happens automatically at startup. Non-setting process variables (`HOME`,
 `XDG_CONFIG_HOME`, S3 credential chain, `USER`, `HOSTNAME`, ...) keep their normal meaning.

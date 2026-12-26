@@ -267,8 +267,9 @@ noonien export --out /var/backups/noonien --keep 14 --verify
 ```
 
 - Referenced blob hashes are always in `blobHashes`; `--with-blobs` adds the
-  base64 payloads and verifies their SHA-256. Without it every referenced blob
-  warns that it is not bundled; with it, each missing hash warns separately.
+  base64 payloads and verifies their SHA-256. Without it, one warning lists all
+  referenced blobs that are not bundled; with it, each missing hash warns
+  separately.
 - `noonien verify-backup /var/backups/noonien/graph-....json --json` restores
   into a temporary store and checks the fold digest.
 - `noonien restore <file> --dry-run` previews a per-element merge; run without

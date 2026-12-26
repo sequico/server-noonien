@@ -361,8 +361,11 @@ export const SERVER_HELP = `server-noonien — MCP memory server (shared, confli
 Usage:
   server-noonien [serve] [--transport stdio|streamable-http]
                  [--profile full|read-only|custom] [--tools a,b]
+                 [--config <path>]
   server-noonien --help | -h
   server-noonien --version | -v
+
+--config <path> selects the settings file, like NOONIEN_CONFIG_FILE.
 
 The MCP client spawns the server over stdio (default). With
 --transport streamable-http it serves MCP over HTTP at /mcp (default

@@ -85,6 +85,11 @@ describe("self-documenting commands", () => {
       transport: "stdio",
       env: { HOME: "/home/x", NOONIEN_PROFILE: "read-only", NOONIEN_TOOLS: "read_graph" },
     })
+    expect(parseServerArgs(["--config", "/tmp/noonien.json"], {})).toEqual({
+      kind: "serve",
+      transport: "stdio",
+      env: { NOONIEN_CONFIG_FILE: "/tmp/noonien.json" },
+    })
     expect(() => parseServerArgs(["--transport", "carrier-pigeon"], {})).toThrow(
       /unknown transport/,
     )

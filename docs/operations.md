@@ -45,7 +45,7 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
 ### Mesh health
 
 The daemon serves `/sync` on its peer listener and also keeps a loopback-only `/sync` listener
-(disabled by `daemon.local.status: off`) with a per-start token in a runtime file outside the
+(disabled by `daemon.local.status: false`) with a per-start token in a runtime file outside the
 store (`daemon.local.stateFile`, base directory `daemon.local.stateDir`). It returns per-peer
 health, last exchange, RTT-adjusted clock skew, per-shard acknowledged/local/lag sequence numbers,
 the stable watermark and blockers.

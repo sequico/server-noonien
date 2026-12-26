@@ -43,6 +43,7 @@ configuration file or running migration, and `noonien help <command>` or
 ```text
 server-noonien [serve] [--transport stdio|streamable-http]
                [--profile full|read-only|custom] [--tools a,b]
+               [--config <path>]
 server-noonien --help | -h
 server-noonien --version | -v
 ```
@@ -54,6 +55,7 @@ server-noonien --version | -v
 | `--transport streamable-http`       | MCP over HTTP at `/mcp` plus operational routes                                      |
 | `--profile full\|read-only\|custom` | tool profile override (overrides JSON settings `profile`)                            |
 | `--tools a,b`                       | comma-separated tool list for the `custom` profile (overrides JSON settings `tools`) |
+| `--config <path>`                   | settings JSON file to read (equivalent to `NOONIEN_CONFIG_FILE`)                     |
 | `--help`, `-h`, `help`              | print the full server surface summary and exit 0                                     |
 | `--version`, `-v`, `version`        | print `server-noonien <version>` and exit 0                                          |
 
@@ -197,9 +199,9 @@ clobbers), then delete the oldest matching files beyond `--keep`.
 | `--dry-run`         | off     | print "would delete"/"would write" lines without writing                           |
 
 Referenced blob hashes are always listed in `blobHashes`; `--with-blobs` adds
-their base64 payloads in `blobs`. Without `--with-blobs`, every referenced blob
-triggers a not-bundled warning on stderr; with it, each missing hash warns
-separately. Each real export (not `--dry-run`) updates this node's marker in
+their base64 payloads in `blobs`. Without `--with-blobs`, one warning on stderr
+lists the referenced blobs that are not bundled; with it, each missing hash
+warns separately. Each real export (not `--dry-run`) updates this node's marker in
 `state/<node>/export.json`.
 
 ```sh

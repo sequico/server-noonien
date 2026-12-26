@@ -2,11 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { randomBytes } from "node:crypto"
 import { readFileSync, unlinkSync } from "node:fs"
 import { mkdir, open, readdir, rmdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
-import { createHolderFile, removeOwnHolderFile, startHolderHeartbeat } from "../file-lock.js"
+import {
+  createHolderFile,
+  holderToken,
+  removeOwnHolderFile,
+  startHolderHeartbeat,
+} from "../file-lock.js"
 import { delay } from "../sync/backend.js"
 
 /** The directory that holds the store lock's holder files (ignored by shard listing). */
@@ -71,7 +75,7 @@ async function takeGuard(locksDir: string, deadline: number): Promise<boolean> {
     try {
       const handle = await open(guard, "wx")
       try {
-        await handle.writeFile(`${process.pid}:${randomBytes(4).toString("hex")}`)
+        await handle.writeFile(holderToken(4))
       } finally {
         await handle.close()
       }
@@ -149,7 +153,7 @@ export async function acquireStoreLock(
   const deadline = Date.now() + waitMs
   const locksDir = join(directory, LOCKS_DIRECTORY)
   await mkdir(locksDir, { recursive: true })
-  const token = `${process.pid}:${randomBytes(8).toString("hex")}`
+  const token = holderToken()
   const filename =
     mode === "shared" ? `${SHARED_PREFIX}${process.pid}-${token.split(":")[1]}` : EXCLUSIVE_FILE
   const path = join(locksDir, filename)

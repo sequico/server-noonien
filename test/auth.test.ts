@@ -342,6 +342,152 @@ describe("HTTP authentication modes", () => {
     expect(listD.result?.tools?.map((tool) => tool.name)).not.toContain("create_entities")
   })
 
+  it("drops a legacy session's subscriptions when a narrowed token removes memory:read", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-auth-subs-"))
+    directories.push(directory)
+    const file = join(directory, "tokens.json")
+    await writeFile(
+      file,
+      JSON.stringify([
+        {
+          id: "read-write",
+          tokenHash: sha256Hex("token-a"),
+          subject: "alice",
+          scopes: ["memory:read", "memory:write"],
+        },
+      ]),
+      { mode: 0o600 },
+    )
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "legacy-subscription-node",
+        NOONIEN_AUTH: "bearer",
+        NOONIEN_AUTH_TOKENS_FILE: file,
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const authA = { authorization: "Bearer token-a" }
+    const init = await post(
+      `${handle.url}/mcp`,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "auth-test", version: "0" },
+        },
+      },
+      authA,
+    )
+    const sessionId = String(init.headers["mcp-session-id"])
+    const sessionA = { "mcp-session-id": sessionId, ...authA }
+    await post(
+      `${handle.url}/mcp`,
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      sessionA,
+    )
+    const subscribed = await post(
+      `${handle.url}/mcp`,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "resources/subscribe",
+        params: { uri: "memory://knowledge-graph" },
+      },
+      sessionA,
+    )
+    expect(JSON.stringify(parseRpc(subscribed.body))).not.toMatch(/"error"/)
+    const controller = new AbortController()
+    const stream = await fetch(`${handle.url}/mcp`, {
+      method: "GET",
+      headers: { ...sessionA, accept: "text/event-stream" },
+      signal: controller.signal,
+    })
+    expect(stream.status).toBe(200)
+    const body = stream.body
+    if (body === null) {
+      throw new Error("expected a stream body")
+    }
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let received = ""
+    const readUntil = async (needle: string): Promise<void> => {
+      const deadline = Date.now() + 5_000
+      while (!received.includes(needle)) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          throw new Error(`timed out waiting for ${needle}`)
+        }
+        const next = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`timed out waiting for ${needle}`)), remaining),
+          ),
+        ])
+        if (next === undefined || next.done === true) {
+          throw new Error(`stream ended waiting for ${needle}`)
+        }
+        received += decoder.decode(next.value, { stream: true })
+      }
+    }
+    const create = (id: number, name: string, headers: Record<string, string>) =>
+      post(
+        `${handle.url}/mcp`,
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: {
+            name: "create_entities",
+            arguments: { entities: [{ name, entityType: "person", observations: [] }] },
+          },
+        },
+        headers,
+      )
+    try {
+      await create(3, "Ada", sessionA)
+      await readUntil("notifications/resources/updated")
+      await writeFile(
+        file,
+        JSON.stringify([
+          {
+            id: "write-only",
+            tokenHash: sha256Hex("token-b"),
+            subject: "alice",
+            scopes: ["memory:write"],
+          },
+        ]),
+        { mode: 0o600 },
+      )
+      const sessionB = { "mcp-session-id": sessionId, authorization: "Bearer token-b" }
+      const listed = await post(
+        `${handle.url}/mcp`,
+        { jsonrpc: "2.0", id: 4, method: "tools/list" },
+        sessionB,
+      )
+      expect(listed.status).toBe(200)
+      const second = await create(5, "Grace", sessionB)
+      expect(second.status).toBe(200)
+      const next = await Promise.race([
+        reader.read(),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 200)),
+      ])
+      if (next !== undefined) {
+        received += decoder.decode(next.value, { stream: true })
+      }
+      expect((received.match(/notifications\/resources\/updated/g) ?? []).length).toBe(1)
+    } finally {
+      controller.abort()
+      await reader.cancel().catch(() => undefined)
+    }
+  })
+
   it("refuses authenticated plain HTTP on a non-loopback host without TLS or a trusted proxy", async () => {
     await expect(
       startHttpServer({

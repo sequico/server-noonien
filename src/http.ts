@@ -139,6 +139,7 @@ function parseAllowedOrigins(env: NodeJS.ProcessEnv): Set<string> {
 }
 
 interface LegacySession {
+  readonly id: string
   readonly server: McpServer
   readonly transport: WebStandardStreamableHTTPServerTransport
   authInfo: AuthInfo
@@ -596,12 +597,17 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     warn: (...args: unknown[]) => warn(args.map((arg) => String(arg)).join(" ")),
     debug: () => undefined,
   }
+  const readAllowedFor = (authInfo: AuthInfo): boolean =>
+    authInfo.scopes.includes("memory:read") || authConfig.mode === "off"
   const asNodeRequest = (request: IncomingMessage): NodeIncomingMessageLike =>
     request as unknown as NodeIncomingMessageLike
   const legacyNotify = (uri: string): void => {
     modernHandler?.notify.resourceUpdated(uri)
     for (const [sessionId, session] of legacySessions) {
-      if (!sharedSubscriptions.hasLegacySubscription(sessionId, uri)) {
+      if (
+        !readAllowedFor(session.authInfo) ||
+        !sharedSubscriptions.hasLegacySubscription(sessionId, uri)
+      ) {
         continue
       }
       void session.server.server.sendResourceUpdated({ uri }).catch(() => undefined)
@@ -632,9 +638,6 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       scopes: authInfo.scopes,
     })
 
-  const readAllowedFor = (authInfo: AuthInfo): boolean =>
-    authInfo.scopes.includes("memory:read") || authConfig.mode === "off"
-
   const policyKeyFor = (authInfo: AuthInfo): string =>
     [
       authConfig.mode,
@@ -651,6 +654,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   ): void => {
     const key = policyKeyFor(authInfo)
     const changed = optionsToApply.force === true || session.policyKey !== key
+    const readAllowed = readAllowedFor(authInfo)
     session.authInfo = authInfo
     session.policyKey = key
     if (changed) {
@@ -659,7 +663,10 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         session.server.sendToolListChanged()
       }
     }
-    updateMemoryServerReadAllowed(session.server, readAllowedFor(authInfo))
+    if (!readAllowed) {
+      sharedSubscriptions.clearLegacy(session.id)
+    }
+    updateMemoryServerReadAllowed(session.server, readAllowed)
   }
 
   const resolveModernSession = async (request: Request | undefined): Promise<string> => {
@@ -1105,7 +1112,13 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       },
     })
     const server = await makeServer({ era: "legacy", authInfo }, pendingSessionId)
-    session = { server, transport, authInfo, policyKey: policyKeyFor(authInfo) }
+    session = {
+      id: pendingSessionId,
+      server,
+      transport,
+      authInfo,
+      policyKey: policyKeyFor(authInfo),
+    }
     await server.connect(transport)
     const cleanupAbort = bindLegacyAbort(transport)
     try {

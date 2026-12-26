@@ -391,6 +391,46 @@ describe("syncWith", () => {
     }
   })
 
+  it("adopts a peer's newer compacted generation of the local own shard", async () => {
+    const directories = await tempDirectories(2, "noonien-recover-compact-")
+    try {
+      const selfDirectory = directories[0] ?? tmpdir()
+      const holderDirectory = directories[1] ?? tmpdir()
+      const drafts: OperationDraft[] = [
+        { type: "entity.create", name: "Ada", entityType: "t" },
+        { type: "observation.add", entityName: "Ada", content: "secret" },
+        { type: "observation.add", entityName: "Ada", content: "keep" },
+      ]
+      await new ShardLog(new FileBackend(selfDirectory), "self").append(drafts)
+      const holderLog = new ShardLog(new FileBackend(holderDirectory), "self")
+      await holderLog.append(drafts)
+      expect(
+        await holderLog.scrub(
+          (entry) => entry.type === "observation.add" && entry.content === "secret",
+        ),
+      ).toBe(1)
+      const self = directPeer("self", selfDirectory)
+      const holder = directPeer("holder", holderDirectory)
+      const result = await syncWith(
+        holder.membership.self(),
+        new DirectTransport(holder),
+        self.store,
+        self.membership,
+      )
+      expect(result.ok).toBe(true)
+      const own = await self.store.opsAfter("self", -1)
+      expect(
+        own.some((entry) => entry.type === "observation.add" && entry.content === "secret"),
+      ).toBe(false)
+      expect(
+        own.some((entry) => entry.type === "observation.add" && entry.content === "keep"),
+      ).toBe(true)
+      expect((await self.store.list())[0]?.generation).toBeGreaterThan(0)
+    } finally {
+      await cleanUp(directories)
+    }
+  })
+
   it("marks a peer suspect and dead when exchanges keep failing", async () => {
     const directories = await tempDirectories(1, "noonien-dead-")
     try {

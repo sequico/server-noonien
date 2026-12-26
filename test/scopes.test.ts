@@ -152,5 +152,10 @@ describe("F5 scopes", () => {
     const unservedDefault = await fetch(`${alphaOnly.url}/shards`)
     expect(unservedDefault.status).toBe(403)
     expect(await unservedDefault.text()).toContain("scope default is not served")
+    for (const path of ["/health", "/status", "/peers", "/membership"]) {
+      const response = await fetch(`${alphaOnly.url}${path}`)
+      expect(response.status).toBe(403)
+      expect(await response.text()).toContain("scope default is not served")
+    }
   })
 })

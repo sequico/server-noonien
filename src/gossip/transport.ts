@@ -373,8 +373,13 @@ export class HttpTransport implements PeerTransport {
       const decoder = createOperationStreamDecoder(shardName(node))
       const rawHash = createHash("sha256")
       let rawLength = 0
+      let exceededDecompressed = false
       const consume = (chunk: Uint8Array): void => {
         rawLength += chunk.byteLength
+        if (rawLength > this.maxResponseBytes) {
+          exceededDecompressed = true
+          throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
+        }
         rawHash.update(chunk)
         decoder.write(chunk)
       }
@@ -389,6 +394,9 @@ export class HttpTransport implements PeerTransport {
           }
         } catch {
           source.destroy()
+          if (exceededDecompressed) {
+            throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
+          }
           throw new Error(`snapshot of shard "${node}" could not be decompressed`)
         } finally {
           source.destroy()

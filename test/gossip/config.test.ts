@@ -146,6 +146,15 @@ describe("loadGossipConfig", () => {
     expect(loadGossipConfig({}).departed.size).toBe(0)
   })
 
+  it("refuses to revoke or depart the local node itself", () => {
+    expect(() => loadGossipConfig({ NOONIEN_NODE_ID: "self", NOONIEND_REVOKED: "self" })).toThrow(
+      /REVOKED cannot list this node itself/,
+    )
+    expect(() => loadGossipConfig({ NOONIEN_NODE_ID: "self", NOONIEND_DEPARTED: "self" })).toThrow(
+      /DEPARTED cannot list this node itself/,
+    )
+  })
+
   it("rejects a dead threshold below the suspect threshold", () => {
     expect(() =>
       loadGossipConfig({

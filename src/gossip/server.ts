@@ -5,7 +5,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { createServer as createHttpServer, type Server } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
-import type { AddressInfo } from "node:net"
+import { type AddressInfo, isIP } from "node:net"
 import type { TLSSocket } from "node:tls"
 import { BlobStore, blobLimitsFromEnv } from "../blobs.js"
 import { describe, warn } from "../diagnostics.js"
@@ -146,10 +146,11 @@ export interface GossipServerOptions {
    */
   readonly maxGraphOps?: number
   /**
-   * Offered the `host:port` of a caller that is not a peer yet, when the host it
-   * announces is the one the request came from, so the daemon can probe it on `/info`
-   * and adopt it if it answers. This is how a statically-seeded joiner is discovered by
-   * the seeds it reached: membership itself never grows from the headers of a request.
+   * Offered the `host:port` of a caller that is not a peer yet, built from the host the
+   * request came from and the port it announces (a hostname announcement is resolved
+   * this way), so the daemon can probe it on `/info` and adopt it if it answers. This
+   * is how a statically-seeded joiner is discovered by the seeds it reached:
+   * membership itself never grows from the headers of a request.
    */
   readonly inboundCandidate?: (address: string) => void
 }
@@ -525,21 +526,13 @@ export function grantedCertificateScopes(request: IncomingMessage): Set<string> 
 
 /**
  * Resolve the requested scope for a route: malformed `400`, ungranted or
- * unserved `403`, each naming the scope in the error body. `required` routes
- * (the data routes) must be granted even when no `scope` query parameter is
- * present; non-data routes validate only an explicit parameter.
+ * unserved `403`, each naming the scope in the error body. An absent parameter
+ * means `default`, which is validated like an explicit scope on every route
+ * except `/info`.
  */
-function resolveScope(
-  options: GossipServerOptions,
-  request: IncomingMessage,
-  url: URL,
-  required: boolean,
-): string {
+function resolveScope(options: GossipServerOptions, request: IncomingMessage, url: URL): string {
   const raw = url.searchParams.get("scope")
   if (raw === null) {
-    if (!required) {
-      return "default"
-    }
     if (!servedScopes(options).includes("default")) {
       throw new HttpError(403, `scope default is not served by this node`)
     }
@@ -586,8 +579,9 @@ function requireScopeData(options: GossipServerOptions, scope: string): GossipSc
  * takes the id from its own `/info`, so a statically-seeded joiner is still discovered by
  * the seeds it reached, and a host that does not answer never becomes a member and never
  * blocks collection. The candidate is built from the **host the request came from** and
- * only the port it announces, so nothing a stranger sends can point the dialer at another
- * host: an address announced for a different host is not even probed.
+ * only the port it announces (or its announced host when that equals the source host),
+ * so nothing a stranger sends can point the dialer at another host: an address
+ * announced for a different IP is not even probed.
  *
  * With mTLS the certificate names the peer and wins; a mismatch between the
  * certificate and the announced node is ignored, and the announced version is
@@ -610,10 +604,23 @@ function reviveCaller(
     options.inboundCandidate !== undefined &&
     !options.membership.has(node) &&
     announced?.address !== undefined &&
-    isPeerAddress(announced.address) &&
-    addressHost(announced.address) === sourceHost(request)
+    isPeerAddress(announced.address)
   ) {
-    options.inboundCandidate(announced.address)
+    const host = addressHost(announced.address)
+    const port = Number(/(\d{1,5})$/.exec(announced.address)?.[1] ?? "")
+    const source = sourceHost(request)
+    // Keep the host the request came from and only the announced port: a hostname
+    // advertise (the default) dials peers by DNS name, so it cannot equal the source
+    // IP, while an announced different IP literal is refused rather than probed via
+    // the request host.
+    if (
+      host !== undefined &&
+      source !== undefined &&
+      Number.isInteger(port) &&
+      (host === source || isIP(host) === 0)
+    ) {
+      options.inboundCandidate(formatHostPort(source, port))
+    }
   }
 }
 
@@ -685,7 +692,7 @@ async function handleGet(
   startedAt: number,
 ): Promise<boolean> {
   if (url.pathname === "/health") {
-    resolveScope(options, request, url, false)
+    resolveScope(options, request, url)
     sendJsonResponse(response, 200, { status: "ok" })
     return true
   }
@@ -700,7 +707,7 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/sync") {
-    const scope = resolveScope(options, request, url, false)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     sendJsonResponse(response, 200, {
       ...(await buildSyncView(options, scope, data)),
@@ -709,7 +716,7 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/peers") {
-    resolveScope(options, request, url, false)
+    resolveScope(options, request, url)
     sendJsonResponse(response, 200, {
       peers: options.membership.known().map((entry) => ({
         ...entry,
@@ -719,17 +726,17 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/status") {
-    resolveScope(options, request, url, false)
+    resolveScope(options, request, url)
     sendJsonResponse(response, 200, await nodeStatus(options, startedAt))
     return true
   }
   if (url.pathname === "/membership") {
-    resolveScope(options, request, url, false)
+    resolveScope(options, request, url)
     sendJsonResponse(response, 200, { peers: options.membership.known() })
     return true
   }
   if (url.pathname === "/graph") {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     const ceiling = options.maxGraphOps ?? MAX_GRAPH_OPS
     const total = (await data.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
@@ -746,26 +753,26 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/shards") {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     sendJsonResponse(response, 200, { shards: await data.replica.list() })
     return true
   }
   if (url.pathname === "/shards/digest") {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     await serveDigest(data, url, response)
     return true
   }
   if (url.pathname === "/shards/coverage") {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     sendJsonResponse(response, 200, { shards: await computeCoverage(data.replica) })
     return true
   }
   const snapshotMatch = /^\/shards\/([^/]+)\/snapshot$/.exec(url.pathname)
   if (snapshotMatch?.[1] !== undefined) {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     let node: string
     try {
@@ -856,7 +863,7 @@ async function handleGet(
   }
   const blobMatch = /^\/blobs\/([0-9a-f]{64})$/.exec(url.pathname)
   if (blobMatch?.[1] !== undefined) {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     if (data.backend === undefined) {
       sendJsonResponse(response, 404, { error: "blob store unavailable" })
@@ -918,14 +925,14 @@ async function handleGet(
     return true
   }
   if (url.pathname === "/metrics" && options.metrics !== undefined) {
-    resolveScope(options, request, url, false)
+    resolveScope(options, request, url)
     await options.refreshMetrics?.().catch(() => undefined)
     response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
     response.end(options.metrics.render())
     return true
   }
   if (url.pathname === "/watermark") {
-    const scope = resolveScope(options, request, url, true)
+    const scope = resolveScope(options, request, url)
     const data = requireScopeData(options, scope)
     if (data.watermark !== undefined) {
       sendJsonResponse(response, 200, data.watermark())
@@ -1112,7 +1119,7 @@ async function handleOps(
     sendJsonResponse(response, 400, { error: `unsafe node id "${node}"` })
     return true
   }
-  const scope = resolveScope(options, request, url, true)
+  const scope = resolveScope(options, request, url)
   const scopeData = requireScopeData(options, scope)
   if (method === "GET") {
     const rawAfter = url.searchParams.get("after")
@@ -1187,7 +1194,7 @@ async function handleOps(
     // (from the certificate or its announcement), not a peer named after the variant. An
     // empty push to a shard this store does not hold must not create a knowledge record
     // for an invented node.
-    if (maxSeq >= 0) {
+    if (appended > 0) {
       scopeData.knowledge?.record(
         pushKnowledgeNode(request, name),
         new Map([[name, maxSeq]]),
@@ -1306,7 +1313,11 @@ async function readBody(
       tooLargeMessage: `request body exceeds ${maxBytes} bytes`,
       ...(chargeRequest === undefined ? {} : { charge: chargeRequest }),
     })
-    return bytes.toString("utf8")
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    } catch {
+      throw new HttpError(400, "request body is not valid UTF-8")
+    }
   } catch (error) {
     if (error instanceof BoundedBodyError) {
       if (error.kind === "too-large") {

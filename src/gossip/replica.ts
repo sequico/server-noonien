@@ -15,7 +15,9 @@ import { compareOperations, generationOf, maxGeneration } from "../graph/operati
 import { isOwnShardNode } from "../layout.js"
 import {
   isSafeNodeId,
+  NO_SHARD,
   nodeOfShard,
+  ShardChangedError,
   type ShardStat,
   type SyncBackend,
   shardName,
@@ -278,6 +280,19 @@ export class ReplicaStore {
   }
 
   /**
+   * Adopt a newer compacted generation of this node's own shard from a peer's
+   * replica. Appending the compacted operations to a stale local shard would retain
+   * the pre-compaction and purged operations the owner dropped, so the local own shard
+   * is rewritten to the peer's exact generation while preserving any local operation
+   * whose sequence is beyond the peer's high-water mark (a newer write it has not
+   * seen yet). The rewrite is guarded by the token of the content read, retrying on a
+   * concurrent append.
+   */
+  recoverCompacted(ops: readonly Operation[], node = this.ownNode): Promise<number> {
+    return this.enqueue(() => this.applyCompacted(node, ops))
+  }
+
+  /**
    * Replace a replica with the exact operations the owner serves. Used when the
    * owner compacted (a newer generation): the peer drops everything it held and
    * adopts the compacted shard, so replicas converge to the compacted content.
@@ -323,44 +338,110 @@ export class ReplicaStore {
     if (!(await this.accepts(node))) {
       throw this.refusal(node)
     }
-    const index = await this.index(node)
-    const fresh = selectFresh(new Set(index.ids), ops)
-    if (fresh.length === 0) {
-      return 0
-    }
-    fresh.sort(compareOperations)
     const name = shardName(node)
     const path = shardFile(this.directory, node)
-    if (index.torn) {
-      const raw = await this.backend.read(name)
-      if (raw !== undefined) {
-        const body = closeTornTailText(raw)
-        if (body !== raw) {
-          await this.backend.replace(name, body, raw)
-          this.cache.delete(path)
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const index = await this.index(node)
+      const fresh = selectFresh(new Set(index.ids), ops)
+      if (fresh.length === 0) {
+        return 0
+      }
+      fresh.sort(compareOperations)
+      let expected = index.size < 0 ? NO_SHARD : index.token
+      let previousSize = Math.max(index.size, 0)
+      if (index.torn) {
+        const raw = await this.backend.read(name)
+        if (raw !== undefined) {
+          const body = closeTornTailText(raw)
+          if (body !== raw) {
+            try {
+              await this.backend.replace(name, body, raw)
+            } catch (error) {
+              if (error instanceof ShardChangedError && attempt < 3) {
+                this.cache.delete(path)
+                continue
+              }
+              throw error
+            }
+            this.cache.delete(path)
+            const repaired = await this.backend.stat(name)
+            expected = repaired?.token ?? NO_SHARD
+            previousSize = repaired?.size ?? 0
+          }
         }
       }
+      const text = encodeOperations(fresh)
+      // Write through the backend with the token the read saw: an append must never
+      // spend a sequence another writer (the MCP server on an own shard) already used.
+      try {
+        await this.backend.append(name, text, expected)
+      } catch (error) {
+        if (error instanceof ShardChangedError && attempt < 3) {
+          this.cache.delete(path)
+          continue
+        }
+        throw error
+      }
+      // The append succeeded, so the operations are now known. Advance the index from
+      // what was just written instead of re-reading the file — but only when the file
+      // grew by exactly what was written. An external write (the MCP server appending
+      // to the own shard) leaves the cached copy stale, so drop it and let the next
+      // read reload, instead of marking it fresh and hiding that write.
+      const info = await this.backend.stat(shardName(node))
+      if (info !== undefined && info.size === previousSize + Buffer.byteLength(text)) {
+        index.token = info.token
+        index.size = info.size
+        absorb(index, fresh)
+        this.cacheShard(path, index)
+      } else {
+        this.cache.delete(path)
+      }
+      return fresh.length
     }
-    const text = encodeOperations(fresh)
-    // Write through the file backend so the daemon takes the same per-shard
-    // lock the MCP server uses: the own shard has one writer at a time.
-    await this.backend.append(name, text)
-    // The append succeeded, so the operations are now known. Advance the index from
-    // what was just written instead of re-reading the file — but only when the file
-    // grew by exactly what was written. An external write (the MCP server appending
-    // to the own shard) leaves the cached copy stale, so drop it and let the next
-    // read reload, instead of marking it fresh and hiding that write.
-    const info = await this.backend.stat(shardName(node))
-    const previousSize = Math.max(index.size, 0)
-    if (info !== undefined && info.size === previousSize + Buffer.byteLength(text)) {
-      index.token = info.token
-      index.size = info.size
-      absorb(index, fresh)
-      this.cacheShard(path, index)
-    } else {
-      this.cache.delete(path)
+    throw new Error(`could not append to shard "${node}" after concurrent changes`)
+  }
+
+  private async applyCompacted(node: string, ops: readonly Operation[]): Promise<number> {
+    if (!isOwnShardNode(this.ownNode, node)) {
+      throw new Error(`refusing to replace a peer shard "${node}" during recovery`)
     }
-    return fresh.length
+    if (ops.length === 0) {
+      return 0
+    }
+    assertBelongsTo(node, ops)
+    if (!(await this.accepts(node))) {
+      throw this.refusal(node)
+    }
+    const name = shardName(node)
+    const path = shardFile(this.directory, node)
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const raw = await this.backend.read(name)
+      const localOps = raw === undefined ? [] : decodeOperations(raw)
+      if (maxGeneration(ops) <= maxGeneration(localOps)) {
+        this.cache.delete(path)
+        return this.apply(node, ops, true)
+      }
+      const remoteIds = new Set(ops.map((op) => op.id))
+      const remoteMaxSeq = ops.reduce((max, op) => Math.max(max, op.seq), -1)
+      const localIds = new Set(localOps.map((op) => op.id))
+      const newerLocal = localOps.filter((op) => op.seq > remoteMaxSeq && !remoteIds.has(op.id))
+      const merged = [...ops, ...newerLocal].sort(
+        (left, right) => left.seq - right.seq || compareStrings(left.id, right.id),
+      )
+      try {
+        await this.backend.replace(name, encodeOperations(merged), raw)
+      } catch (error) {
+        if (error instanceof ShardChangedError && attempt < 3) {
+          this.cache.delete(path)
+          continue
+        }
+        throw error
+      }
+      const info = await this.backend.stat(name)
+      this.cacheShard(path, indexOf(info, merged, false))
+      return ops.filter((op) => !localIds.has(op.id)).length
+    }
+    throw new Error(`could not recover compacted shard "${node}" after concurrent changes`)
   }
 
   /** The error a new shard gets when the store is already at its ceiling. */

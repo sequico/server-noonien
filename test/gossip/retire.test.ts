@@ -91,6 +91,22 @@ describe("retireSilentPeers", () => {
     expect(knowledge.nodes()).toEqual([])
   })
 
+  it("keeps a retired peer in a shared membership when another scope still uses it", async () => {
+    const { knowledge, membership } = await fixture("shared")
+    knowledge.record("shared", new Map([["self", 0]]), 0)
+    retireSilentPeers({
+      knowledge,
+      membership,
+      local: new Map([["self", 3]]),
+      now: WINDOW_MS,
+      forgetAfterMs: WINDOW_MS,
+      forfeited: new Set(),
+      discardMembership: () => false,
+    })
+    expect(knowledge.nodes()).toEqual([])
+    expect(membership.retainedNodes()).toContain("shared")
+  })
+
   it("leaves a peer inside the window alone", async () => {
     const { knowledge, membership } = await fixture("fresh")
     knowledge.record("fresh", new Map([["self", 0]]), 0)

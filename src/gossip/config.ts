@@ -209,6 +209,14 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     )
   }
   const scopes = parseDaemonScopes(env["NOONIEND_SCOPES"], base.scope)
+  const revoked = parseNodeList(env["NOONIEND_REVOKED"])
+  const departed = parseNodeList(env["NOONIEND_DEPARTED"])
+  if (revoked.has(base.nodeId)) {
+    throw new Error(`NOONIEND_REVOKED cannot list this node itself (${base.nodeId})`)
+  }
+  if (departed.has(base.nodeId)) {
+    throw new Error(`NOONIEND_DEPARTED cannot list this node itself (${base.nodeId})`)
+  }
   return {
     directory: base.directory,
     nodeId: base.nodeId,
@@ -230,7 +238,7 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
       "NOONIEND_MEMBERSHIP_TTL",
     ),
     push: parseFlag(env["NOONIEND_PUSH"], true, "NOONIEND_PUSH"),
-    revoked: parseNodeList(env["NOONIEND_REVOKED"]),
+    revoked,
     fanout,
     digestMinShards: parseInteger(
       env["NOONIEND_DIGEST_MIN_SHARDS"],
@@ -242,7 +250,7 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     relay: parseNodeList(env["NOONIEND_RELAY"]),
     gc,
     forgetAfterMs: parseWindow(env["NOONIEND_FORGET_AFTER"]),
-    departed: parseNodeList(env["NOONIEND_DEPARTED"]),
+    departed,
     hookUrl,
     tls: parseTls(env),
     tlsPolicy: tlsPolicyFromEnv(env, "NOONIEND_TLS"),

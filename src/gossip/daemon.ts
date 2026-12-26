@@ -639,6 +639,8 @@ export async function startGossip(
         absence: runtime.absence,
         inScope: (node) => peerServesScope(membership, node, runtime.scope),
         scope: runtime.scope,
+        discardMembership: (node) =>
+          !runtimes.some((other) => other !== runtime && other.knowledge.nodes().includes(node)),
       })
       // Retirement mutates the durable knowledge after the pre-collection save;
       // persist it before the round can end or crash.
@@ -1068,6 +1070,8 @@ interface CollectInput {
   /** F5: a peer is in this scope's gate only when it can participate in the scope. */
   readonly inScope?: ((node: string) => boolean) | undefined
   readonly scope?: string | undefined
+  /** Whether a retired peer may leave the shared membership (see RetireInput). */
+  readonly discardMembership?: ((node: string) => boolean) | undefined
 }
 
 /**
@@ -1123,7 +1127,9 @@ export function retireSilentPeers(input: RetireInput): void {
       input.log?.(`retired ${node} into the retired frontier`)
     }
     input.knowledge.forget(node)
-    input.membership.discard(node)
+    if (input.discardMembership?.(node) ?? true) {
+      input.membership.discard(node)
+    }
   }
 }
 
@@ -1142,6 +1148,12 @@ export interface RetireInput {
    * or a forfeited node would make every other peer look unaccounted and blanket the mesh.
    */
   readonly forfeited: ReadonlySet<string>
+  /**
+   * Whether a retired peer may be discarded from the shared membership; defaults to
+   * discarding it. A multi-scope daemon passes a predicate that keeps a peer still
+   * live in another scope, so one scope's silence cannot drop its active membership.
+   */
+  readonly discardMembership?: ((node: string) => boolean) | undefined
   readonly metrics?: Metrics
   readonly log?: (message: string) => void
 }
@@ -1174,6 +1186,9 @@ async function collect(input: CollectInput): Promise<ReturnType<typeof meshState
     now: input.now,
     forgetAfterMs: input.forgetAfterMs,
     forfeited: input.ignored,
+    ...(input.discardMembership === undefined
+      ? {}
+      : { discardMembership: input.discardMembership }),
     metrics: input.metrics,
     log: input.log,
   })
@@ -1285,7 +1300,8 @@ function publishAbsence(input: CollectInput, retained: readonly string[]): void 
  * answer, not from the discovery source — and leaves the candidate set; one that does
  * not answer is backed off. A candidate that never runs `nooniend` is therefore never a
  * member and never blocks collection, while a node that comes up is adopted on its next
- * due probe. Probes run in parallel, so an unreachable address does not delay the round.
+ * due probe. Probes run in bounded parallel batches, so an unreachable address does not
+ * delay the round and a candidate flood cannot open every probe at once.
  */
 async function resolveSeeds(
   candidates: Candidates,
@@ -1298,36 +1314,39 @@ async function resolveSeeds(
   if (due.length === 0) {
     return
   }
-  await Promise.allSettled(
-    due.map(async (address) => {
-      try {
-        const info = await transportFor(address).info()
-        if (info.node !== selfNode) {
-          const knownAddress = membership.addressOf(info.node)
-          if (knownAddress !== undefined && knownAddress !== address) {
-            // A candidate cannot move an existing peer to a different address.
-            candidates.failed(address, now)
-            return
+  for (let index = 0; index < due.length; index += CONCURRENT_PEERS) {
+    const batch = due.slice(index, index + CONCURRENT_PEERS)
+    await Promise.allSettled(
+      batch.map(async (address) => {
+        try {
+          const info = await transportFor(address).info()
+          if (info.node !== selfNode) {
+            const knownAddress = membership.addressOf(info.node)
+            if (knownAddress !== undefined && knownAddress !== address) {
+              // A candidate cannot move an existing peer to a different address.
+              candidates.failed(address, now)
+              return
+            }
+            membership.merge(
+              [
+                {
+                  node: info.node,
+                  address,
+                  version: info.version,
+                  capabilities: info.capabilities,
+                  ...(info.scopes === undefined ? {} : { scopes: info.scopes }),
+                },
+              ],
+              true,
+            )
           }
-          membership.merge(
-            [
-              {
-                node: info.node,
-                address,
-                version: info.version,
-                capabilities: info.capabilities,
-                ...(info.scopes === undefined ? {} : { scopes: info.scopes }),
-              },
-            ],
-            true,
-          )
+          candidates.adopted(address, info.node)
+        } catch {
+          candidates.failed(address, now)
         }
-        candidates.adopted(address, info.node)
-      } catch {
-        candidates.failed(address, now)
-      }
-    }),
-  )
+      }),
+    )
+  }
 }
 
 function watchDirectory(

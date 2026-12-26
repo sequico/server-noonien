@@ -238,19 +238,25 @@ describe("ReplicaStore", () => {
   it("does not hide an external append that races its own write", async () => {
     const store = new ReplicaStore(directory, "me")
     const original = FileBackend.prototype.append
+    let injected = false
     const spy = vi.spyOn(FileBackend.prototype, "append").mockImplementation(function (
       this: FileBackend,
       name: string,
       text: string,
+      expected?: string,
     ): Promise<void> {
       // An external writer (the MCP server) appends to the same own shard between
       // the daemon's cached read and its own append.
+      if (injected) {
+        return original.call(this, name, text, expected)
+      }
+      injected = true
       const external = op(
         { type: "observation.add", entityName: "Ada", content: "external" },
         { ts: T2, node: "me", seq: 7 },
       )
       return appendFile(join(directory, name), `${encodeOperation(external)}\n`).then(() =>
-        original.call(this, name, text),
+        original.call(this, name, text, expected),
       )
     })
     try {
@@ -264,6 +270,33 @@ describe("ReplicaStore", () => {
     }
     // The cache must reflect the external op, not pin a stale index over it.
     expect((await store.opsAfter("me", -1)).map((entry) => entry.seq).sort()).toEqual([0, 7])
+  })
+
+  it("adopts a newer compacted own shard while preserving newer local operations", async () => {
+    const stale = [
+      op({ type: "entity.create", name: "Ada", entityType: "t" }, { ts: T1, node: "me", seq: 0 }),
+      op(
+        { type: "observation.add", entityName: "Ada", content: "secret" },
+        { ts: T2, node: "me", seq: 1 },
+      ),
+    ]
+    const compacted = [
+      stale[0] as Operation,
+      op({ type: "shard.compact", generation: 1 }, { ts: T2, node: "me", seq: 2 }),
+    ]
+    const newer = op(
+      { type: "entity.create", name: "New", entityType: "t" },
+      { ts: T2, node: "me", seq: 3 },
+    )
+    await writeFile(
+      join(directory, "me.jsonl"),
+      [...stale, newer].map((entry) => `${encodeOperation(entry)}\n`).join(""),
+      "utf8",
+    )
+    const store = new ReplicaStore(directory, "me")
+    expect(await store.recoverCompacted(compacted)).toBe(1)
+    expect((await store.opsAfter("me", -1)).map((entry) => entry.seq)).toEqual([0, 2, 3])
+    expect(await store.list()).toEqual([{ node: "me", count: 3, maxSeq: 3, generation: 1 }])
   })
 
   it("keeps the per-shard index in step across merges", async () => {

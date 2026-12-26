@@ -117,7 +117,8 @@ function peerKnowledge(
  * split) and the peer's reachability is updated from the outcome. Relay comes
  * for free: a node serves any replica it holds, so a third node's shard reaches
  * the others by being pulled through it. A node's own shard is only ever
- * recovered from a peer's replica, never overwritten by it.
+ * recovered from a peer's replica (adopting a newer compacted generation, while
+ * preserving newer local operations), never overwritten by a peer's stale copy.
  *
  * Above {@link SyncOptions.digestMinShards} the peer's shard set is compared
  * through a fixed-size digest (when the peer advertises it) and only the
@@ -316,13 +317,21 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
     if (!isSuperseded(local, remote) && remote.maxSeq < local.maxSeq) {
       return { pulled: 0, pushed: await push(input, node, remote.maxSeq) }
     }
-    if (remote.maxSeq > local.maxSeq || remote.generation > local.generation) {
-      // A peer holds a more complete copy of one of this node's own shards: recover
-      // the operations it authored and lost, back into its own shard. If the peer
-      // also has a newer generation, recover the whole compacted shard.
-      const after = remote.generation > local.generation ? -1 : local.maxSeq
+    if (remote.generation > local.generation) {
+      // A peer holds a newer compaction generation of one of this node's own shards:
+      // adopt its exact compacted content (preserving local operations beyond its
+      // high-water mark) instead of appending it over pre-compaction operations.
+      const ops = await transport.opsAfter(node, -1, input.scope)
+      return { pulled: await replica.recoverCompacted(ops, node), pushed: 0 }
+    }
+    if (remote.maxSeq > local.maxSeq) {
+      // A peer holds more operations of this node's own shard: recover what it
+      // authored and lost, back into its own shard.
       return {
-        pulled: await replica.recover(await transport.opsAfter(node, after, input.scope), node),
+        pulled: await replica.recover(
+          await transport.opsAfter(node, local.maxSeq, input.scope),
+          node,
+        ),
         pushed: 0,
       }
     }

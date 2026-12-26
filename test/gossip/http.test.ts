@@ -3,9 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { mkdtemp, rm } from "node:fs/promises"
-import { get as httpGet } from "node:http"
+import { createServer, get as httpGet } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gzipSync } from "node:zlib"
 import { afterEach, describe, expect, it } from "vitest"
 import { BlobStore } from "../../src/blobs.js"
 import { bucketOf, DIGEST_BUCKETS } from "../../src/gossip/digest.js"
@@ -305,6 +307,18 @@ describe("gossip HTTP service", () => {
     expect(ai.membership.healthOf("z600")).toBe("dead")
   })
 
+  it("offers a hostname announcer as a candidate on the host the request came from", async () => {
+    const proposed: string[] = []
+    const ai = await newNode("ai", { inboundCandidate: (address) => proposed.push(address) })
+    const zToAi = new HttpTransport(ai.address, undefined, 10_000, undefined, undefined, {
+      node: "z600",
+      address: "peer.example:49778",
+      version: 1,
+    })
+    await zToAi.info()
+    expect(proposed).toEqual(["127.0.0.1:49778"])
+  })
+
   it("offers an unknown announcer as a candidate built from where it came from", async () => {
     const proposed: string[] = []
     const ai = await newNode("ai", { inboundCandidate: (address) => proposed.push(address) })
@@ -474,6 +488,60 @@ describe("gossip HTTP service", () => {
     await transport.pushOps("z600-import", ops)
     expect(knowledge.frontier("z600")).toEqual(new Map([["z600-import", 0]]))
     expect(knowledge.frontier("z600-import")).toBeUndefined()
+  })
+
+  it("does not lift a peer's blanket on a duplicate push", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "noonien-knowledge-blanket-"))
+    directories.push(directory)
+    const knowledge = await PeerKnowledge.load(join(directory, ".nooniend-peers.json"))
+    const entry = op(
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { ts: T1, node: "z600", seq: 0 },
+    )
+    knowledge.record("z600", new Map([["z600", 0]]), 1)
+    knowledge.blanket("z600")
+    knowledge.forget("z600")
+    const node = await newNode("ai", { knowledge })
+    await node.store.receive("z600", [entry])
+    await new HttpTransport(node.address, undefined).pushOps("z600", [entry])
+    expect(knowledge.blanketCount()).toBe(1)
+    expect(knowledge.nodes()).toEqual([])
+  })
+
+  it("rejects a pushed body that is not valid UTF-8", async () => {
+    const node = await newNode("ai")
+    const response = await fetch(`http://${node.address}/shards/z600/ops`, {
+      method: "POST",
+      headers: { "content-type": "application/x-ndjson" },
+      body: new Uint8Array([0xff, 0xfe, 0x0a]),
+    })
+    expect(response.status).toBe(400)
+    expect(await node.store.allOps()).toEqual([])
+  })
+
+  it("rejects a compressed snapshot whose decompressed body exceeds the response limit", async () => {
+    const bomb = gzipSync(Buffer.alloc(2048, 0x30))
+    expect(bomb.byteLength).toBeLessThan(1024)
+    const server = createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/x-ndjson",
+        "content-encoding": "gzip",
+      })
+      response.end(bomb)
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.on("error", reject)
+      server.listen(0, "127.0.0.1", () => resolve())
+    })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const transport = new HttpTransport(`127.0.0.1:${port}`, undefined, 10_000, undefined, 1024)
+      await expect(transport.snapshot("z600")).rejects.toThrow(/decompressed limit/)
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      })
+    }
   })
 
   it("does not record peer knowledge for an empty push to an absent shard", async () => {

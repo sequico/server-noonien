@@ -137,15 +137,17 @@ jobs:
           package-manager-cache: false
       # No install scripts: this job holds `id-token: write`, so a lifecycle script
       # from a (transitive) dependency could mint the npm-publish OIDC token and
-      # publish on our behalf. The package's own build scripts still run: `npm pack`
-      # and `npm publish` below invoke `prepack`/`prepublishOnly` as usual.
+      # publish on our behalf. The tag tree was gated once before the merge, so build
+      # explicitly once here and pass `--ignore-scripts` to `npm pack`/`npm publish`
+      # so `prepack` and `prepublishOnly` neither rebuild nor rerun the gate.
       - run: npm ci --ignore-scripts
+      - run: npm run build
       # The published artifact is verified before it leaves: every `bin` declared in
       # package.json must be in the packed tarball, so a release can never ship a
       # broken package.
       - name: Verify the packed bin entry points
         run: |
-          npm pack
+          npm pack --ignore-scripts
           tarball=$(ls server-noonien-*.tgz)
           tar -tzf "$tarball" > files.txt
           grep -qx 'package/package.json' files.txt
@@ -155,16 +157,17 @@ jobs:
               exit 1
             }
           done
-      # `npm publish` runs prepublishOnly (the full gate) and prepack (build); access
-      # and provenance come from `publishConfig`, so no flag can drift here.
-      - run: npm publish
+      # The tree was already gated on the Release PR head; publish the built package
+      # without rerunning lifecycle scripts. Access and provenance come from
+      # `publishConfig`, so no flag can drift here.
+      - run: npm publish --ignore-scripts
       # The standalone client package publishes after the core package because
       # `@sequico/noonien-htclient` peers on `server-noonien >=2.0.0`; its access and
       # provenance also come from its own `publishConfig`. The package must have its
       # Trusted Publisher bound to this workflow and the `npm` environment on npm.
       - name: Publish the standalone client package
         run: |
-          npm publish ./packages/client
+          npm publish ./packages/client --ignore-scripts
 
   mcpb:
     name: attach the MCPB bundle

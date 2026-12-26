@@ -675,9 +675,7 @@ export async function restoreFile(
       if (options.dryRun === true) {
         const view = await graph.readView()
         const planned = planRestoreDrafts(view.graph, view.state, effectiveSnapshot)
-        process.stdout.write(
-          `${JSON.stringify({ ...planned.report, purgedSkipped: scrubbed.removed }, null, 2)}\n`,
-        )
+        printJson({ ...planned.report, purgedSkipped: scrubbed.removed })
         return
       }
       if (effectiveSnapshot.blobs !== undefined) {
@@ -815,17 +813,11 @@ async function stats(json: boolean, health: boolean): Promise<void> {
 async function doctor(json: boolean): Promise<number> {
   const { report, health, warnings, defect } = await doctorDiagnostics()
   if (json) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          ...report,
-          hygiene: health.hygiene,
-          warnings,
-        },
-        null,
-        2,
-      )}\n`,
-    )
+    printJson({
+      ...report,
+      hygiene: health.hygiene,
+      warnings,
+    })
   } else {
     const lines = [
       `shards ${report.shards} · operations ${report.operations} · parse errors ${report.parseErrors} · torn lines ${report.tornLines}`,

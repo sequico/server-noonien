@@ -551,6 +551,16 @@ export class ShardLog implements OperationLog {
     return info?.size ?? 0
   }
 
+  /** Drop the memoized read state after a rewrite of this node's shard. */
+  private invalidateReadCache(resetSequence = false): void {
+    this.shardOps.delete(this.shardName)
+    this.merged = undefined
+    this.signature = undefined
+    if (resetSequence) {
+      this.sequence = undefined
+    }
+  }
+
   /**
    * Walk every shard line by line and report what the store really holds: a line the
    * codec rejects, a file whose last line has no newline (a write cut short), a relation
@@ -973,9 +983,7 @@ export class ShardLog implements OperationLog {
     }
     this.stagedTransaction = undefined
     this.sequence = staged.startSequence + count
-    this.shardOps.delete(this.shardName)
-    this.merged = undefined
-    this.signature = undefined
+    this.invalidateReadCache()
     await this.backend.stat(this.shardName)
   }
 
@@ -1095,9 +1103,7 @@ export class ShardLog implements OperationLog {
     await this.backend.replace(this.shardName, body, text)
     // The file moved under the cache: the next read folds the closed content, and the
     // next append re-reads it rather than folding into a stale copy.
-    this.shardOps.delete(this.shardName)
-    this.merged = undefined
-    this.signature = undefined
+    this.invalidateReadCache()
     return body
   }
 
@@ -1149,19 +1155,13 @@ export class ShardLog implements OperationLog {
         rewritten.sort(compareOperations)
         const body = `${rewritten.map(encodeOperation).join("\n")}\n`
         await this.backend.replace(this.shardName, body, text)
-        this.shardOps.delete(this.shardName)
-        this.merged = undefined
-        this.signature = undefined
-        this.sequence = undefined
+        this.invalidateReadCache(true)
         return removed.length
       } catch (error) {
         if (!(error instanceof ShardChangedError)) {
           throw error
         }
-        this.shardOps.delete(this.shardName)
-        this.merged = undefined
-        this.signature = undefined
-        this.sequence = undefined
+        this.invalidateReadCache(true)
       }
     }
     throw compactionContended(this.shardName)
@@ -1238,10 +1238,7 @@ export class ShardLog implements OperationLog {
         const rewritten = [...kept, meta].sort(compareOperations)
         const body = `${rewritten.map(encodeOperation).join("\n")}\n`
         await this.backend.replace(this.shardName, body, text)
-        this.shardOps.delete(this.shardName)
-        this.merged = undefined
-        this.signature = undefined
-        this.sequence = undefined
+        this.invalidateReadCache(true)
         return {
           rewritten: true,
           quarantined: quarantineLines.length,
@@ -1254,10 +1251,7 @@ export class ShardLog implements OperationLog {
         if (!(error instanceof ShardChangedError)) {
           throw error
         }
-        this.shardOps.delete(this.shardName)
-        this.merged = undefined
-        this.signature = undefined
-        this.sequence = undefined
+        this.invalidateReadCache(true)
       }
     }
     throw compactionContended(this.shardName)
@@ -1315,10 +1309,7 @@ export class ShardLog implements OperationLog {
         }
         // A concurrent write slipped in: drop the caches and retry against a
         // fresh read.
-        this.shardOps.delete(this.shardName)
-        this.merged = undefined
-        this.signature = undefined
-        this.sequence = undefined
+        this.invalidateReadCache(true)
       }
     }
     throw compactionContended(this.shardName)
@@ -1371,10 +1362,7 @@ export class ShardLog implements OperationLog {
     const body = rewritten.map(encodeOperation).join("\n")
     await this.backend.replace(this.shardName, `${body}\n`, text)
     this.metrics?.counter("noonien_mcp_compacted_total", "Shard compactions")
-    this.shardOps.delete(this.shardName)
-    this.merged = undefined
-    this.signature = undefined
-    this.sequence = undefined
+    this.invalidateReadCache(true)
     return {
       before: all.length,
       after: rewritten.length,

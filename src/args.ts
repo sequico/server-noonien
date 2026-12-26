@@ -20,6 +20,14 @@ export function parseServerArgs(argv: readonly string[], env: NodeJS.ProcessEnv)
   let transport: "stdio" | "streamable-http" = "stdio"
   let configPath: string | undefined
   const overrides: NodeJS.ProcessEnv = {}
+  const parseTransport = (value: string): "stdio" | "streamable-http" => {
+    if (value !== "stdio" && value !== "streamable-http") {
+      throw new Error(
+        `unknown transport ${JSON.stringify(value)}; expected stdio or streamable-http`,
+      )
+    }
+    return value
+  }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? ""
     if (arg === "serve") {
@@ -40,21 +48,9 @@ export function parseServerArgs(argv: readonly string[], env: NodeJS.ProcessEnv)
       return { kind: "version" }
     }
     if (arg === "--transport") {
-      const value = readValue()
-      if (value !== "stdio" && value !== "streamable-http") {
-        throw new Error(
-          `unknown transport ${JSON.stringify(value)}; expected stdio or streamable-http`,
-        )
-      }
-      transport = value
+      transport = parseTransport(readValue())
     } else if (arg.startsWith("--transport=")) {
-      const value = arg.slice("--transport=".length)
-      if (value !== "stdio" && value !== "streamable-http") {
-        throw new Error(
-          `unknown transport ${JSON.stringify(value)}; expected stdio or streamable-http`,
-        )
-      }
-      transport = value
+      transport = parseTransport(arg.slice("--transport=".length))
     } else if (arg === "--profile") {
       overrides["NOONIEN_PROFILE"] = readValue()
     } else if (arg.startsWith("--profile=")) {

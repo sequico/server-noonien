@@ -47,7 +47,7 @@ import { describe, logStructured, warn } from "./diagnostics.js"
 import { diagnosticsFor } from "./diagnostics-view.js"
 import { parseCommaList, parseFlag } from "./env.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
-import { HEALTH_METRICS_TTL_MS, type MemoryHealth, publishCostMetrics } from "./health.js"
+import { HEALTH_METRICS_TTL_MS, type MemoryHealth, publishOperationalMetrics } from "./health.js"
 import { isLoopbackHost, isOriginAllowed, loadTlsCredentials } from "./http-util.js"
 import { CallRateLimiter, type ServerLimits, serverLimitsFromEnv } from "./limits.js"
 import { Metrics } from "./metrics.js"
@@ -270,6 +270,24 @@ function acceptEncodingOf(request: IncomingMessage): string | undefined {
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response send negotiates JSON compression, streaming and plain bodies
+function copyWebHeaders(
+  response: ServerResponse,
+  web: Response,
+  skip: ReadonlySet<string> = new Set(),
+): void {
+  for (const [name, value] of web.headers) {
+    const lower = name.toLowerCase()
+    if (skip.has(lower)) {
+      continue
+    }
+    if (lower === "set-cookie") {
+      response.appendHeader?.("set-cookie", value)
+    } else {
+      response.setHeader(name, value)
+    }
+  }
+}
+
 async function sendWebResponse(
   response: ServerResponse,
   web: Response,
@@ -294,17 +312,7 @@ async function sendWebResponse(
     const gzip = acceptsEncoding(acceptEncoding, "gzip")
     if (br || gzip) {
       response.statusCode = web.status
-      for (const [name, value] of web.headers) {
-        const lower = name.toLowerCase()
-        if (lower === "content-length" || lower === "content-encoding") {
-          continue
-        }
-        if (lower === "set-cookie") {
-          response.appendHeader?.("set-cookie", value)
-        } else {
-          response.setHeader(name, value)
-        }
-      }
+      copyWebHeaders(response, web, new Set(["content-length", "content-encoding"]))
       const encoding = br ? "br" : "gzip"
       response.setHeader("content-encoding", encoding)
       const vary = web.headers.get("vary")
@@ -361,13 +369,7 @@ async function sendWebResponse(
     }
   }
   response.statusCode = web.status
-  for (const [name, value] of web.headers) {
-    if (name.toLowerCase() === "set-cookie") {
-      response.appendHeader?.("set-cookie", value)
-    } else {
-      response.setHeader(name, value)
-    }
-  }
+  copyWebHeaders(response, web)
   if (bodyBuffer !== undefined) {
     if (encoding !== undefined) {
       response.setHeader("content-encoding", encoding)
@@ -734,48 +736,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           metricsCache = cached
         }
         const { health, quota } = cached
-        const labels = { scope: config.scope }
-        metrics.gauge(
-          "noonien_memory_stale_entities",
-          "Stale entities",
-          health.staleEntities,
-          labels,
-        )
-        metrics.gauge(
-          "noonien_memory_open_conflicts",
-          "Open conflicts",
-          health.openConflicts,
-          labels,
-        )
-        metrics.gauge("noonien_memory_expired_facts", "Expired facts", health.expiredFacts, labels)
-        metrics.gauge(
-          "noonien_memory_unconfirmed",
-          "Unconfirmed entities",
-          health.unconfirmed,
-          labels,
-        )
-        metrics.gauge(
-          "noonien_memory_pending_purges",
-          "Pending purges",
-          health.pendingPurges,
-          labels,
-        )
-        publishCostMetrics(metrics, health, activeGraph.scope)
-        metrics.gauge("noonien_scope_entities", "Scope entities", quota.entities, labels)
-        metrics.gauge("noonien_scope_relations", "Scope relations", quota.relations, labels)
-        metrics.gauge(
-          "noonien_scope_observations",
-          "Scope observations",
-          quota.observations,
-          labels,
-        )
-        metrics.gauge("noonien_scope_bytes", "Scope stored bytes", quota.bytes, labels)
-        metrics.gauge(
-          "noonien_scope_ops_window",
-          "Scope authored ops in window",
-          quota.opsWindow,
-          labels,
-        )
+        publishOperationalMetrics(metrics, health, quota, config.scope)
       } catch {
         // Metrics stay available even when a health read fails transiently.
       }

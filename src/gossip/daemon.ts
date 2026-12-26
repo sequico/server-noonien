@@ -18,7 +18,7 @@ import { applyPendingPurgeMarkers, enforceRetentionForGraph } from "../forget.js
 import { foldState } from "../graph/fold.js"
 import type { MemoryGraph } from "../graph/graph.js"
 import type { Operation } from "../graph/operations.js"
-import { HEALTH_METRICS_TTL_MS, healthFor, publishCostMetrics } from "../health.js"
+import { HEALTH_METRICS_TTL_MS, healthFor, publishOperationalMetrics } from "../health.js"
 import { isLoopbackHost, loadTlsCredentials, sendJsonResponse } from "../http-util.js"
 import { isOwnShardFile, isOwnShardNode, ownShardNodes } from "../layout.js"
 import { type DaemonRuntimeFile, defaultLocalStateFile } from "../local-state.js"
@@ -972,18 +972,7 @@ async function publishScopeMetrics(
     runtime.metricsCache = cached
   }
   const { health, quota } = cached
-  const labels = { scope }
-  metrics.gauge("noonien_memory_stale_entities", "Stale entities", health.staleEntities, labels)
-  metrics.gauge("noonien_memory_open_conflicts", "Open conflicts", health.openConflicts, labels)
-  metrics.gauge("noonien_memory_expired_facts", "Expired facts", health.expiredFacts, labels)
-  metrics.gauge("noonien_memory_unconfirmed", "Unconfirmed entities", health.unconfirmed, labels)
-  metrics.gauge("noonien_memory_pending_purges", "Pending purges", health.pendingPurges, labels)
-  publishCostMetrics(metrics, health, scope)
-  metrics.gauge("noonien_scope_entities", "Scope entities", quota.entities, labels)
-  metrics.gauge("noonien_scope_relations", "Scope relations", quota.relations, labels)
-  metrics.gauge("noonien_scope_observations", "Scope observations", quota.observations, labels)
-  metrics.gauge("noonien_scope_bytes", "Scope stored bytes", quota.bytes, labels)
-  metrics.gauge("noonien_scope_ops_window", "Scope authored ops in window", quota.opsWindow, labels)
+  publishOperationalMetrics(metrics, health, quota, scope)
 }
 
 /** The bytes sent and received so far, from the transport counters. */

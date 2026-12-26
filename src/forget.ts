@@ -428,11 +428,7 @@ export async function applyForget(
       !isPurgeOperation(op) && isOperationPurged(op, markers.markers, markers.acks)
     const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
     // Remove the derived checkpoint so no erased text survives in derived files.
-    const checkpointKey = stateKey(config.nodeId, "checkpoint.json")
-    const cp = await backend.getObject(checkpointKey)
-    if (cp !== undefined) {
-      await backend.deleteObject(checkpointKey, cp.token).catch(() => undefined)
-    }
+    await deleteCheckpoint(backend, config.nodeId).catch(() => undefined)
     await clearQuarantine(backend).catch(() => undefined)
     const ownShards = await ownShardFrontiers(backend, config.nodeId, true)
     const remainingOps = await readAllShardOperations(backend)
@@ -546,7 +542,7 @@ export async function applyPendingPurgeMarkers(
     candidateBlobs.set(marker.markerId, hashes)
   }
   const drop = (op: Operation): boolean =>
-    !isOwnPurgeOp(op) && isOperationPurged(op, purge.markers, purge.acks)
+    !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
   const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
   const ownShards = shardSequences()
   const remainingOps: Operation[] = []
@@ -810,7 +806,7 @@ export async function enforceRetentionForGraph(
   const after = await graph.readOperations()
   const purge = collectPurgeState(after)
   const drop = (op: Operation): boolean =>
-    !isOwnPurgeOp(op) && isOperationPurged(op, purge.markers, purge.acks)
+    !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
   await scrubOwnShards(backend, graph.nodeId ?? "", drop, false)
   const ownShards = await ownShardFrontiers(backend, graph.nodeId ?? "", false)
   const targetOpIds = new Set(planned.opIds)
@@ -852,15 +848,6 @@ export async function enforceRetentionForGraph(
   await deleteCheckpoint(backend, graph.nodeId ?? by).catch(() => undefined)
   await clearQuarantine(backend).catch(() => undefined)
   return { markers: 1, facts: targets.length }
-}
-
-function isOwnPurgeOp(op: Operation): boolean {
-  return (
-    op.type === "purge.marker" ||
-    op.type === "purge.ack" ||
-    op.type === "purge.redacted" ||
-    op.type === "shard.compact"
-  )
 }
 
 /** Clear a stale checkpoint after a purge if needed (used by retention). */

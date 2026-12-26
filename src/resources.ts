@@ -206,11 +206,6 @@ function matchParsed(
   return { vars }
 }
 
-/** The URL of a route template with a parameter list, for listing/completions. */
-function templateUri(template: string): string {
-  return template
-}
-
 /** Parse a strict boolean query parameter (`1`/`true`/`0`/`false`). */
 export function booleanParameter(name: string, value: string | undefined): boolean | undefined {
   if (value === undefined) {
@@ -386,7 +381,7 @@ export class ResourceDispatcher {
       if (hasQueryTemplate) {
         server.registerResource(
           `${route.name}-template`,
-          new ResourceTemplate(templateUri(route.uriTemplate), { list: undefined }),
+          new ResourceTemplate(route.uriTemplate, { list: undefined }),
           config,
           async (uri) => fallback(uri),
         )
@@ -396,7 +391,7 @@ export class ResourceDispatcher {
       } else if (hasPathVariable && !hasQueryTemplate) {
         server.registerResource(
           route.name,
-          new ResourceTemplate(templateUri(route.uriTemplate), { list: undefined }),
+          new ResourceTemplate(route.uriTemplate, { list: undefined }),
           config,
           async (uri) => fallback(uri),
         )

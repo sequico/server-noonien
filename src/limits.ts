@@ -20,7 +20,8 @@ export interface ServerLimits {
   readonly hygiene: "permissive" | "strict"
 }
 
-function isForbiddenHygieneCodePoint(codePoint: number): boolean {
+/** Forbidden control, bidi and invisible-format code points, defined once for validation and export. */
+export function isForbiddenHygieneCodePoint(codePoint: number): boolean {
   return (
     (codePoint >= 0x00 && codePoint <= 0x08) ||
     codePoint === 0x0b ||
@@ -33,6 +34,20 @@ function isForbiddenHygieneCodePoint(codePoint: number): boolean {
     (codePoint >= 0x2066 && codePoint <= 0x2069) ||
     codePoint === 0xfeff
   )
+}
+
+/** Escape unsafe code points as `\uXXXX`; `allControls` also escapes tab, newline and carriage return. */
+export function escapeUnsafeCharacters(text: string, allControls = false): string {
+  let result = ""
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0
+    if ((allControls && code < 0x20) || isForbiddenHygieneCodePoint(code)) {
+      result += `\\u${code.toString(16).padStart(4, "0")}`
+    } else {
+      result += character
+    }
+  }
+  return result
 }
 
 export function serverLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): ServerLimits {

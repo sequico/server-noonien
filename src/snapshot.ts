@@ -26,6 +26,7 @@ import {
   RelationSchema,
 } from "./graph/types.js"
 import { isIsoTimestamp, parseIsoTimestamp } from "./iso.js"
+import { escapeUnsafeCharacters } from "./limits.js"
 import { copyShardSequences, mergeShardSequences, shardSequences } from "./shard-map.js"
 
 export const SNAPSHOT_FORMAT = "noonien-snapshot"
@@ -1092,45 +1093,12 @@ function compareHistoryOperation(left: Operation, right: Operation): number {
 
 /** Escape control and invisible characters so Markdown export shows them visibly. */
 function visibleText(text: string): string {
-  let result = ""
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0
-    if (
-      code < 0x20 ||
-      code === 0x7f ||
-      code === 0x061c ||
-      (code >= 0x200b && code <= 0x200f) ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069) ||
-      code === 0xfeff
-    ) {
-      result += `\\u${code.toString(16).padStart(4, "0")}`
-    } else {
-      result += character
-    }
-  }
-  return result
+  return escapeUnsafeCharacters(text, true)
 }
 
 /** Escape invisible/format characters in JSON text without changing parsed values. */
 export function escapeJsonForExport(text: string): string {
-  let result = ""
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0
-    if (
-      code === 0x7f ||
-      code === 0x061c ||
-      (code >= 0x200b && code <= 0x200f) ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069) ||
-      code === 0xfeff
-    ) {
-      result += `\\u${code.toString(16).padStart(4, "0")}`
-    } else {
-      result += character
-    }
-  }
-  return result
+  return escapeUnsafeCharacters(text)
 }
 
 function markdownOperationLine(op: Operation, indent: string): string {

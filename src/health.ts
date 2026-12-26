@@ -16,7 +16,7 @@ import { hasHygieneIssue } from "./limits.js"
 import { fetchLocalSync, type SyncView } from "./local-state.js"
 import type { Metrics } from "./metrics.js"
 import { resolvePath, scopeDirectory as resolveScopeDirectory } from "./paths.js"
-import { quotaUsage } from "./quota.js"
+import { type QuotaUsage, quotaUsage } from "./quota.js"
 import { legacySettingsMigrationHint } from "./settings.js"
 import { nodeOfShard } from "./sync/backend.js"
 
@@ -320,6 +320,27 @@ export async function healthFor(
     lastVerified,
     warnings,
   }
+}
+
+/** Publish the health, quota and cost gauges for one scope; shared by HTTP and daemon metrics. */
+export function publishOperationalMetrics(
+  metrics: Metrics,
+  health: MemoryHealth,
+  quota: QuotaUsage,
+  scope: string,
+): void {
+  const labels = { scope }
+  metrics.gauge("noonien_memory_stale_entities", "Stale entities", health.staleEntities, labels)
+  metrics.gauge("noonien_memory_open_conflicts", "Open conflicts", health.openConflicts, labels)
+  metrics.gauge("noonien_memory_expired_facts", "Expired facts", health.expiredFacts, labels)
+  metrics.gauge("noonien_memory_unconfirmed", "Unconfirmed entities", health.unconfirmed, labels)
+  metrics.gauge("noonien_memory_pending_purges", "Pending purges", health.pendingPurges, labels)
+  publishCostMetrics(metrics, health, scope)
+  metrics.gauge("noonien_scope_entities", "Scope entities", quota.entities, labels)
+  metrics.gauge("noonien_scope_relations", "Scope relations", quota.relations, labels)
+  metrics.gauge("noonien_scope_observations", "Scope observations", quota.observations, labels)
+  metrics.gauge("noonien_scope_bytes", "Scope stored bytes", quota.bytes, labels)
+  metrics.gauge("noonien_scope_ops_window", "Scope authored ops in window", quota.opsWindow, labels)
 }
 
 /** Publish the cost-model gauges for one scope; called wherever health metrics render. */

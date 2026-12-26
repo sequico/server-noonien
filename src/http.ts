@@ -73,6 +73,7 @@ import {
 import { effectiveEnv, migrateLegacySettings } from "./settings.js"
 import { SubscriptionRegistry } from "./subscriptions.js"
 import { tlsPolicyFromEnv } from "./tls-policy.js"
+import { isExtensionWriteTool } from "./tool-surface.js"
 
 /** The HTTP listener configuration (F7). */
 export interface HttpServerOptions {
@@ -827,7 +828,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           method?: unknown
           params?: { name?: unknown; arguments?: Record<string, unknown> } | undefined
         }
-        if (record.method !== "tools/call" || record.params?.name === undefined) {
+        if (
+          record.method !== "tools/call" ||
+          typeof record.params?.name !== "string" ||
+          !isExtensionWriteTool(record.params.name)
+        ) {
           return entry
         }
         const args =

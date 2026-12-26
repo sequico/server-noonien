@@ -117,7 +117,7 @@ describe("explicit configuration reload", () => {
         }),
         "utf8",
       )
-    await writeConfig("custom", ["create_entities"])
+    await writeConfig("custom", ["create_entities", "noonien_edit"])
     const handle = await startHttpServer({
       env: { NOONIEN_CONFIG_FILE: file },
       host: "127.0.0.1",
@@ -149,24 +149,39 @@ describe("explicit configuration reload", () => {
     const session = String(init.headers.get("mcp-session-id"))
     const sessionHeaders = { "mcp-session-id": session }
     await post({ jsonrpc: "2.0", method: "notifications/initialized" }, sessionHeaders)
+    const seeded = await post(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "create_entities",
+          arguments: { entities: [{ name: "Ada", entityType: "person", observations: [] }] },
+        },
+      },
+      sessionHeaders,
+    )
+    expect(seeded.status).toBe(200)
+    await seeded.text()
     const call = {
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
       params: {
-        name: "create_entities",
+        name: "noonien_edit",
         arguments: {
-          entities: [{ name: "Ada", entityType: "person", observations: [] }],
+          action: "update_entities",
+          entities: [{ name: "Ada", newName: "Grace" }],
           idempotencyKey: "replay-key",
         },
       },
     }
     const first = await post(call, sessionHeaders)
     expect(first.status).toBe(200)
-    expect(await first.text()).toContain("Ada")
+    expect(await first.text()).toContain("Grace")
     const replay = await post(call, sessionHeaders)
     expect(replay.status).toBe(200)
-    expect(await replay.text()).toContain("Ada")
+    expect(await replay.text()).toContain("Grace")
 
     await writeConfig("read-only")
     expect(handle.reload().profile).toBe("read-only")
@@ -174,7 +189,7 @@ describe("explicit configuration reload", () => {
     expect(disabled.status).toBe(200)
     const disabledText = await disabled.text()
     expect(disabledText).toContain("disabled")
-    expect(disabledText).not.toContain("Ada")
+    expect(disabledText).not.toContain("Grace")
   })
 
   it("refuses reload changes to bind host, port and TLS settings", async () => {

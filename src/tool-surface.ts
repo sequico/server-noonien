@@ -47,3 +47,9 @@ export function deprecatedAliasTarget(name: string): DeprecatedAliasTarget | und
 export function canonicalToolName(name: string): string {
   return deprecatedAliasTarget(name)?.tool ?? name
 }
+
+/** True for the grouped extension write tools and their deprecated 1.x aliases. */
+export function isExtensionWriteTool(name: string): boolean {
+  const canonical = canonicalToolName(name)
+  return canonical === "noonien_edit" || canonical === "noonien_decide"
+}

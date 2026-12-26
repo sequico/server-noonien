@@ -193,6 +193,28 @@ describe("memory MCP server", () => {
     expect(client.notificationCount(updated)).toBe(2)
   })
 
+  it("ignores hidden extension fields on official write tools", async () => {
+    const client = start()
+    await client.initialize()
+    const preview = await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+      dryRun: true,
+      idempotencyKey: "official-key",
+    })
+    expect(preview.isError).toBeUndefined()
+    const second = await client.callTool("create_entities", {
+      entities: [{ name: "Grace", entityType: "person", observations: [] }],
+      idempotencyKey: "official-key",
+    })
+    expect(second.isError).toBeUndefined()
+    const read = await client.callTool("read_graph", {})
+    expect(
+      (read.structuredContent as { entities: { name: string }[] }).entities.map(
+        (entity) => entity.name,
+      ),
+    ).toEqual(["Ada", "Grace"])
+  })
+
   it("returns idempotency conflicts from read_conflicts", async () => {
     const backend = new MemoryBackend()
     const one = new MemoryGraph(new ShardLog(backend, "n1"))

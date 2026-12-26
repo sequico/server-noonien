@@ -45,6 +45,7 @@ import {
   canonicalToolName,
   deprecatedAliasTarget,
   EXTENSION_GROUP_ACTIONS,
+  isExtensionWriteTool,
 } from "./tool-surface.js"
 
 export { CHANGES_RESOURCE_URI, GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI }
@@ -263,15 +264,6 @@ const legacyServers = new Set<McpServer>()
 export function legacyServerCount(): number {
   return legacyServers.size
 }
-
-const OFFICIAL_WRITE_TOOLS = new Set([
-  "create_entities",
-  "create_relations",
-  "add_observations",
-  "delete_entities",
-  "delete_observations",
-  "delete_relations",
-])
 
 /** Whether a tool (including deprecated aliases) only reads. */
 function isReadTool(name: string): boolean {
@@ -1758,7 +1750,7 @@ export function createMemoryServer(
       | undefined
     const rawName = params?.name
     const tool = typeof rawName === "string" ? rawName : "unknown"
-    let effectiveRequest = request
+    const effectiveRequest = request
     const scope = options.scope ?? "default"
     const started = performance.now()
     let outcome = "ok"
@@ -1766,38 +1758,7 @@ export function createMemoryServer(
     const rawArgumentsValue = (effectiveRequest.params as { arguments?: unknown } | undefined)
       ?.arguments
     const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
-    const officialWrite = OFFICIAL_WRITE_TOOLS.has(tool)
-    const requestedDryRun = rawWriteArguments?.["dryRun"] === true
-    const writeDryRun = officialWrite && requestedDryRun
-    const rawIdempotencyKey =
-      officialWrite && rawWriteArguments !== undefined
-        ? (rawWriteArguments["idempotencyKey"] ?? rawWriteArguments["idempotency_key"])
-        : undefined
-    const writeIdempotencyKey =
-      typeof rawIdempotencyKey === "string" && rawIdempotencyKey.trim() !== ""
-        ? rawIdempotencyKey
-        : undefined
-    if (
-      officialWrite &&
-      rawWriteArguments !== undefined &&
-      (rawWriteArguments["dryRun"] !== undefined ||
-        rawWriteArguments["idempotencyKey"] !== undefined ||
-        rawWriteArguments["idempotency_key"] !== undefined)
-    ) {
-      const {
-        dryRun: _dry,
-        idempotencyKey: _key,
-        idempotency_key: _keySnake,
-        ...cleanArguments
-      } = rawWriteArguments
-      void _dry
-      void _key
-      void _keySnake
-      effectiveRequest = {
-        ...effectiveRequest,
-        params: { ...effectiveRequest.params, arguments: cleanArguments },
-      } as typeof request
-    }
+    const requestedDryRun = isExtensionWriteTool(tool) && rawWriteArguments?.["dryRun"] === true
     let effectiveArguments: Record<string, unknown> | undefined
     try {
       try {
@@ -1808,46 +1769,6 @@ export function createMemoryServer(
           effectiveRequest.params as { arguments?: unknown } | undefined
         )?.arguments
         effectiveArguments = isRecord(effectiveArgumentsValue) ? effectiveArgumentsValue : undefined
-        if (officialWrite && writeIdempotencyKey !== undefined) {
-          const registered = (
-            server as unknown as {
-              _registeredTools?: Record<string, { enabled?: boolean }>
-            }
-          )._registeredTools
-          const handle = registered?.[tool]
-          if (handle === undefined) {
-            throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${tool} not found`)
-          }
-          if (handle.enabled === false) {
-            throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${tool} disabled`)
-          }
-          const schema = (
-            TOOL_SCHEMAS as Record<
-              string,
-              {
-                inputSchema?: {
-                  safeParse(
-                    value: unknown,
-                  ):
-                    | { readonly success: true }
-                    | { readonly success: false; readonly error: { readonly message: string } }
-                }
-              }
-            >
-          )[tool]?.inputSchema
-          const parsed = schema?.safeParse(effectiveArguments ?? {})
-          if (parsed !== undefined && !parsed.success) {
-            outcome = "error"
-            return {
-              content: [
-                textResult(
-                  `Input validation error: Invalid arguments for tool ${tool}: ${parsed.error.message}`,
-                ),
-              ],
-              isError: true,
-            }
-          }
-        }
         let usage:
           | {
               readonly entities: number
@@ -1933,22 +1854,7 @@ export function createMemoryServer(
                 return true
               },
             },
-            () => {
-              const call = () => next(effectiveRequest, ctx)
-              if (!writeDryRun && writeIdempotencyKey === undefined) {
-                return call()
-              }
-              return graph.runWrite(
-                {
-                  ...(writeDryRun ? { dryRun: true } : {}),
-                  ...(writeIdempotencyKey === undefined
-                    ? {}
-                    : { idempotencyKey: writeIdempotencyKey }),
-                  request: { tool, arguments: effectiveArguments },
-                },
-                call,
-              )
-            },
+            () => next(effectiveRequest, ctx),
           ),
       )
       if ((result as { isError?: unknown } | undefined)?.isError === true) {

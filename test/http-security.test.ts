@@ -241,6 +241,72 @@ describe("HTTP origin checks", () => {
     await response.text()
   })
 
+  it("does not apply write headers to official tools", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "official-headers-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const init = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "headers", version: "0" },
+        },
+      }),
+    })
+    const session = init.headers.get("mcp-session-id")
+    expect(session).toBeTruthy()
+    await init.text()
+    const initialized = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session ?? "",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    })
+    expect(initialized.status).toBe(202)
+    await initialized.text()
+    const call = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session ?? "",
+        "x-dry-run": "true",
+        "idempotency-key": "official-key",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "create_entities",
+          arguments: { entities: [{ name: "Ada", entityType: "person", observations: [] }] },
+        },
+      }),
+    })
+    expect(call.status).toBe(200)
+    await call.text()
+    expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+  })
+
   it("answers 400 for an invalid dry-run header and 405 for a non-GET /metrics request", async () => {
     const handle = await startHttpServer({
       env: {

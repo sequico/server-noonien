@@ -280,6 +280,16 @@ describe("noonien write controls", () => {
     }
   })
 
+  it("refuses --transport on serve and commands that do not support it", async () => {
+    const directory = await tempDirectory()
+    await expect(
+      runCliCaptured(["serve", "--transport", "streamable-http"], env(directory)),
+    ).rejects.toThrow(/server-noonien --transport streamable-http/)
+    await expect(
+      runCliCaptured(["status", "--transport", "stdio"], env(directory)),
+    ).rejects.toThrow("--transport is not supported by status")
+  })
+
   it("refuses --dry-run on commands that do not support it", async () => {
     for (const command of [
       "import",

@@ -1155,6 +1155,14 @@ export async function runCli(
       )
     }
   }
+  if (values.transport !== undefined && command !== "setup") {
+    if (command === "serve") {
+      throw new Error(
+        "--transport is not supported by serve; use server-noonien --transport streamable-http for HTTP",
+      )
+    }
+    throw new Error(`--transport is not supported by ${command}`)
+  }
   migrateLegacySettings(process.env, {
     allowDefaultPath: options.allowDefaultPath === true,
   })

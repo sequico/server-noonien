@@ -64,7 +64,7 @@ async function allocatePorts() {
 function spawnDaemon(nodeId, directory, listen, peers) {
   const child = spawn(process.execPath, [bin], {
     env: {
-      ...process.env,
+      ...cleanEnv,
       NOONIEN_CONFIG_FILE: "",
       NOONIEN_BACKEND: "file",
       NOONIEN_DIR: directory,
@@ -175,7 +175,7 @@ async function runIteration(index) {
   const dirB = join(dir, "node-b")
   const { portA, portB } = await allocatePorts()
   const baseEnv = {
-    ...process.env,
+    ...cleanEnv,
     NOONIEN_CONFIG_FILE: "",
     NOONIEN_BACKEND: "file",
     NOONIEND_INTERVAL: "1",

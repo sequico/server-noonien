@@ -182,6 +182,7 @@ describe("daemon collection", () => {
       configFile,
       JSON.stringify(
         {
+          version: 2,
           nodeId: "scoped",
           dir: directory,
           backend: "file",

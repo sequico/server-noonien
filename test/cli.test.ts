@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
 import { compactShard, importFile, pullCorruptReplicas, runCli } from "../src/cli.js"
+import { PeerKnowledge, peersPath } from "../src/gossip/knowledge.js"
 import { foldOperations } from "../src/graph/fold.js"
 import { MemoryGraph } from "../src/graph/graph.js"
 import { loadSealingKey, SealedBackend } from "../src/sealing.js"
@@ -309,6 +310,23 @@ describe("noonien revert", () => {
     const inverse = ops.filter((operation) => operation.session !== "source-s")
     expect(inverse.length).toBeGreaterThan(0)
     expect(inverse.every((operation) => typeof operation.session === "string")).toBe(true)
+  })
+
+  it("refuses combining --entity/--to with --session and --node without --session", async () => {
+    const directory = await tempDirectory()
+    const cliEnv = env(directory)
+    await expect(
+      runCliCaptured(
+        ["revert", "--entity", "Ada", "--to", "2026-01-01T00:00:00.000Z", "--session", "s"],
+        cliEnv,
+      ),
+    ).rejects.toThrow(/either --entity\/--to or --session/)
+    await expect(
+      runCliCaptured(
+        ["revert", "--entity", "Ada", "--to", "2026-01-01T00:00:00.000Z", "--node", "n1"],
+        cliEnv,
+      ),
+    ).rejects.toThrow(/--node requires --session/)
   })
 
   it("recognizes an operation version id as a version rather than an ISO cut", async () => {
@@ -627,24 +645,67 @@ describe("noonien upgrade", () => {
 })
 
 describe("noonien reseal", () => {
-  it("seals a plaintext store using the configured key path", async () => {
+  it("seals plaintext shards, objects and peer knowledge using keyFile from config.json", async () => {
     const directory = await tempDirectory()
-    const keyDirectory = await tempDirectory()
-    const keyPath = join(keyDirectory, "key")
+    const configDirectory = await tempDirectory()
+    const keyPath = join(configDirectory, "key")
     await writeFile(keyPath, `${"c".repeat(64)}\n`)
+    const configPath = join(configDirectory, "config.json")
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 2,
+        dir: directory,
+        nodeId: "n1",
+        backend: "file",
+        keyFile: keyPath,
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    )
     const log = new ShardLog(new FileBackend(directory), "n1")
     await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    const backend = new FileBackend(directory)
+    await backend.putObject("config/quotas.json", JSON.stringify({ maxEntities: 5 }), undefined)
+    await backend.putObject("state/n1/export.json", JSON.stringify({ retained: [] }), undefined)
+    await writeFile(
+      peersPath(directory),
+      JSON.stringify({ "peer-a": { lastSeen: 10, shards: { "peer-a": 2 } } }),
+      "utf8",
+    )
+    const scopeDirectory = join(directory, "scopes", "alpha")
+    await mkdir(scopeDirectory, { recursive: true })
+    await writeFile(
+      peersPath(scopeDirectory),
+      JSON.stringify({ "peer-b": { lastSeen: 20, shards: { "peer-b": 3 } } }),
+      "utf8",
+    )
     const output = await runCliCaptured(["reseal", "--new-key-file", keyPath], {
-      NOONIEN_DIR: directory,
-      NOONIEN_CONFIG_FILE: "",
-      NOONIEN_NODE_ID: "n1",
-      NOONIEN_BACKEND: "file",
-      NOONIEN_KEY_FILE: keyPath,
+      NOONIEN_CONFIG_FILE: configPath,
+      NOONIEN_DIR: undefined,
+      NOONIEN_NODE_ID: undefined,
+      NOONIEN_BACKEND: undefined,
+      NOONIEN_KEY_FILE: undefined,
     })
     expect(output).toContain("resealed 1 shard(s)")
+    expect(output).toContain("2 object(s)")
+    expect(output).toContain("2 peer knowledge file(s)")
     const key = loadSealingKey(keyPath)
     const sealedLog = new ShardLog(new SealedBackend(new FileBackend(directory), key), "n1")
     expect((await sealedLog.read()).map((entry) => entry.type)).toEqual(["entity.create"])
+    const sealed = new SealedBackend(new FileBackend(directory), key)
+    expect(
+      JSON.parse(
+        Buffer.from((await sealed.getObject("config/quotas.json"))?.bytes ?? []).toString("utf8"),
+      ),
+    ).toEqual({ maxEntities: 5 })
+    expect(
+      JSON.parse(
+        Buffer.from((await sealed.getObject("state/n1/export.json"))?.bytes ?? []).toString("utf8"),
+      ),
+    ).toEqual({ retained: [] })
+    expect((await PeerKnowledge.load(peersPath(directory), key)).nodes()).toEqual(["peer-a"])
+    expect((await PeerKnowledge.load(peersPath(scopeDirectory), key)).nodes()).toEqual(["peer-b"])
+    expect(await readFile(peersPath(directory), "utf8")).toContain("NOONIEN-SEALED-OBJECT-1")
   })
 
   it("reseals every scope together under the new key", async () => {

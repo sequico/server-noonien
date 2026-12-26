@@ -148,7 +148,8 @@ Global options:
   -h, --help         Show help (accepted after a command: noonien export --help)
   -v, --version      Print "server-noonien <version>"
   --session <id>     Stamp authored operations with this operation session id
-                     (default a fresh id per CLI invocation)
+                     (default a fresh id per CLI invocation; on audit it filters,
+                     and on revert it selects the target session)
   --idempotency-key <key>  Actor/scope idempotency key for restore, revert and
                      alias add/remove (retry returns the stored result; a
                      different payload with the same key is refused)
@@ -1457,6 +1458,15 @@ export async function runCli(
         return
       }
       case "revert": {
+        if (
+          values.session !== undefined &&
+          (values.entity !== undefined || values.to !== undefined)
+        ) {
+          throw new Error("revert accepts either --entity/--to or --session, not both")
+        }
+        if (values.node !== undefined && values.session === undefined) {
+          throw new Error("revert --node requires --session <id>")
+        }
         const graph = createMemoryGraph()
         const apply = values.apply === true
         let report: RevertReport | undefined

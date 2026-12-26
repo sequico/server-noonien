@@ -316,12 +316,13 @@ atomic precondition and refuses a stale target. Entity revert restores
 observations, type, relations, metadata and aliases; session revert inverts
 graph and metadata operations, rewrites aliases and reports purges as
 non-invertible and never resurrects purged content. A session revert stamps its
-inverse operations with a fresh CLI session, never the selected target session.
+inverse operations with a fresh CLI session, never the selected target session;
+it cannot be combined with --entity/--to, and --node requires --session.
 Options:
   --entity <name>   entity to revert
   --to <value>      target version id (contains "|") or ISO-8601 cut instant
-  --session <id>    revert operations stamped with this session (a transaction id
-                    also selects its closed transaction session)
+  --session <id>    target session to revert (a transaction id also selects its
+                    closed transaction session)
   --node <id>       restrict a session revert to operations from this node
   --apply           write the inverse (dry-run otherwise)
   --idempotency-key <key>  actor/scope retry key for --apply (a retry with the
@@ -528,8 +529,9 @@ Scopes and replication routes (HTTP/JSON):
       /shards/{node}/ops?after=N /blobs/{hash} /metrics /watermark
   HEAD /blobs/{hash}
   POST /shards/{node}/ops (NDJSON append)
-  Every route except /info accepts ?scope=<name>; non-default scopes require
-  certificate URI SAN grants (urn:noonien:scope:<name> or noonien://scope/<name>).
+  Every route except /info accepts ?scope=<name>; certificate URI SAN grants
+  (urn:noonien:scope:<name> or noonien://scope/<name>) are an exact allowlist
+  (no grant serves default only; with grants, list default too).
 
 Examples (config.json; v1 setting variables are first-start migration inputs
 only):

@@ -77,20 +77,20 @@ required `action` field. The surviving 1.x flat names stay **callable** as depre
 calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also accepted as a
 deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the grouped form:
 
-| Old flat alias         | 2.0 tool and action                         |
-| ---------------------- | ------------------------------------------- |
-| `find_nodes`           | `noonien_find` action `find_nodes`          |
-| `expand_nodes`         | `noonien_find` action `expand_nodes`        |
-| `read_conflicts`       | `noonien_find` action `read_conflicts`      |
-| `read_history`         | `noonien_find` action `read_history`        |
-| `read_changes`         | `noonien_find` action `read_changes`        |
-| `update_entities`      | `noonien_edit` action `update_entities`     |
-| `update_observations`  | `noonien_edit` action `update_observations` |
-| `update_relations`     | `noonien_edit` action `update_relations`    |
-| `set_observations`     | `noonien_edit` action `set_observations`    |
-| `merge_entities`       | `noonien_edit` action `merge_entities`      |
-| `resolve_conflict`     | `noonien_decide` action `resolve_conflict`  |
-| `attach_blob` (2.0)    | `noonien_edit` action `attach_blob`         |
+| Old flat alias        | 2.0 tool and action                         |
+| --------------------- | ------------------------------------------- |
+| `find_nodes`          | `noonien_find` action `find_nodes`          |
+| `expand_nodes`        | `noonien_find` action `expand_nodes`        |
+| `read_conflicts`      | `noonien_find` action `read_conflicts`      |
+| `read_history`        | `noonien_find` action `read_history`        |
+| `read_changes`        | `noonien_find` action `read_changes`        |
+| `update_entities`     | `noonien_edit` action `update_entities`     |
+| `update_observations` | `noonien_edit` action `update_observations` |
+| `update_relations`    | `noonien_edit` action `update_relations`    |
+| `set_observations`    | `noonien_edit` action `set_observations`    |
+| `merge_entities`      | `noonien_edit` action `merge_entities`      |
+| `resolve_conflict`    | `noonien_decide` action `resolve_conflict`  |
+| `attach_blob` (2.0)   | `noonien_edit` action `attach_blob`         |
 
 Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
 `noonien_decide` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to
@@ -108,20 +108,20 @@ its group.
 
 ## Mixed v1/v2 compatibility matrix
 
-| What                                                      | v1 peer / client                                                                        | v2 peer / client                                                                     |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Default-scope shards and graph ops                        | works unchanged                                                                         | works unchanged                                                                      |
-| Protocol revision and routes                              | revision `1`, existing routes                                                           | additive capabilities, same routes, `?scope=`                                        |
-| Nine drop-in tools                                        | exact                                                                                   | exact                                                                                |
-| Extension tools                                           | surviving flat names (deprecated aliases still accepted)                                | grouped tools; surviving old names callable but unlisted                             |
-| v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored and possibly dropped by a v1 relay; not automatically re-pulled                | replicated among v2 peers, folded and enforced                                       |
-| Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                                  | markers and acks propagate among v2 peers                                            |
-| Non-default scopes                                        | refused (`scopes` capability absent)                                                    | served under `scopes/<name>/` with certificate grants                                |
-| Sealed shared `file`/`s3` area                            | not supported (v1 cannot read sealed lines)                                             | requires every writer on that area to be v2                                          |
-| Node-local sealed store behind `nooniend`                 | compatible: v2 daemon transfers ordinary ops                                            | sealed at rest, decrypted for transfer over mTLS                                     |
-| Logging                                                   | legacy era supports logging                                                             | logging on both eras                                                                 |
-| Transaction tags and idempotency records                  | v1 ignores/strips additive `tx`/`idempotency` fields and applies ordinary operations    | v2 applies complete multi-op transactions all-or-nothing and records idempotency LWW |
-| Settings JSON v2                                          | env/config settings are migration inputs                                                | one `version: 2` JSON file; v1 env variables ignored after migration with a hint     |
+| What                                                      | v1 peer / client                                                                     | v2 peer / client                                                                     |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Default-scope shards and graph ops                        | works unchanged                                                                      | works unchanged                                                                      |
+| Protocol revision and routes                              | revision `1`, existing routes                                                        | additive capabilities, same routes, `?scope=`                                        |
+| Nine drop-in tools                                        | exact                                                                                | exact                                                                                |
+| Extension tools                                           | surviving flat names (deprecated aliases still accepted)                             | grouped tools; surviving old names callable but unlisted                             |
+| v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored and possibly dropped by a v1 relay; not automatically re-pulled              | replicated among v2 peers, folded and enforced                                       |
+| Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                               | markers and acks propagate among v2 peers                                            |
+| Non-default scopes                                        | refused (`scopes` capability absent)                                                 | served under `scopes/<name>/` with certificate grants                                |
+| Sealed shared `file`/`s3` area                            | not supported (v1 cannot read sealed lines)                                          | requires every writer on that area to be v2                                          |
+| Node-local sealed store behind `nooniend`                 | compatible: v2 daemon transfers ordinary ops                                         | sealed at rest, decrypted for transfer over mTLS                                     |
+| Logging                                                   | legacy era supports logging                                                          | logging on both eras                                                                 |
+| Transaction tags and idempotency records                  | v1 ignores/strips additive `tx`/`idempotency` fields and applies ordinary operations | v2 applies complete multi-op transactions all-or-nothing and records idempotency LWW |
+| Settings JSON v2                                          | env/config settings are migration inputs                                             | one `version: 2` JSON file; v1 env variables ignored after migration with a hint     |
 
 If a v1 relay drops metadata, upgrade the relay or replace it with a v2 path: the exchange
 reconciles by `maxSeq` and `generation` and does not compare content digests, so a dropped

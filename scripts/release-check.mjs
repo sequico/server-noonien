@@ -11,6 +11,7 @@
  * that the README documents every tool the built server registers. `--tools-only` runs
  * that last check alone, which is what CI does on every pull request.
  */
+// biome-ignore-all lint/style/useNamingConvention: environment variable keys are literal names
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"

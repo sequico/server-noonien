@@ -5,14 +5,14 @@ auth: the MCP client already runs the process under the local user account.
 
 ## At a glance
 
-| Need                            | Setting                                                                                      |
-| ------------------------------- | -------------------------------------------------------------------------------------------- |
-| No auth on loopback (default)   | `auth.mode: "off"`, default bind `127.0.0.1:3001`                                            |
-| One operator token              | `auth.mode: "bearer"`, `auth.token: "<token>"`                                               |
-| Multiple tokens, scopes, expiry | `auth.mode: "bearer"`, `auth.tokensFile: "~/.config/noonien/tokens.json"`                    |
-| Read-only deployment            | `profile: "read-only"`                                                                       |
-| Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "noonien_find"]`                                 |
-| Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                                         |
+| Need                            | Setting                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------- |
+| No auth on loopback (default)   | `auth.mode: "off"`, default bind `127.0.0.1:3001`                         |
+| One operator token              | `auth.mode: "bearer"`, `auth.token: "<token>"`                            |
+| Multiple tokens, scopes, expiry | `auth.mode: "bearer"`, `auth.tokensFile: "~/.config/noonien/tokens.json"` |
+| Read-only deployment            | `profile: "read-only"`                                                    |
+| Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "noonien_find"]`              |
+| Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                      |
 
 These are fields of the single v2 JSON settings file (`config.json`; see
 [Configuration](configuration.md)). The v1 `NOONIEN_*` environment variables with
@@ -57,10 +57,10 @@ refused with `403`; no CORS headers are sent. Every request must carry a `Host` 
 host or an allowed-origin hostname (`403` otherwise), so a DNS-rebinding page cannot reach the port
 through a foreign name; request bodies larger than the configured payload limit are answered `413`.
 
-| `auth.mode`     | Behaviour                                                                                                                     |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `off` (default) | No authentication; non-loopback binds are refused unless `http.allowInsecure: true`.                                          |
-| `bearer`        | Static bearer tokens from `auth.token` and/or `auth.tokensFile`; calls need `Authorization: Bearer <token>`.                  |
+| `auth.mode`     | Behaviour                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `off` (default) | No authentication; non-loopback binds are refused unless `http.allowInsecure: true`.                         |
+| `bearer`        | Static bearer tokens from `auth.token` and/or `auth.tokensFile`; calls need `Authorization: Bearer <token>`. |
 
 An authenticated server (`bearer`) refuses a non-loopback bind over plain HTTP: configure TLS
 (`http.tls.cert`/`http.tls.key`, and optionally `http.tls.ca`, `http.tls.minVersion`,

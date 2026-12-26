@@ -327,6 +327,7 @@ export class ReplicaStore {
     return run
   }
 
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: shard apply handles torn tails, conditional appends and cache updates
   private async apply(node: string, ops: readonly Operation[], allowOwn: boolean): Promise<number> {
     if (!allowOwn && isOwnShardNode(this.ownNode, node)) {
       throw new Error(`refusing to write the local shard "${node}" from gossip`)
@@ -401,6 +402,7 @@ export class ReplicaStore {
     throw new Error(`could not append to shard "${node}" after concurrent changes`)
   }
 
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: compacted recovery merges newer local operations and preserves corrupt-line refusals
   private async applyCompacted(node: string, ops: readonly Operation[]): Promise<number> {
     if (!isOwnShardNode(this.ownNode, node)) {
       throw new Error(`refusing to replace a peer shard "${node}" during recovery`)

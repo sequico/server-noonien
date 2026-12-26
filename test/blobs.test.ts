@@ -215,7 +215,7 @@ describe("F32 attachments and blobs", () => {
         ],
       })
       expect(rolledBack.isError).toBe(true)
-      expect((await graph.blobStore()?.list()).map((blob) => blob.hash)).toEqual([hash])
+      expect(((await graph.blobStore()?.list()) ?? []).map((blob) => blob.hash)).toEqual([hash])
     } finally {
       graph.referencedBlobs = referenced
       await client.close()

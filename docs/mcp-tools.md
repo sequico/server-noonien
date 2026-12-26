@@ -673,21 +673,21 @@ and request timeouts apply to MCP calls.
 
 ## Limits and defaults
 
-| Limit                        | Default            | Configuration                |
-| ---------------------------- | ------------------ | ---------------------------- |
-| Tool-call payload            | 4 MiB (4194304)    | `limits.payloadBytes`        |
-| Batch entries                | 10000              | `limits.batch`               |
-| Observation length           | 1,000,000 chars    | `limits.observation`         |
-| Soft entity cap              | 1,000,000          | `limits.entities`            |
-| Soft observation cap         | 10,000,000         | `limits.observations`        |
-| Unpaged response             | 16 MiB (16777216)  | `limits.responseBytes`       |
-| Combined input elements      | 100,000            | `limits.toolInputElements`   |
-| Calls per second per subject | 1000               | `limits.callsPerSecond`      |
-| Concurrent calls per subject | 64                 | `limits.concurrent`          |
-| Request timeout              | 120000 ms          | `limits.requestTimeoutMs`    |
-| Blob size                    | 10 MiB (10485760)  | `blobs.maxBytes`             |
-| Blob MIME allow-list         | all unless set     | `blobs.mime`                 |
-| Blob GC grace                | 24 h (86400000 ms) | `blobs.graceMs`              |
+| Limit                        | Default            | Configuration              |
+| ---------------------------- | ------------------ | -------------------------- |
+| Tool-call payload            | 4 MiB (4194304)    | `limits.payloadBytes`      |
+| Batch entries                | 10000              | `limits.batch`             |
+| Observation length           | 1,000,000 chars    | `limits.observation`       |
+| Soft entity cap              | 1,000,000          | `limits.entities`          |
+| Soft observation cap         | 10,000,000         | `limits.observations`      |
+| Unpaged response             | 16 MiB (16777216)  | `limits.responseBytes`     |
+| Combined input elements      | 100,000            | `limits.toolInputElements` |
+| Calls per second per subject | 1000               | `limits.callsPerSecond`    |
+| Concurrent calls per subject | 64                 | `limits.concurrent`        |
+| Request timeout              | 120000 ms          | `limits.requestTimeoutMs`  |
+| Blob size                    | 10 MiB (10485760)  | `blobs.maxBytes`           |
+| Blob MIME allow-list         | all unless set     | `blobs.mime`               |
+| Blob GC grace                | 24 h (86400000 ms) | `blobs.graceMs`            |
 
 Cancellation aborts a write batch before commit and writes nothing. The response
 cap applies to read calls; a write response is never refused after its commit.

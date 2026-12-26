@@ -8,16 +8,16 @@ configuration is listed in
 
 ## At a glance
 
-| Concern                 | Protocol choice                                                                                                                                                                |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                          |
-| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                         |
-| Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                            |
-| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly, a bare candidate must answer `GET /info` first |
-| Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                  |
-| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)               |
-| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                |
-| Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                 |
+| Concern                 | Protocol choice                                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                                                                              |
+| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                                                                              |
+| Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                                                                                |
+| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly, a bare candidate must answer `GET /info` first                                           |
+| Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                                                                      |
+| Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)                                                                   |
+| Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                                                                    |
+| Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                                                                     |
 | Errors                  | `{"error":"<message>"}`; `400` malformed, `403` unauthorized/revoked, `404` unknown path or other unsupported method, `405` method on the operations route, `413` too large, `429` rate limit, `500` internal, `507` shard ceiling |
 
 Quick probes:
@@ -124,20 +124,20 @@ and never echoes server-side state.
 The operations routes carry an **append-only operation log** as NDJSON: one JSON object per line, no
 trailing comma, no wrapper array. Each operation is an envelope plus a type-specific payload:
 
-| Field     | Type             | Meaning                                                                                                                    |
-| --------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `v`       | integer          | Envelope revision (currently `1`).                                                                                         |
-| `id`      | string           | Operation identity, exactly `"<ts>\|<node>\|<seq>"`; deduplicates a shard read twice.                                      |
-| `ts`      | string           | Canonical UTC ISO-8601 timestamp with milliseconds (as `Date.toISOString()`).                                              |
-| `hlc`     | string, optional | Hybrid-logical-clock stamp; omitted by operations written before it existed. Orders operations ahead of legacy timestamps. |
-| `node`    | string           | The authoring node id.                                                                                                     |
-| `seq`     | integer          | The authoring node's sequence number (per-shard, monotonic).                                                               |
-| `actor`   | object, optional | Authoring actor `{kind, subject?, client?, transport?, advisory?}`; stripped by v1 codecs, preserved by v2.                |
-| `session` | string, optional | Operation session id; stripped by v1 codecs, preserved by v2.                                                              |
-| `tx`      | object, optional | Transaction membership `{id, index, count}` (`count >= 2`); additive, ignored by v1 codecs; v2 peers apply a tagged batch all-or-nothing once every index is present. |
-| `idempotency` | object, optional | Replicated idempotency record `{key, actor, scope, requestHash, result?, txId, createdAt?}`; additive, ignored by v1 codecs. |
-| `type`    | string           | One of the operation types below.                                                                                          |
-| …         |                  | The payload fields of that type.                                                                                           |
+| Field         | Type             | Meaning                                                                                                                                                               |
+| ------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`           | integer          | Envelope revision (currently `1`).                                                                                                                                    |
+| `id`          | string           | Operation identity, exactly `"<ts>\|<node>\|<seq>"`; deduplicates a shard read twice.                                                                                 |
+| `ts`          | string           | Canonical UTC ISO-8601 timestamp with milliseconds (as `Date.toISOString()`).                                                                                         |
+| `hlc`         | string, optional | Hybrid-logical-clock stamp; omitted by operations written before it existed. Orders operations ahead of legacy timestamps.                                            |
+| `node`        | string           | The authoring node id.                                                                                                                                                |
+| `seq`         | integer          | The authoring node's sequence number (per-shard, monotonic).                                                                                                          |
+| `actor`       | object, optional | Authoring actor `{kind, subject?, client?, transport?, advisory?}`; stripped by v1 codecs, preserved by v2.                                                           |
+| `session`     | string, optional | Operation session id; stripped by v1 codecs, preserved by v2.                                                                                                         |
+| `tx`          | object, optional | Transaction membership `{id, index, count}` (`count >= 2`); additive, ignored by v1 codecs; v2 peers apply a tagged batch all-or-nothing once every index is present. |
+| `idempotency` | object, optional | Replicated idempotency record `{key, actor, scope, requestHash, result?, txId, createdAt?}`; additive, ignored by v1 codecs.                                          |
+| `type`        | string           | One of the operation types below.                                                                                                                                     |
+| …             |                  | The payload fields of that type.                                                                                                                                      |
 
 Operation types:
 

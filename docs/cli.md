@@ -55,16 +55,16 @@ server-noonien help | --help | -h
 server-noonien version | --version | -v
 ```
 
-| Option                              | Meaning                                                                              |
-| ----------------------------------- | ------------------------------------------------------------------------------------ |
+| Option                              | Meaning                                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `serve`                             | accepted for compatibility; equivalent to omitting it (transport comes from `--transport`, default stdio) |
-| `--transport stdio`                 | default: MCP over stdin/stdout                                                       |
-| `--transport streamable-http`       | MCP over HTTP at `/mcp` plus operational routes                                      |
-| `--profile full\|read-only\|custom` | tool profile override (overrides JSON settings `profile`)                            |
-| `--tools a,b`                       | comma-separated tool list for the `custom` profile (overrides JSON settings `tools`) |
-| `--config <path>`                   | settings JSON file to read (equivalent to `NOONIEN_CONFIG_FILE`)                     |
-| `--help`, `-h`, `help`              | print the full server surface summary and exit 0                                     |
-| `--version`, `-v`, `version`        | print `server-noonien <version>` and exit 0                                          |
+| `--transport stdio`                 | default: MCP over stdin/stdout                                                                            |
+| `--transport streamable-http`       | MCP over HTTP at `/mcp` plus operational routes                                                           |
+| `--profile full\|read-only\|custom` | tool profile override (overrides JSON settings `profile`)                                                 |
+| `--tools a,b`                       | comma-separated tool list for the `custom` profile (overrides JSON settings `tools`)                      |
+| `--config <path>`                   | settings JSON file to read (equivalent to `NOONIEN_CONFIG_FILE`)                                          |
+| `--help`, `-h`, `help`              | print the full server surface summary and exit 0                                                          |
+| `--version`, `-v`, `version`        | print `server-noonien <version>` and exit 0                                                               |
 
 `nooniend` accepts `--help`/`-h`/`help` and `--version`/`-v`/`version`; any
 other argument is refused instead of starting the daemon. `noonien` accepts
@@ -149,10 +149,10 @@ per-element merge. Blobs bundled in the snapshot are verified and stored before
 attachment links; purge markers are applied and purged content is skipped.
 Markdown files are refused (`restore accepts JSON snapshots only`).
 
-| Option                    | Meaning                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------- |
-| `--dry-run`               | print the planned merge report as JSON and write nothing to the store              |
-| `--idempotency-key <key>` | on a same-payload retry return the stored result; a different payload is refused   |
+| Option                    | Meaning                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| `--dry-run`               | print the planned merge report as JSON and write nothing to the store            |
+| `--idempotency-key <key>` | on a same-payload retry return the stored result; a different payload is refused |
 
 ```sh
 noonien restore ./graph-2026-01-01T00-00-00-000Z.json --dry-run
@@ -398,10 +398,10 @@ in window, limits, remaining capacity, over-quota entries and warnings.
 
 ### `noonien blob get|list|gc` (alias `blobs`)
 
-| Usage                            | Does                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                       |
-| `blob list [--json]`             | list blob metadata                                                                                            |
+| Usage                            | Does                                                                                                                 |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                              |
+| `blob list [--json]`             | list blob metadata                                                                                                   |
 | `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on `file` needs `"gc": true`, no daemon and no foreign shard |
 
 Attachments are created by the MCP tool `noonien_edit` action `attach_blob`.

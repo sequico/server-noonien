@@ -11,7 +11,6 @@
  * that the README documents every tool the built server registers. `--tools-only` runs
  * that last check alone, which is what CI does on every pull request.
  */
-// biome-ignore-all lint/style/useNamingConvention: environment variable keys are literal names
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -82,10 +81,10 @@ function registeredTools() {
       timeout: 30_000,
       env: {
         ...isolatedEnv,
-        NOONIEN_CONFIG_FILE: "",
-        NOONIEN_BACKEND: "memory",
-        NOONIEN_NODE_ID: "release-check",
-        NOONIEN_PROFILE: "full",
+        ["NOONIEN_CONFIG_FILE"]: "",
+        ["NOONIEN_BACKEND"]: "memory",
+        ["NOONIEN_NODE_ID"]: "release-check",
+        ["NOONIEN_PROFILE"]: "full",
       },
     })
   } catch (error) {

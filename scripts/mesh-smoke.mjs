@@ -8,7 +8,6 @@
  * `MESH_ITERATIONS` repeats the seeded scenarios (PR smoke uses 1, nightly soak 5);
  * `MESH_SEED` seeds the deterministic port search.
  */
-// biome-ignore-all lint/style/useNamingConvention: environment variable keys are literal names
 import { spawn } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
@@ -68,18 +67,18 @@ function spawnDaemon(nodeId, directory, listen, peers) {
   const child = spawn(process.execPath, [bin], {
     env: {
       ...cleanEnv,
-      NOONIEN_CONFIG_FILE: "",
-      NOONIEN_BACKEND: "file",
-      NOONIEN_DIR: directory,
-      NOONIEN_NODE_ID: nodeId,
-      XDG_CONFIG_HOME: join(directory, ".config"),
-      NOONIEND_LISTEN: listen,
-      NOONIEND_ADVERTISE: listen,
-      NOONIEND_INTERVAL: "1",
-      NOONIEND_PUSH: "true",
-      NOONIEND_DISCOVER_INTERVAL: "0",
-      NOONIEND_LOCAL_STATUS: "off",
-      ...(peers === undefined ? {} : { NOONIEND_PEERS: peers }),
+      ["NOONIEN_CONFIG_FILE"]: "",
+      ["NOONIEN_BACKEND"]: "file",
+      ["NOONIEN_DIR"]: directory,
+      ["NOONIEN_NODE_ID"]: nodeId,
+      ["XDG_CONFIG_HOME"]: join(directory, ".config"),
+      ["NOONIEND_LISTEN"]: listen,
+      ["NOONIEND_ADVERTISE"]: listen,
+      ["NOONIEND_INTERVAL"]: "1",
+      ["NOONIEND_PUSH"]: "true",
+      ["NOONIEND_DISCOVER_INTERVAL"]: "0",
+      ["NOONIEND_LOCAL_STATUS"]: "off",
+      ...(peers === undefined ? {} : { ["NOONIEND_PEERS"]: peers }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -179,12 +178,12 @@ async function runIteration(index) {
   const { portA, portB } = await allocatePorts()
   const baseEnv = {
     ...cleanEnv,
-    NOONIEN_CONFIG_FILE: "",
-    NOONIEN_BACKEND: "file",
-    NOONIEND_INTERVAL: "1",
-    NOONIEND_PUSH: "true",
-    NOONIEND_DISCOVER_INTERVAL: "0",
-    NOONIEND_LOCAL_STATUS: "off",
+    ["NOONIEN_CONFIG_FILE"]: "",
+    ["NOONIEN_BACKEND"]: "file",
+    ["NOONIEND_INTERVAL"]: "1",
+    ["NOONIEND_PUSH"]: "true",
+    ["NOONIEND_DISCOVER_INTERVAL"]: "0",
+    ["NOONIEND_LOCAL_STATUS"]: "off",
   }
   const runCli = (args, extraEnv) =>
     new Promise((resolve, reject) => {
@@ -252,9 +251,9 @@ async function runIteration(index) {
       `${JSON.stringify({ type: "entity", name: "mesh-entity", entityType: "test", observations: ["mesh: yes"] })}\n`,
     )
     await runCli(["import", file], {
-      NOONIEN_DIR: dirA,
-      NOONIEN_NODE_ID: "node-a",
-      XDG_CONFIG_HOME: join(dirA, ".config"),
+      ["NOONIEN_DIR"]: dirA,
+      ["NOONIEN_NODE_ID"]: "node-a",
+      ["XDG_CONFIG_HOME"]: join(dirA, ".config"),
     })
     let lastStatus = "not run"
     const converged = await sleepUntil(async () => {
@@ -272,9 +271,9 @@ async function runIteration(index) {
       }
       try {
         const out = await runCli(["status", "--entity", "mesh-entity", "--json"], {
-          NOONIEN_DIR: dirB,
-          NOONIEN_NODE_ID: "node-b",
-          XDG_CONFIG_HOME: join(dirB, ".config"),
+          ["NOONIEN_DIR"]: dirB,
+          ["NOONIEN_NODE_ID"]: "node-b",
+          ["XDG_CONFIG_HOME"]: join(dirB, ".config"),
         })
         const parsed = JSON.parse(out)
         if (

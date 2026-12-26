@@ -244,6 +244,23 @@ jobs:
             if ./mcp-publisher publish 2>&1 | tee /tmp/registry-publish.log; then
               exit 0
             fi
+            if grep -qi "duplicate version" /tmp/registry-publish.log; then
+              # Registry versions are immutable. Re-running a release whose version is
+              # already registered is a no-op when the published metadata is identical;
+              # a changed server.json for the same version must fail and bump instead.
+              name=$(jq -r .name server.json)
+              version=$(jq -r .version server.json)
+              name_url=${name//\//%2F}
+              curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/${name_url}/versions/${version}" |
+                jq -S '.server | del(.packages[]?.environmentVariables[]?.isRequired)' > /tmp/registry-existing.json
+              jq -S 'del(.packages[]?.environmentVariables[]?.isRequired)' server.json > /tmp/registry-desired.json
+              if diff -u /tmp/registry-desired.json /tmp/registry-existing.json; then
+                echo "MCP Registry version ${version} already published with identical metadata; treating it as published"
+                exit 0
+              fi
+              echo "::error::MCP Registry version ${version} already exists with different metadata; bump the version" >&2
+              exit 1
+            fi
             if ! grep -q -e "was not found (status: 404)" -e "Wait and retry" /tmp/registry-publish.log; then
               exit 1
             fi

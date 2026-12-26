@@ -51,6 +51,7 @@ import {
   observationMatches,
   observationSnippet,
 } from "./search.js"
+import { nullProtoRecord } from "../string-map.js"
 import { idempotencyRecordKey } from "./transactions.js"
 import { compareRelation, type Entity, type KnowledgeGraph, type Relation } from "./types.js"
 
@@ -2759,7 +2760,7 @@ export class MemoryGraph {
         ...(latest === undefined ? {} : { updatedAt: latest.ts, changedBy: latest.node }),
       }
     })
-    const returnedScores = Object.create(null) as Record<string, ScoreComponents>
+    const returnedScores = nullProtoRecord<ScoreComponents>()
     for (const entry of pageEntries) {
       const components: Record<string, number> = { ...entry.components }
       if (trimmedQuery === "") {

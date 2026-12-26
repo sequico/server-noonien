@@ -4,11 +4,16 @@
 
 import { z } from "zod"
 
+/** A fresh prototype-free record, safe for arbitrary keys like `__proto__`. */
+export function nullProtoRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>
+}
+
 /** A string-keyed string map, safe for prototype names like `__proto__`. */
 export function stringMap(
   entries: Iterable<readonly [string, string]> = [],
 ): Record<string, string> {
-  const result = Object.create(null) as Record<string, string>
+  const result = nullProtoRecord<string>()
   for (const [key, value] of entries) {
     result[key] = value
   }

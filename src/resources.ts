@@ -17,6 +17,7 @@ import { GUIDE_MARKDOWN } from "./guide.js"
 import { healthFor } from "./health.js"
 import { isIsoTimestamp } from "./iso.js"
 import { quotaUsage } from "./quota.js"
+import { nullProtoRecord } from "./string-map.js"
 
 function jsonResource(
   uri: { readonly href: string },
@@ -75,20 +76,20 @@ function collectGraphActors(ops: readonly Operation[]): {
         break
     }
   }
-  const entities = Object.create(null) as Record<string, unknown>
+  const entities = nullProtoRecord<unknown>()
   for (const [name, op] of entityNewest) {
     if (op.actor !== undefined) {
       entities[name] = op.actor
     }
   }
-  const observations = Object.create(null) as Record<string, Record<string, unknown>>
+  const observations = nullProtoRecord<Record<string, unknown>>()
   for (const { entityName, content, op } of observationNewest.values()) {
     if (op.actor === undefined) {
       continue
     }
     const byContent = Object.hasOwn(observations, entityName)
-      ? observations[entityName]
-      : (Object.create(null) as Record<string, unknown>)
+      ? (observations[entityName] ?? nullProtoRecord<unknown>())
+      : nullProtoRecord<unknown>()
     if (byContent !== undefined) {
       byContent[content] = op.actor
       observations[entityName] = byContent
@@ -433,10 +434,10 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
         const actors = collectGraphActors(visibleOps)
         const observationVersion = (name: string, content: string): string | undefined =>
           versions.observations.get(observationContentKey(name, content))
-        const plain = Object.create(null) as Record<string, Record<string, unknown>>
+        const plain = nullProtoRecord<Record<string, unknown>>()
         for (const entity of graphValue.entities) {
           const byContent = metadata.observations.get(entity.name)
-          const entry = Object.create(null) as Record<string, unknown>
+          const entry = nullProtoRecord<unknown>()
           for (const content of entity.observations) {
             const fields = (byContent?.get(content) ?? {}) as Record<string, unknown>
             const version = observationVersion(entity.name, content)

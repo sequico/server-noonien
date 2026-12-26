@@ -23,6 +23,7 @@ import { BoundedBodyError, readBoundedBody } from "../http-util.js"
 import { isOwnShardNode } from "../layout.js"
 import type { Metrics } from "../metrics.js"
 import { waitForDrainOrClose } from "../response-stream.js"
+import { nullProtoRecord } from "../string-map.js"
 import { isSafeNodeId, type SyncBackend, shardName } from "../sync/backend.js"
 import { addressHost, formatHostPort, isPeerAddress } from "./address.js"
 import { retainedPeers } from "./collection.js"
@@ -924,10 +925,7 @@ export async function buildSyncView(
     )
     .map((entry) => {
       const frontier = scopeData.knowledge?.frontier(entry.node)
-      const shards = Object.create(null) as Record<
-        string,
-        { ackedSeq: number; localMaxSeq: number; lag: number }
-      >
+      const shards = nullProtoRecord<{ ackedSeq: number; localMaxSeq: number; lag: number }>()
       for (const [author, localMaxSeq] of localMax) {
         const ackedSeq = frontier?.get(author) ?? -1
         shards[author] = { ackedSeq, localMaxSeq, lag: Math.max(0, localMaxSeq - ackedSeq) }

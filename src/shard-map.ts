@@ -2,11 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { nullProtoRecord } from "./string-map.js"
+
 /** A map from shard node id to the applied sequence, safe for prototype names. */
 export function shardSequences(
   entries: Iterable<readonly [string, number]> = [],
 ): Record<string, number> {
-  const result = Object.create(null) as Record<string, number>
+  const result = nullProtoRecord<number>()
   for (const [shard, sequence] of entries) {
     result[shard] = sequence
   }

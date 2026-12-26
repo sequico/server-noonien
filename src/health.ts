@@ -18,6 +18,7 @@ import type { Metrics } from "./metrics.js"
 import { resolvePath, scopeDirectory as resolveScopeDirectory } from "./paths.js"
 import { type QuotaUsage, quotaUsage } from "./quota.js"
 import { legacySettingsMigrationHint } from "./settings.js"
+import { nullProtoRecord } from "./string-map.js"
 import { nodeOfShard } from "./sync/backend.js"
 
 /** The newest verification marker across every node of a scope. */
@@ -253,7 +254,7 @@ export async function healthFor(
       `shard count ${localShards.length} is near the daemon ceiling of ${shardCeiling}: keep one graph small or partition with scopes`,
     )
   }
-  const localWatermarks = Object.create(null) as Record<string, number>
+  const localWatermarks = nullProtoRecord<number>()
   for (const op of ops) {
     if (op.seq > (localWatermarks[op.node] ?? -1)) {
       localWatermarks[op.node] = op.seq

@@ -194,28 +194,32 @@ export async function withSharedStoreLock<T>(
   }
 }
 
+/** Parse one optional whole-number CLI option, refusing anything outside its bound. */
+function cliInteger(
+  value: string | undefined,
+  fallback: number,
+  name: string,
+  minimum: number,
+): number {
+  if (value === undefined) {
+    return fallback
+  }
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < minimum) {
+    const qualifier = minimum === 0 ? "non-negative" : "positive"
+    throw new Error(`${name} must be a ${qualifier} whole number, got ${JSON.stringify(value)}`)
+  }
+  return parsed
+}
+
 /** The `--days` value of `review`: a positive whole number, 30 by default. */
 function reviewDays(value: string | undefined): number {
-  if (value === undefined) {
-    return 30
-  }
-  const days = Number(value)
-  if (!Number.isInteger(days) || days < 1) {
-    throw new Error(`--days must be a positive whole number, got ${JSON.stringify(value)}`)
-  }
-  return days
+  return cliInteger(value, 30, "--days", 1)
 }
 
 /** The `--keep` value: a whole number, `0` keeping every snapshot. A typo is refused. */
 function exportKeep(value: string | undefined): number {
-  if (value === undefined) {
-    return EXPORT_KEEP_DEFAULT
-  }
-  const keep = Number(value)
-  if (!Number.isInteger(keep) || keep < 0) {
-    throw new Error(`--keep must be a non-negative whole number, got ${JSON.stringify(value)}`)
-  }
-  return keep
+  return cliInteger(value, EXPORT_KEEP_DEFAULT, "--keep", 0)
 }
 
 /**

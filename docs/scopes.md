@@ -74,9 +74,10 @@ under the configured prefix and the same layout.
 ## Upgrade and encryption
 
 `noonien upgrade [--check]` validates the layout and creates the scope container when configured;
-without `--check` it refuses a live writer via the exclusive store lock on `file` and writes the
-default structured configuration file when none exists; no shard moves are needed and existing
-markers are preserved (see [`configuration.md`](configuration.md)).
+without `--check` it refuses a live writer via the exclusive store lock on `file` (stop the MCP
+server and `nooniend` first) and writes the default structured configuration file when none exists;
+no shard moves are needed and existing markers are preserved (see
+[`configuration.md`](configuration.md)).
 
 `keyFile` enables AES-256-GCM sealing at rest for shards and objects (including checkpoints,
 state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). Authenticated context

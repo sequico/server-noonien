@@ -361,8 +361,9 @@ or /admin/reload re-reads reloadable policy.
 
 Settings: one versioned JSON file (version: 2, $NOONIEN_CONFIG_FILE or
 $XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json) is
-the single runtime source; CLI operation flags win. Recognised v1 NOONIEN_*/NOONIEND_* environment variables are migration inputs
-only and are ignored once the JSON file exists. Scopes and encryption: scope in the
+the single runtime source; CLI operation flags win. Recognised v1 setting
+environment variables (NOONIEN_*, NOONIEND_* and MEMORY_FILE_PATH) are migration
+inputs only and are ignored once the JSON file exists. Scopes and encryption: scope in the
 settings file selects the partition (default keeps the store root; named scopes live
 under scopes/<name>/); non-default scopes require mTLS with a certificate URI SAN
 grant (urn:noonien:scope:<name> or noonien://scope/<name>), and daemon.scopes lists

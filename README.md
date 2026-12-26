@@ -250,7 +250,7 @@ read-only.
 | `noonien compact`                         | maintain this node's shard now — prune shadowed operations and, only where it is safe, physically delete its tombstones (the server's own rule: `gc`; a daemon that owns the directory keeps the whole view and the shard) — and prune **every** `*-import` shard the directory holds |
 | `noonien stats`                           | count the graph, name the largest entities and list what has not been touched in 90 days; `--health` adds the health view, `--json` emits one object                                                                                                                                          |
 | `noonien review`                          | list expired/unconfirmed facts and contested elements (`--days`, `--json`)                                                                                                                                                                                                                    |
-| `noonien doctor`                          | verify the store — parse errors, torn lines, orphan relations, unmoved shards, incomplete transactions, idempotency conflicts, hygiene and migration hints — and exit 1 on a defect (`--json`). Read-only: it repairs nothing                                                                 |
+| `noonien doctor`                          | verify the store — parse errors, torn lines, orphan relations, unmoved shards, incomplete transactions, idempotency conflicts, hygiene and migration hints — and exit 1 on parse errors, torn lines, orphan relations, incomplete transactions or idempotency conflicts (`--json`). Read-only: it repairs nothing                                                                 |
 | `noonien restore <file>`                  | restore a versioned JSON snapshot into `<node>-restore` (`--dry-run`)                                                                                                                                                                                                                         |
 | `noonien forget <target…>`                | plan or `--apply` verified deletion, and inspect marker/ack status with `--status`                                                                                                                                                                                                            |
 | `noonien verify-backup <file>`            | verify a JSON snapshot by restoring it into a temporary store (`--json`); Markdown is refused                                                                                                                                                                                                 |
@@ -270,7 +270,8 @@ A long-lived service, **one per machine**, that replicates the shard directory p
 no arguments it starts; `nooniend --help` prints every setting, discovery rule, route group and TLS
 option, and `nooniend --version` prints the version. It is configured through the shared `dir` and
 `nodeId` fields plus the `daemon` section of the versioned JSON settings file (`version: 2`); v1
-`NOONIEN_*`/`NOONIEND_*` variables are migrated on first start and ignored afterwards. See
+`NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` variables are migrated on first start and ignored
+afterwards. See
 [Peer to peer](#peer-to-peer--nooniend-recommended) for the setup.
 
 ## Capabilities
@@ -342,8 +343,9 @@ only the transport differs.
 
 Every node needs a unique `nodeId`. Steps and troubleshooting for each transport are in
 [Getting started](docs/getting-started.md#sharing-one-memory-across-machines) and
-[Recipes](docs/recipes.md). Command examples using v1 `NOONIEN_*`/`NOONIEND_*` environment variables
-are first-start migration inputs; on an existing v2 install set the matching JSON fields instead.
+[Recipes](docs/recipes.md). Command examples using v1 setting variables (`NOONIEN_*`, `NOONIEND_*`,
+`MEMORY_FILE_PATH`) are first-start migration inputs; on an existing v2 install set the matching
+JSON fields instead.
 
 ### Peer to peer — `nooniend` (recommended)
 
@@ -1097,7 +1099,7 @@ detailed reference and examples; the full map by audience and reading level is
 - [`docs/clients.md`](docs/clients.md) — the client configuration snippets and `noonien setup`.
 - [`docs/extensions.md`](docs/extensions.md) — the typed client SDK package.
 - [`docs/configuration.md`](docs/configuration.md) — the versioned JSON settings reference and automatic v1 migration.
-- [`docs/configuration-env.md`](docs/configuration-env.md) — the v1 `NOONIEN_*` and `NOONIEND_*` environment migration reference.
+- [`docs/configuration-env.md`](docs/configuration-env.md) — the v1 `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` environment migration reference.
 - [`docs/authentication.md`](docs/authentication.md) — authentication policy, scopes and tool profiles.
 - [`docs/scopes.md`](docs/scopes.md) — scopes, store layout, upgrade and encryption at rest.
 - [`docs/operations.md`](docs/operations.md) — health, metrics, mesh view, backup, retention, quotas, maintenance, audit and revert.

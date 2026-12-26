@@ -295,9 +295,10 @@ configured non-default scope container. Without `--check`, takes the exclusive
 store lock on `file`, creates `scopes/<scope>/` when needed (on `s3`, writing the
 `.keep` container marker, sealed when a key is configured) and writes a starter
 default config file (mode `0600`) when none exists; an explicit `NOONIEN_CONFIG_FILE` path must
-already exist. Refuses while a live writer holds a lock. `--check` reports
-without writing store data, scope containers or a starter config (the automatic
-first-start v1 settings migration still writes the config file once).
+already exist. Stop the MCP server and `nooniend` before running without `--check`: it refuses
+while a live writer holds a lock. `--check` reports without writing store data, scope containers or
+a starter config (the automatic first-start v1 settings migration still writes the config file
+once).
 
 ```sh
 noonien upgrade --check

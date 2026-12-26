@@ -85,8 +85,9 @@ JSON settings file. Give each machine a unique `nodeId` (default: hostname).
 Settings live in the versioned v2 JSON file (`version: 2`); see
 [Configuration](configuration.md). Precedence is CLI operation flags > JSON
 settings > defaults. On the first v2 start an unversioned v1 config file and
-recognised v1 `NOONIEN_*`/`NOONIEND_*` setting environment variables (like the
-client snippet above) are migrated automatically into the JSON file with mode
+recognised v1 setting environment variables (`NOONIEN_*`, `NOONIEND_*`,
+`MEMORY_FILE_PATH`) (like the client snippet above) are migrated automatically
+into the JSON file with mode
 `0600` (an existing v1 config file is backed up as `.v1.bak`; an
 environment-only migration has no config backup); afterwards those variables
 are ignored and reported by `status`/`doctor`. The environment examples below therefore work as
@@ -279,11 +280,12 @@ See [Scopes and deployment](scopes.md).
 - **Manual import**: `noonien import ./memory.jsonl` imports the same format
   online; `noonien restore snapshot.json` restores a versioned snapshot.
 - **Upgrade from 1.x**: update the package first
-  (`npm install -g server-noonien@latest`), restart the server, then run
-  `noonien upgrade --check` and `noonien upgrade`; no shard move is needed.
-  Surviving deprecated flat extension names still work but new clients should
-  call the grouped tools; see [Migration](migration.md) for the ordered
-  procedure and the removed 1.x additions.
+  (`npm install -g server-noonien@latest`), stop the MCP server and `nooniend`,
+  run `noonien upgrade --check` and `noonien upgrade` (which takes the exclusive
+  store lock), then start the server again; no shard move is needed. Surviving
+  deprecated flat extension names still work but new clients should call the
+  grouped tools; see [Migration](migration.md) for the ordered procedure and the
+  removed 1.x additions.
 
 ## Everyday checks
 

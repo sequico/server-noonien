@@ -214,9 +214,10 @@ profiles, instance roles, …); the region comes from `s3.region` (default `us-e
 
 The only runtime environment pointer is `NOONIEN_CONFIG_FILE` (the settings-file path; an explicit
 empty value disables the file and keeps an explicit in-memory test environment). Every
-v1 `NOONIEN_*`/`NOONIEND_*` setting variable in [`configuration-env.md`](configuration-env.md) is
-a **migration input** for the automatic first-start migration, not a runtime alias: after the v2
-JSON exists it is ignored and reported by `status`/`doctor`.
+v1 setting variable in [`configuration-env.md`](configuration-env.md) — `NOONIEN_*`, `NOONIEND_*`
+and `MEMORY_FILE_PATH` — is a **migration input** for the automatic first-start migration, not a
+runtime alias: `MEMORY_FILE_PATH` migrates into `memoryFilePath`, and after the v2 JSON exists they
+are ignored and reported by `status`/`doctor`.
 
 v1 settings migration happens automatically at startup. Non-setting process variables (`HOME`,
 `XDG_CONFIG_HOME`, S3 credential chain, `USER`, `HOSTNAME`, ...) keep their normal meaning.

@@ -253,7 +253,7 @@ cleared by a later `noonien compact` which prunes every `*-import` shard.
 ```sh
 noonien review --days 30            # expired/unconfirmed/contested
 noonien stats --health --json      # counts + health summary
-noonien doctor --json              # read-only; exit 1 on defects
+noonien doctor --json              # read-only; exits 1 on parse/torn/orphan/tx/idempotency errors
 ```
 
 With MCP: `memory://health` and

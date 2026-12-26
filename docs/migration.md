@@ -7,15 +7,19 @@ migration guide.
 
 1. Upgrade Node to **24 or later** (`engines.node >= 24`; development and CI
    baseline Node 26).
-2. Update the npm package and restart the MCP server, keeping the same
-   `NOONIEN_DIR` and `NOONIEN_NODE_ID`. Existing v1 config/environment settings
-   migrate automatically into the versioned v2 JSON file (`version: 2`, mode
-   `0600`) on the first start; an existing v1 config file is backed up as
-   `config.json.v1.bak`, while an environment-only migration has no config
+2. Update the npm package (`npm install -g server-noonien@latest`), keeping the
+   same `NOONIEN_DIR` and `NOONIEN_NODE_ID`, and stop the running MCP server and
+   `nooniend`. Existing v1 config/environment settings migrate automatically
+   into the versioned v2 JSON file (`version: 2`, mode `0600`) on the first v2
+   start (including `noonien upgrade`); an existing v1 config file is backed up
+   as `config.json.v1.bak`, while an environment-only migration has no config
    backup. Afterwards v1 setting environment variables are ignored and reported
    by `status`/`doctor`.
-3. Run `noonien upgrade --check`, then `noonien upgrade` — the default scope
-   stays at the store root and **no shard move is needed**.
+3. Run `noonien upgrade --check`, then `noonien upgrade`, then start the MCP
+   server (and `nooniend`) again — the default scope stays at the store root and
+   **no shard move is needed**. `--check` may run with a live server, but
+   `noonien upgrade` takes the exclusive store lock and refuses while a server
+   or daemon holds the shared lock.
 4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
    extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the
    surviving flat 1.x extension names and the pre-grouping 2.0 `attach_blob`
@@ -28,18 +32,22 @@ migration guide.
 
 ```sh
 npm install -g server-noonien@latest
+# stop the MCP server and nooniend before the exclusive-lock upgrade
 noonien upgrade --check
 noonien upgrade
 noonien doctor
+# start the MCP server (and nooniend) again
 ```
 
 ## Step by step
 
 1. **Node 24 or later** is accepted (`engines.node >= 24`); Sequi Company develops and runs CI
    on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
-2. **Your store needs no shard move.** After updating the package, the default scope still lives at
-   the store root; run `noonien upgrade --check` to validate the layout, then `noonien upgrade` to
-   create the `scopes/` container when you use a non-default `scope` setting.
+2. **Your store needs no shard move.** After updating the package and stopping the MCP server and
+   `nooniend`, the default scope still lives at the store root; run `noonien upgrade --check` to
+   validate the layout, then `noonien upgrade` (which takes the exclusive store lock and refuses
+   while a live server or daemon holds the shared lock) to create the `scopes/` container when you
+   use a non-default `scope` setting, and start the server again afterwards.
 3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
    v1 peers ignore the new metadata operations and continue converging graph content. Metadata
    (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is replicated

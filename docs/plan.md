@@ -188,8 +188,8 @@ on a specific provider.
   buckets of `node → (count, maxSeq, generation)`) and fetches only the differing buckets, so
   per-round metadata is O(buckets) rather than one summary per shard; below it the plain list is
   cheaper and is used. The `digest` capability in `/info` is additive, so a peer without it keeps
-  the plain list and a mixed mesh never breaks. `daemon.channels` can move membership onto its own channel, so
-  the full peer list is not piggybacked on every data exchange.
+  the plain list and a mixed mesh never breaks. `daemon.channels` can move membership onto its own
+  channel, so the full peer list is not piggybacked on every data exchange.
 - **Membership as a gossiped CRDT; no SWIM, Consul, etcd or mDNS** — the live peer set is an LWW-set
   propagated over the same channel with suspect/timeout liveness and an inbound rule — a caller whose
   **client certificate** names a peer marks it alive at once (a recovered peer is re-engaged without
@@ -333,8 +333,8 @@ doctor/repair, forget/audit/revert, alias, quota/blob, status/upgrade/reseal and
 list of commands, arguments and behaviour, and README carries the summary table. `nooniend` is the
 peer-to-peer replication daemon; it takes no operational arguments (only the help and version forms
 `--help`/`-h`/`help` and `--version`/`-v`/`version`) and is configured through the shared `dir` and
-`nodeId` settings plus the `daemon.*` settings in the v2 JSON settings file (v1 `NOONIEN_*`/
-`NOONIEND_*` variables are migration inputs only).
+`nodeId` settings plus the `daemon.*` settings in the v2 JSON settings file (v1 `NOONIEN_*`,
+`NOONIEND_*` and `MEMORY_FILE_PATH` variables are migration inputs only).
 
 ## Distribution
 

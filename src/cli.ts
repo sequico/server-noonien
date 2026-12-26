@@ -125,7 +125,9 @@ Commands:
                      and contested elements (--json)
   doctor             Verify the store: parse errors, torn lines, orphan relations,
                      unmoved shards, incomplete transactions, idempotency conflicts,
-                     hygiene and migration hints; read-only, exits 1 on a defect (--json)
+                     hygiene and migration hints; read-only, exits 1 on parse errors,
+                     torn lines, orphan relations, incomplete transactions or
+                     idempotency conflicts (--json)
   upgrade [--check]  Validate the scope layout and create the scope container when a
                      non-default scope is configured; --check reports without writing
   reseal --new-key-file <path>  Re-seal every shard and object under a new key
@@ -157,8 +159,9 @@ Configuration:
   $XDG_CONFIG_HOME/noonien/config.json (~/.config/noonien/config.json fallback).
   The JSON file is the single runtime source and CLI operation flags override it.
   On the first v2 start (or \`noonien upgrade\`) an unversioned v1 config file
-  and recognised v1 NOONIEN_*/NOONIEND_* setting environment variables are
-  migrated automatically into the v2 JSON (v1 precedence env > file > defaults;
+  and recognised v1 setting environment variables (NOONIEN_*, NOONIEND_* and
+  MEMORY_FILE_PATH) are migrated automatically into the v2 JSON (v1 precedence
+  env > file > defaults;
   old file backed up as config.json.v1.bak; mode 0600). Afterwards those
   variables are ignored and status/doctor report a migration hint; all names
   are listed in docs/configuration-env.md.
@@ -177,8 +180,10 @@ Transactions and idempotency:
   documented and --idempotency-key on restore, revert and alias add/remove;
   other commands refuse the flags.
 
-Exit status: 0 on success; 1 on a fatal error (doctor also exits 1 on defects,
-verify-backup on failure, revert dry-run when there is something to revert).
+Exit status: 0 on success; 1 on a fatal error (doctor also exits 1 on parse
+errors, torn lines, orphan relations, incomplete transactions or idempotency
+conflicts; verify-backup on failure, revert dry-run when there is something to
+revert).
 `
 
 /** How many dated snapshots `export --out` keeps when none is asked for. */

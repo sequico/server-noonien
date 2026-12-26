@@ -20,8 +20,9 @@ Configuration: one versioned JSON settings file ($NOONIEN_CONFIG_FILE,
 $XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json)
 is the single runtime source.
 Precedence: CLI operation flags > JSON settings > defaults. Recognised v1
-NOONIEN_*/NOONIEND_* environment variables are migration inputs only: on the
-first v2 start they migrate into the JSON file and are ignored afterwards.
+setting environment variables (NOONIEN_*, NOONIEND_* and MEMORY_FILE_PATH) are
+migration inputs only: on the first v2 start they migrate into the JSON file
+and are ignored afterwards.
 
 Example:
   noonien serve
@@ -229,8 +230,9 @@ variables are migrated automatically into the versioned v2 JSON settings file
 up as .v1.bak, while an environment-only migration has no config backup.
 Afterwards v1 environment variables are ignored and reported by status/doctor. Without
 --check it creates the starter config file when missing; an explicit
-NOONIEN_CONFIG_FILE path must already exist. It refuses while another process
-holds the store lock.
+NOONIEN_CONFIG_FILE path must already exist. Stop the MCP server and nooniend
+before running without --check: it refuses while another process holds the
+store lock.
 Options:
   --check  report without writing store data, scope containers or a starter
            config and without taking the exclusive lock (the automatic
@@ -414,9 +416,9 @@ Configuration is read from one versioned JSON settings file
 (NOONIEN_CONFIG_FILE or $XDG_CONFIG_HOME/noonien/config.json, fallback
 ~/.config/noonien/config.json; a leading ~ expands; version: 2). The JSON file
 is the single runtime source and CLI operation flags win. On first v2 start an
-unversioned v1 config file and recognised v1 NOONIEN_*/NOONIEND_* setting
-environment variables are migrated automatically into the v2 JSON with mode
-0600; an existing v1 config file is backed up as .v1.bak, while an
+unversioned v1 config file and recognised v1 setting environment variables
+(NOONIEN_*, NOONIEND_* and MEMORY_FILE_PATH) are migrated automatically into
+the v2 JSON with mode 0600; an existing v1 config file is backed up as .v1.bak, while an
 environment-only migration has no config backup. Afterwards those variables are
 ignored and status/doctor report a migration hint. Common keys: dir (default ~/.noonien),
 nodeId (default hostname; unique writer per shard), backend (file, memory or
@@ -518,8 +520,8 @@ Scopes and replication routes (HTTP/JSON):
   Every route except /info accepts ?scope=<name>; non-default scopes require
   certificate URI SAN grants (urn:noonien:scope:<name> or noonien://scope/<name>).
 
-Examples (config.json; v1 NOONIEN_*/NOONIEND_* variables are first-start
-migration inputs only):
+Examples (config.json; v1 setting variables are first-start migration inputs
+only):
   { "version": 2, "dir": "~/.noonien", "nodeId": "node1",
     "daemon": { "tailscale": true } }
   { "version": 2, "dir": "/srv/noonien", "nodeId": "node1",

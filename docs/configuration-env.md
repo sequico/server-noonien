@@ -2,11 +2,11 @@
 
 ## At a glance
 
-- Every `NOONIEN_*` and `NOONIEND_*` setting variable here — except the runtime
-  pointer `NOONIEN_CONFIG_FILE` — is a **v1 migration input**: on the first v2
-  start (or `noonien upgrade`), an unversioned v1 config file and these
-  environment values are merged with v1 precedence (`env > file > defaults`) and
-  written atomically into the single v2 [configuration file](configuration.md)
+- Every `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` setting variable here —
+  except the runtime pointer `NOONIEN_CONFIG_FILE` — is a **v1 migration input**:
+  on the first v2 start (or `noonien upgrade`), an unversioned v1 config file and
+  these environment values are merged with v1 precedence (`env > file > defaults`)
+  and written atomically into the single v2 [configuration file](configuration.md)
   (`version: 2`, mode `0600`). When a v1 config file exists it is backed up as
   `config.json.v1.bak`; an environment-only migration creates the v2 file
   without a backup.
@@ -18,7 +18,8 @@
 - The shared/server table and the daemon table below list v1 defaults and
   meaning; boolean variables accept `true`/`false`, `1`/`0`, `yes`/`no` and
   `on`/`off` (case-insensitive), and `MEMORY_FILE_PATH` selects the official
-  `server-memory` file auto-imported on first start.
+  `server-memory` file auto-imported on first start and migrates into
+  `memoryFilePath`; it is ignored once the v2 JSON exists.
 
 ```sh
 # A v1 environment-only deployment migrates itself into config.json on first start

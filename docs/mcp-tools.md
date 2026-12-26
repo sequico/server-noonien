@@ -371,10 +371,11 @@ Reading the same window twice is harmless.
 ### `noonien_edit` — write actions
 
 A write tool: absent from and refused by a read-only profile; `destructiveHint`
-is true because edits tombstone what they replace. Every action accepts optional
-per-target version preconditions (see
-[Preconditions and refusals](#preconditions-and-refusals)). Each entry in a batch
-applies in order. `action` is required and echoed.
+is true because edits tombstone what they replace. `update_entities`,
+`update_observations`, `update_relations`, `set_observations` and `merge_entities`
+accept optional per-target version preconditions (see
+[Preconditions and refusals](#preconditions-and-refusals)); `attach_blob` takes
+none. Each entry in a batch applies in order. `action` is required and echoed.
 
 #### `update_entities`
 

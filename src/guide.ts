@@ -355,8 +355,8 @@ Authenticated non-loopback binds require TLS or an explicit trusted proxy. SIGHU
 or /admin/reload re-reads reloadable policy.
 
 Settings: one versioned JSON file (version: 2, $NOONIEN_CONFIG_FILE or
-~/.config/noonien/config.json) is the single runtime source; CLI operation flags
-win. Recognised v1 NOONIEN_*/NOONIEND_* environment variables are migration inputs
+$XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json) is
+the single runtime source; CLI operation flags win. Recognised v1 NOONIEN_*/NOONIEND_* environment variables are migration inputs
 only and are ignored once the JSON file exists. Scopes and encryption: scope in the
 settings file selects the partition (default keeps the store root; named scopes live
 under scopes/<name>/); non-default scopes require mTLS with a certificate URI SAN

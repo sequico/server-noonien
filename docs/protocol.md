@@ -131,6 +131,8 @@ trailing comma, no wrapper array. Each operation is an envelope plus a type-spec
 | `seq`     | integer          | The authoring node's sequence number (per-shard, monotonic).                                                               |
 | `actor`   | object, optional | Authoring actor `{kind, subject?, client?, transport?, advisory?}`; stripped by v1 codecs, preserved by v2.                |
 | `session` | string, optional | Operation session id; stripped by v1 codecs, preserved by v2.                                                              |
+| `tx`      | object, optional | Transaction membership `{id, index, count}` (`count >= 2`); additive, ignored by v1 codecs; v2 peers apply a tagged batch all-or-nothing once every index is present. |
+| `idempotency` | object, optional | Replicated idempotency record `{key, actor, scope, requestHash, result?, txId, createdAt?}`; additive, ignored by v1 codecs. |
 | `type`    | string           | One of the operation types below.                                                                                          |
 | …         |                  | The payload fields of that type.                                                                                           |
 

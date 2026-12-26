@@ -49,9 +49,8 @@ exists; `noonien upgrade --check` reports without creating scope containers or a
 (the one-time automatic v1 settings migration still writes the config file on first start), and an
 explicit `NOONIEN_CONFIG_FILE` path must already exist. A running server reads the file at startup;
 one-shot CLI commands read it on each invocation. To apply a changed file to a running server
-without restarting, send `SIGHUP`
-(stdio and Streamable HTTP) or `POST /admin/reload` (Streamable HTTP, `memory:admin` scope). The
-reload re-reads the JSON file and applies the non-bind subset:
+without restarting, send `SIGHUP` (stdio and Streamable HTTP) or `POST /admin/reload` (Streamable
+HTTP, `memory:admin` scope). The reload re-reads the JSON file and applies the non-bind subset:
 
 - **Tool profile** — `profile` and `tools` (existing sessions get
   `notifications/tools/list_changed`);

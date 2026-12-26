@@ -58,7 +58,8 @@ Options:
   --force         overwrite an existing "noonien" entry
   --print         print the JSON snippet and exit (works with no detected client)
   --transport     only stdio is supported today; anything else is refused
-The snippet starts npx -y server-noonien with NOONIEN_DIR=~/.noonien.
+The snippet starts npx -y server-noonien with NOONIEN_DIR=~/.noonien, a
+first-start migration input for the dir setting.
 Exit status: 0 on success; 1 when no client is detected, JSON cannot be parsed
 or the configuration would be lost.
 
@@ -210,8 +211,8 @@ Example:
   upgrade: `Usage: noonien upgrade [--check] [--json]
 
 Validate the scope layout (shards, state/, config/, blobs/ and quarantine/
-objects, safe names) and create the scope container (sealing its marker when a
-key is configured) when a non-default scope is configured.
+objects, safe names) and create the scope container when a non-default scope is
+configured (on s3, writing its .keep marker, sealed when a key is configured).
 On startup an unversioned v1 config file and recognised v1 setting environment
 variables are migrated automatically into the versioned v2 JSON settings file
 (version: 2, $XDG_CONFIG_HOME/noonien/config.json, fallback

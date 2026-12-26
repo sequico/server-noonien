@@ -107,7 +107,8 @@ See [Authentication and tool profiles](authentication.md), [Configuration](confi
 ## 9. Seamless JSON settings upgrade
 
 2.0 makes **one versioned JSON settings file** the single runtime source
-(`$NOONIEN_CONFIG_FILE` or `~/.config/noonien/config.json`). Upgrading takes no manual step: on
+(`$NOONIEN_CONFIG_FILE`, or `$XDG_CONFIG_HOME/noonien/config.json` falling back to
+`~/.config/noonien/config.json`). Upgrading takes no manual step: on
 first start, an existing v1 configuration file and v1 setting environment variables are migrated
 automatically using the old precedence, with a **backup of the old file** and an atomic write with
 mode **`0600`**. Migration is idempotent; leftover v1 environment variables are reported by

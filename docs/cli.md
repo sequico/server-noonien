@@ -110,6 +110,9 @@ noonien setup --client opencode --force
 noonien setup --print
 ```
 
+The generated snippet starts `npx -y server-noonien` with `NOONIEN_DIR=~/.noonien`,
+a first-start migration input for the `dir` setting.
+
 ### `noonien import <file>`
 
 Import an official `@modelcontextprotocol/server-memory` JSONL file or a
@@ -272,9 +275,9 @@ noonien doctor --json
 Validate the scope layout (safe shards including one-off shards, `state/`,
 `config/`, `blobs/` and `quarantine/` objects, scope container) and create the
 configured non-default scope container. Without `--check`, takes the exclusive
-store lock on `file`, creates `scopes/<scope>/` when needed (sealing its
-container marker when a key is configured) and writes a starter default config
-file (mode `0600`) when none exists; an explicit `NOONIEN_CONFIG_FILE` path must
+store lock on `file`, creates `scopes/<scope>/` when needed (on `s3`, writing the
+`.keep` container marker, sealed when a key is configured) and writes a starter
+default config file (mode `0600`) when none exists; an explicit `NOONIEN_CONFIG_FILE` path must
 already exist. Refuses while a live writer holds a lock. `--check` reports
 without writing store data, scope containers or a starter config (the automatic
 first-start v1 settings migration still writes the config file once).

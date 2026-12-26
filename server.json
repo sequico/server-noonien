@@ -29,13 +29,13 @@
       "environmentVariables": [
         {
           "name": "NOONIEN_DIR",
-          "description": "Directory holding this machine's shards (default ~/.noonien).",
+          "description": "First-start migration input for the dir setting: directory holding this machine's shards (default ~/.noonien). Ignored once the v2 settings file exists; edit dir there afterwards.",
           "isRequired": false,
           "format": "string"
         },
         {
           "name": "NOONIEN_NODE_ID",
-          "description": "This node's shard name (default the hostname). Must be unique per machine.",
+          "description": "First-start migration input for the nodeId setting: this node's shard name (default the hostname), unique per machine. Ignored once the v2 settings file exists; edit nodeId there afterwards.",
           "isRequired": false,
           "format": "string"
         }

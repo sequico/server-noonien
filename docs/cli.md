@@ -24,8 +24,9 @@ configuration file or running migration, and `noonien help <command>` or
   [Legacy environment reference](configuration-env.md).
 - **Transactions and idempotency**: v2 writes with two or more operations commit as one closed
   transaction (`tx` metadata; v2 all-or-nothing, v1 degrades to untagged operations); a single
-  operation stays plain. Write commands accept `--idempotency-key <key>` and `--dry-run` where
-  documented; `--idempotency-key` retries return the stored result and refuse a different payload.
+  operation stays plain. `--idempotency-key <key>` is accepted by `restore`, `revert` and
+  `alias add/remove` (retries return the stored result and refuse a different payload); other
+  commands refuse the flag. `--dry-run` is accepted where documented.
   HTTP write calls accept `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`.
 - **Write safety**: commands that touch the store take the store lock on `file`;
   `forget` and `revert` default to a no-write plan or dry run and require

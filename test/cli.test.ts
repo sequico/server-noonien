@@ -221,6 +221,65 @@ describe("noonien revert", () => {
 })
 
 describe("noonien write controls", () => {
+  it("refuses a session revert with a different node under the same idempotency key", async () => {
+    const directory = await tempDirectory()
+    const one = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    const two = new MemoryGraph(new ShardLog(new FileBackend(directory), "n2"))
+    await withAuthoringContext({ session: "source-s" }, () =>
+      one.createEntities([{ name: "Ada", entityType: "person", observations: [] }]),
+    )
+    await withAuthoringContext({ session: "source-s" }, () =>
+      two.createEntities([{ name: "Bob", entityType: "person", observations: [] }]),
+    )
+    const cliEnv = env(directory)
+    await runCliCaptured(
+      [
+        "revert",
+        "--session",
+        "source-s",
+        "--node",
+        "n1",
+        "--apply",
+        "--idempotency-key",
+        "revert-node-key",
+        "--json",
+      ],
+      cliEnv,
+    )
+    await expect(
+      runCliCaptured(
+        [
+          "revert",
+          "--session",
+          "source-s",
+          "--node",
+          "n2",
+          "--apply",
+          "--idempotency-key",
+          "revert-node-key",
+          "--json",
+        ],
+        cliEnv,
+      ),
+    ).rejects.toThrow(/different request payload/)
+  })
+
+  it("refuses --idempotency-key on commands that do not support it", async () => {
+    const directory = await tempDirectory()
+    for (const [args, label] of [
+      [["import", join(directory, "memory.jsonl")], "import"],
+      [["compact"], "compact"],
+      [["forget", "entity:Ada", "--apply"], "forget"],
+      [["export"], "export"],
+      [["blob", "gc"], "blob gc"],
+      [["alias", "list"], "alias list"],
+    ] as const) {
+      await expect(
+        runCliCaptured([...args, "--idempotency-key", "key"], env(directory)),
+      ).rejects.toThrow(`--idempotency-key is not supported by ${label}`)
+    }
+  })
+
   it("refuses --dry-run on commands that do not support it", async () => {
     for (const command of [
       "import",

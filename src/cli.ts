@@ -145,8 +145,9 @@ Global options:
   -v, --version      Print "server-noonien <version>"
   --session <id>     Stamp authored operations with this operation session id
                      (default a fresh id per CLI invocation)
-  --idempotency-key <key>  Actor/scope idempotency key for writes (retry returns the
-                     stored result; a different payload with the same key is refused)
+  --idempotency-key <key>  Actor/scope idempotency key for restore, revert and
+                     alias add/remove (retry returns the stored result; a
+                     different payload with the same key is refused)
   --dry-run          Preview a write without committing (where the command accepts it)
 
 Run \`noonien help <command>\` for arguments, options, output and examples.
@@ -1049,7 +1050,7 @@ function cliAuthoring(): AuthoringContext {
   }
 }
 
-/** Common write controls accepted by every CLI mutation (`--dry-run`, `--idempotency-key`). */
+/** Write controls for the alias mutations (`--dry-run`, `--idempotency-key`). */
 function cliWriteOptions(
   values: {
     readonly "dry-run"?: boolean | undefined
@@ -1136,6 +1137,18 @@ export async function runCli(
     if (!supported) {
       throw new Error(
         `--dry-run is not supported by ${command}${subcommand === undefined ? "" : ` ${subcommand}`}`,
+      )
+    }
+  }
+  if (values["idempotency-key"] !== undefined) {
+    const subcommand = rest[0]
+    const supported =
+      command === "restore" ||
+      command === "revert" ||
+      (command === "alias" && (subcommand === "add" || subcommand === "remove"))
+    if (!supported) {
+      throw new Error(
+        `--idempotency-key is not supported by ${command}${subcommand === undefined ? "" : ` ${subcommand}`}`,
       )
     }
   }
@@ -1434,11 +1447,16 @@ export async function runCli(
                     action,
                   )
             if (values.session !== undefined) {
-              report = await runRevert({ session: values.session }, () =>
-                revertSession(graph, values.session as string, {
+              report = await runRevert(
+                {
+                  session: values.session,
                   ...(values.node === undefined ? {} : { node: values.node }),
-                  apply,
-                }),
+                },
+                () =>
+                  revertSession(graph, values.session as string, {
+                    ...(values.node === undefined ? {} : { node: values.node }),
+                    apply,
+                  }),
               )
             } else if (values.entity !== undefined) {
               if (values.to === undefined) {

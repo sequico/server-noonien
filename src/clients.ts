@@ -62,9 +62,12 @@ function vscodePath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   return join(homeDirectory(env), ".config", "Code", "User", "mcp.json")
 }
 
+const SERVER_COMMAND = "npx"
+const SERVER_ARGS = ["-y", "server-noonien"] as const
+
 const STDIO_ENTRY = {
-  command: "npx",
-  args: ["-y", "server-noonien"],
+  command: SERVER_COMMAND,
+  args: [...SERVER_ARGS],
   env: stdioEnv(),
 }
 

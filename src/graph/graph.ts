@@ -626,6 +626,41 @@ function observationDeletes(
   }
 }
 
+/** Plan the creation drafts of every missing entity, deduplicating observations per entity. */
+function planEntityCreations(
+  entities: readonly Entity[],
+  present: Set<string>,
+  drafts: OperationDraft[],
+): Entity[] {
+  const created: Entity[] = []
+  for (const entity of entities) {
+    if (present.has(entity.name)) {
+      continue
+    }
+    present.add(entity.name)
+    // Upstream 2.2.4 stores a repeated observation within one created entity once.
+    const observations = [...new Set(entity.observations)]
+    created.push({ name: entity.name, entityType: entity.entityType, observations })
+    drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
+    observationAddDrafts(drafts, entity.name, observations)
+  }
+  return created
+}
+
+/** Whether a cached shard still holds every operation it previously applied. */
+function retainsApplied(saved: ShardFoldState, snapshot: ShardSnapshot): boolean {
+  if (saved.appliedIds.size === 0) {
+    return true
+  }
+  const currentIds = new Set(snapshot.ops.map((op) => op.id))
+  for (const id of saved.appliedIds) {
+    if (!currentIds.has(id)) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Plan the additions of one request against the running known-content sets. Like the
  * official server, a content the entity already holds is skipped, and a content
@@ -1295,17 +1330,28 @@ export class MemoryGraph {
       return graph
     }
     const snapshots = await snapshotSource.call(this.log)
+    const applyCached = async (
+      cache: FoldCache,
+      onReady?: () => void,
+    ): Promise<KnowledgeGraph | undefined> => {
+      const updated = await this.applyIncremental(cache, snapshots)
+      if (updated === undefined) {
+        return undefined
+      }
+      onReady?.()
+      if (updated.changed) {
+        cache.graph = cache.state.graph()
+      }
+      if (updated.changed || updated.metadataChanged) {
+        await this.persistCheckpoint(cache)
+      }
+      return cache.graph
+    }
     const existing = this.foldCache
     if (existing !== undefined && sameShardSet(existing, snapshots)) {
-      const updated = await this.applyIncremental(existing, snapshots)
-      if (updated !== undefined) {
-        if (updated.changed) {
-          existing.graph = existing.state.graph()
-        }
-        if (updated.changed || updated.metadataChanged) {
-          await this.persistCheckpoint(existing)
-        }
-        return existing.graph
+      const graph = await applyCached(existing)
+      if (graph !== undefined) {
+        return graph
       }
     }
     if (this.checkpoint !== undefined) {
@@ -1313,16 +1359,11 @@ export class MemoryGraph {
       if (loaded !== undefined) {
         const fromCheckpoint = this.restoreCheckpoint(loaded, snapshots)
         if (fromCheckpoint !== undefined) {
-          const updated = await this.applyIncremental(fromCheckpoint, snapshots)
-          if (updated !== undefined) {
+          const graph = await applyCached(fromCheckpoint, () => {
             this.foldCache = fromCheckpoint
-            if (updated.changed) {
-              fromCheckpoint.graph = fromCheckpoint.state.graph()
-            }
-            if (updated.changed || updated.metadataChanged) {
-              await this.persistCheckpoint(fromCheckpoint)
-            }
-            return fromCheckpoint.graph
+          })
+          if (graph !== undefined) {
+            return graph
           }
         }
       }
@@ -1376,8 +1417,7 @@ export class MemoryGraph {
       if (saved.maxSeq > snapshot.maxSeq) {
         return undefined
       }
-      const currentIds = new Set(snapshot.ops.map((op) => op.id))
-      if (saved.appliedIds.some((id) => !currentIds.has(id))) {
+      if (!retainsApplied(saved, snapshot)) {
         return undefined
       }
     }
@@ -1427,11 +1467,8 @@ export class MemoryGraph {
       if (saved.token === snapshot.token && saved.size === snapshot.size) {
         continue
       }
-      const currentIds = new Set(snapshot.ops.map((op) => op.id))
-      for (const id of saved.appliedIds) {
-        if (!currentIds.has(id)) {
-          return undefined
-        }
+      if (!retainsApplied(saved, snapshot)) {
+        return undefined
       }
       const previousById = new Map(
         (cache.shardOps.get(snapshot.name) ?? []).map((op) => [op.id, op]),
@@ -1501,23 +1538,8 @@ export class MemoryGraph {
       async () => {
         const graph = await this.currentGraph()
         const present = new Set(graph.entities.map((entity) => entity.name))
-        const created: Entity[] = []
         const drafts: OperationDraft[] = []
-        for (const entity of entities) {
-          if (present.has(entity.name)) {
-            continue
-          }
-          present.add(entity.name)
-          // Upstream 2.2.4 stores a repeated observation within one created entity once.
-          const observations = [...new Set(entity.observations)]
-          created.push({
-            name: entity.name,
-            entityType: entity.entityType,
-            observations,
-          })
-          drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
-          observationAddDrafts(drafts, entity.name, observations)
-        }
+        const created = planEntityCreations(entities, present, drafts)
         await this.commit(drafts)
         return created
       },
@@ -1542,22 +1564,8 @@ export class MemoryGraph {
       async () => {
         const graph = await this.currentGraph()
         const present = new Set(graph.entities.map((entity) => entity.name))
-        const createdEntities: Entity[] = []
         const drafts: OperationDraft[] = []
-        for (const entity of source.entities) {
-          if (present.has(entity.name)) {
-            continue
-          }
-          present.add(entity.name)
-          const observations = [...new Set(entity.observations)]
-          createdEntities.push({
-            name: entity.name,
-            entityType: entity.entityType,
-            observations,
-          })
-          drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
-          observationAddDrafts(drafts, entity.name, observations)
-        }
+        const createdEntities = planEntityCreations(source.entities, present, drafts)
         const existingRelations = new Set(graph.relations.map(relationKey))
         const createdRelations: Relation[] = []
         const skippedRelations = { missingEndpoint: 0, existing: 0 }
@@ -1701,9 +1709,7 @@ export class MemoryGraph {
             if (op.entityName !== spec.entityName) {
               continue
             }
-            const index = op.content.indexOf(": ")
-            const token = index < 0 ? op.content : op.content.slice(0, index)
-            if (token !== spec.key) {
+            if (observationKeyToken(op.content) !== spec.key) {
               continue
             }
             if (latest === undefined || compareOperations(op, latest) > 0) {
@@ -1850,9 +1856,8 @@ export class MemoryGraph {
           if (!targets.has(entity.name)) {
             continue
           }
-          const result = observationDeletes(entity.name, entity.observations, entity.observations)
-          for (const draft of result.drafts) {
-            drafts.push(draft)
+          for (const content of new Set(entity.observations)) {
+            drafts.push({ type: "observation.delete", entityName: entity.name, content })
           }
           drafts.push({ type: "entity.delete", name: entity.name })
         }

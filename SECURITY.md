@@ -63,12 +63,12 @@ trust report for the listing): that is the capability, not a vulnerability.
 - **Node 24 or later** is supported (`engines.node >= 24`); the development and CI baseline is Node 26.
 - The stdio server and CLI are local processes under the host's operating-system permissions.
 - The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/reload`) is off by default and binds
-  loopback; exposing it requires bearer authentication (`auth.mode = "bearer"`), explicit allowed
-  origins, and TLS when non-loopback. Bearer tokens authorize `memory:read`, `memory:write` and
-  `memory:admin`; tool profiles only narrow the tools the scopes already allow. Refused tool calls
-  and authentication failures are logged structurally. Non-loopback authenticated binds require TLS
-  or an explicit trusted TLS-terminating proxy; foreign browser origins and foreign Host headers
-  are refused, and no CORS headers are sent.
+  loopback; exposing it requires bearer authentication (`auth.mode = "bearer"`) and TLS when
+  non-loopback (or an explicit trusted TLS-terminating proxy); list extra browser or alternate-host
+  origins in `http.allowedOrigins` when they are used. Bearer tokens authorize `memory:read`,
+  `memory:write` and `memory:admin`; tool profiles only narrow the tools the scopes already allow.
+  Refused tool calls and authentication failures are logged structurally. Foreign browser origins
+  and foreign Host headers are refused, and no CORS headers are sent.
 
 ## Encryption at rest and TLS
 

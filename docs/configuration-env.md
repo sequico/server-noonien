@@ -2,12 +2,12 @@
 
 ## At a glance
 
-- Every `NOONIEN_*` and `NOONIEND_*` setting variable here is a **v1 migration
-  input**: on the first v2 start (or `noonien upgrade`), an unversioned v1
-  config file and these environment values are merged with v1 precedence
-  (`env > file > defaults`), backed up as `config.json.v1.bak`, and written
-  atomically into the single v2 [configuration file](configuration.md)
-  (`version: 2`, mode `0600`).
+- Every `NOONIEN_*` and `NOONIEND_*` setting variable here — except the runtime
+  pointer `NOONIEN_CONFIG_FILE` — is a **v1 migration input**: on the first v2
+  start (or `noonien upgrade`), an unversioned v1 config file and these
+  environment values are merged with v1 precedence (`env > file > defaults`),
+  backed up as `config.json.v1.bak`, and written atomically into the single v2
+  [configuration file](configuration.md) (`version: 2`, mode `0600`).
 - After the v2 JSON exists, setting environment variables are **not** read as
   runtime values or aliases; `status`/`doctor` report a named migration hint
   when they are still present. `NOONIEN_CONFIG_FILE` alone selects the file.
@@ -25,11 +25,15 @@ NOONIEN_BACKEND=file NOONIEN_PROFILE=full \
 server-noonien
 ```
 
+## Runtime file pointer
+
+`NOONIEN_CONFIG_FILE` selects the settings file (an explicit empty value disables the file). It is
+honoured in v2 as well and is not migrated into the JSON file.
+
 ## Shared and server variables
 
 | Variable                                         | Default          | Meaning                                                                                           |
 | ------------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------- |
-| `NOONIEN_CONFIG_FILE`                            | XDG config path  | Configuration file path; an explicit empty value disables the file.                               |
 | `NOONIEN_NODE_ID`                                | hostname         | Single-writer shard identity of this node.                                                        |
 | `NOONIEN_DIR`                                    | `~/.noonien`     | Store directory (`file`/`memory` default).                                                        |
 | `NOONIEN_SCOPE`                                  | `default`        | Scope this process works in.                                                                      |

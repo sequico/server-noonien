@@ -370,7 +370,8 @@ nooniend
 The peers **find each other** — you never list the machines. Configure **one** discovery source:
 `daemon.tailscale` (from `tailscale status`), `daemon.dnsSrv` (the `_nooniend._tcp` SRV records),
 or `daemon.peers` (a static seed; one is enough, membership then self-propagates).
-A discovery source returns **candidates**, not members: a candidate joins only once it answers
+A `node@host:port` static seed names its node id explicitly and enters membership directly on the
+first discovery; a bare address or a Tailscale/DNS-SRV candidate joins only once it answers
 `/info`, so a machine on the network that does not run `nooniend` is never adopted.
 `daemon.advertise` is optional and defaults to the listen host.
 
@@ -982,8 +983,9 @@ and in full only where it is needed.
   `file`/`s3` area at the same directory, and a node bridging two meshes belongs to both or should
   be departed).
 - **HTTP and tool profiles.** The Streamable HTTP transport is off by default and binds loopback;
-  non-loopback authenticated exposure needs `auth.mode: "bearer"`, explicit allowed origins and
-  TLS (or `http.behindProxy: true` behind a trusted TLS-terminating proxy). A static
+  non-loopback authenticated exposure needs `auth.mode: "bearer"` and TLS (or
+  `http.behindProxy: true` behind a trusted TLS-terminating proxy); list extra browser or
+  alternate-host origins in `http.allowedOrigins` when they are used. A static
   token or a mode-0600 token file with per-token subjects, scopes and optional expiry authorizes
   `memory:read`, `memory:write` and `memory:admin`; tool profiles (`full`, `read-only`, `custom`)
   only narrow the tools the scopes already allow. Bearer token files and config files containing

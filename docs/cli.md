@@ -51,7 +51,7 @@ server-noonien --version | -v
 
 | Option                              | Meaning                                                                              |
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
-| `serve`                             | accepted for compatibility; starts the server over stdio                             |
+| `serve`                             | accepted for compatibility; equivalent to omitting it (transport comes from `--transport`, default stdio) |
 | `--transport stdio`                 | default: MCP over stdin/stdout                                                       |
 | `--transport streamable-http`       | MCP over HTTP at `/mcp` plus operational routes                                      |
 | `--profile full\|read-only\|custom` | tool profile override (overrides JSON settings `profile`)                            |

@@ -29,6 +29,17 @@ export type ProfileName = "full" | "read-only" | "custom"
 /** Every tool name known to this build, in registration order. */
 export const ALL_TOOLS: readonly ToolName[] = Object.keys(TOOL_CLASSIFICATION) as ToolName[]
 
+/** Refuse any tool name outside the registered classification table. */
+function assertKnownTools(tools: readonly string[], context: string): void {
+  for (const tool of tools) {
+    if (!Object.hasOwn(TOOL_CLASSIFICATION, tool)) {
+      throw new Error(
+        `unknown tool ${JSON.stringify(tool)} in ${context}; known tools: ${ALL_TOOLS.join(", ")}`,
+      )
+    }
+  }
+}
+
 /**
  * The effective tool set: profile intersection scope vocabulary. A profile
  * narrows only; scopes authorize: read tools need `memory:read`, write tools
@@ -52,13 +63,7 @@ export function effectiveTools(input: {
     allowed = input.registered.filter((name) => classificationOf(name) === "read")
   } else {
     const custom = (input.customTools ?? []).map((name) => canonicalToolName(name))
-    for (const name of custom) {
-      if (!Object.hasOwn(TOOL_CLASSIFICATION, name)) {
-        throw new Error(
-          `unknown tool ${JSON.stringify(name)} in the tool profile; known tools: ${ALL_TOOLS.join(", ")}`,
-        )
-      }
-    }
+    assertKnownTools(custom, "the tool profile")
     allowed = input.registered.filter((name) => custom.includes(name))
   }
   if (input.scopes === undefined) {
@@ -123,11 +128,7 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
     if (tools.length === 0) {
       throw new Error("NOONIEN_PROFILE=custom requires NOONIEN_TOOLS to name at least one tool")
     }
-    for (const tool of tools) {
-      if (!Object.hasOwn(TOOL_CLASSIFICATION, tool)) {
-        throw new Error(`unknown tool ${JSON.stringify(tool)} in NOONIEN_TOOLS`)
-      }
-    }
+    assertKnownTools(tools, "NOONIEN_TOOLS")
     return { profile, customTools: tools }
   }
   return { profile, customTools: undefined }

@@ -7,7 +7,7 @@
  * Release workflow's gate does not — that every versioned artifact carries the version
  * going out, that the packed tarball ships every declared `bin`, that each standalone
  * package tarball carries its dist, README, LICENSE and NOTICE without source files,
- * that the changelog's top heading is exactly that version, and
+ * that the changelog's top heading is that version with a YYYY-MM-DD date, and
  * that the README documents every tool the built server registers. `--tools-only` runs
  * that last check alone, which is what CI does on every pull request.
  */
@@ -165,8 +165,13 @@ for (const [where, value] of artifacts) {
 
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8")
 const heading = /^## (.+)$/m.exec(changelog)?.[1] ?? ""
-if (!heading.startsWith(`${version} `)) {
-  fail(`the changelog's top heading is "${heading}": expected "${version} (<date>)"`)
+const headingPrefix = `${version} (`
+const headingDate =
+  heading.startsWith(headingPrefix) && heading.endsWith(")")
+    ? heading.slice(headingPrefix.length, -1)
+    : undefined
+if (headingDate === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(headingDate)) {
+  fail(`the changelog's top heading is "${heading}": expected "${version} (YYYY-MM-DD)"`)
 }
 
 // `--dry-run --json` reports the packaged files without writing a tarball, so the

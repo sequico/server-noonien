@@ -178,11 +178,6 @@ export function entryContainer(
   return mcp?.["servers"] as Record<string, unknown> | undefined
 }
 
-/** The path inside a parsed config to the entry map, creating nothing yet. */
-export function entryPath(shape: ClientShape, entryName = SERVER_ENTRY_NAME): string[] {
-  return shape === "opencode" ? ["mcp", "servers", entryName] : [shape, entryName]
-}
-
 /** The entry map, creating intermediate objects when `create` is true. */
 export function ensureEntryContainer(
   config: Record<string, unknown>,

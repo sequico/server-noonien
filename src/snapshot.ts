@@ -1269,15 +1269,6 @@ export function renderSnapshotMarkdown(
   return `${lines.join("\n")}`
 }
 
-/** Validate a snapshot's declared digest against its normalized content. */
-export function verifySnapshotDigest(snapshot: Snapshot): {
-  readonly ok: boolean
-  readonly digest: string
-} {
-  const digest = snapshotFoldDigest(snapshot)
-  return { ok: snapshot.foldDigest === undefined || snapshot.foldDigest === digest, digest }
-}
-
 /** The result of restoring a snapshot into a temporary empty store to verify it. */
 export interface SnapshotVerification {
   readonly ok: boolean

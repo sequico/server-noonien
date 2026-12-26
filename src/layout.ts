@@ -58,16 +58,6 @@ export function stateKey(nodeId: string, file: string): string {
   return `state/${nodeId}/${file}`
 }
 
-/** The prefix of node-local state objects under `state/`. */
-export function statePrefix(nodeId?: string): string {
-  return nodeId === undefined ? "state/" : `state/${nodeId}/`
-}
-
-/** The scope-relative object key of an operator configuration file. */
-export function configKey(file: string): string {
-  return `config/${file}`
-}
-
 /** The scope-relative key of a quarantine file. */
 export function quarantineKey(shard: string, timestamp: string): string {
   return `quarantine/${shard}.${timestamp}.corrupt`

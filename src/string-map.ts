@@ -21,11 +21,6 @@ export function stringMap(
   return result
 }
 
-/** Copy a string map into a fresh prototype-free map. */
-export function copyStringMap(source: Readonly<Record<string, string>>): Record<string, string> {
-  return stringMap(Object.entries(source))
-}
-
 /** Zod schema for a JSON object of string values, preserving prototype-named keys. */
 export const StringMapSchema = z.unknown().transform((value, ctx) => {
   if (!isRecord(value)) {

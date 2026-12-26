@@ -511,38 +511,6 @@ export function relationKey(relation: {
   return elementKey(relationRef(relation.from, relation.to, relation.relationType))
 }
 
-/** Parse a stored relation key (canonical element key or legacy triple) back to its parts. */
-export function parseRelationKey(
-  key: string,
-): { readonly from: string; readonly to: string; readonly relationType: string } | undefined {
-  try {
-    const parsed = JSON.parse(key) as unknown
-    if (!Array.isArray(parsed)) {
-      return undefined
-    }
-    if (
-      parsed.length === 4 &&
-      parsed[0] === "relation" &&
-      typeof parsed[1] === "string" &&
-      typeof parsed[2] === "string" &&
-      typeof parsed[3] === "string"
-    ) {
-      return { from: parsed[1], to: parsed[2], relationType: parsed[3] }
-    }
-    if (
-      parsed.length === 3 &&
-      typeof parsed[0] === "string" &&
-      typeof parsed[1] === "string" &&
-      typeof parsed[2] === "string"
-    ) {
-      return { from: parsed[0], to: parsed[1], relationType: parsed[2] }
-    }
-  } catch {
-    // not a relation key
-  }
-  return undefined
-}
-
 /** The key identifying an observation's content, whatever its occurrence slot. */
 export function observationContentKey(entityName: string, content: string): string {
   return JSON.stringify(["observation-content", entityName, content])

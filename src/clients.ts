@@ -115,8 +115,8 @@ export const CLIENTS: readonly ClientDefinition[] = [
       ["context_servers"]: {
         [name]: {
           command: {
-            path: "npx",
-            args: ["-y", "server-noonien"],
+            path: SERVER_COMMAND,
+            args: [...SERVER_ARGS],
             env: stdioEnv(),
           },
         },
@@ -141,7 +141,7 @@ export const CLIENTS: readonly ClientDefinition[] = [
         servers: {
           [name]: {
             type: "local",
-            command: ["npx", "-y", "server-noonien"],
+            command: [SERVER_COMMAND, ...SERVER_ARGS],
             environment: stdioEnv(),
           },
         },

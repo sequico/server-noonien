@@ -812,18 +812,27 @@ export function planRestoreDrafts(
   let metadataReplayed = 0
   const metadataStart = drafts.length
   const metadata = snapshot.metadata
+  const shouldReplayMetadata = (
+    obsKey: string,
+    field: SnapshotClear["field"],
+    live: { readonly at: string; readonly by: string; readonly order: Stamp } | undefined,
+    at: string,
+    by: string,
+  ): boolean => {
+    if (
+      live !== undefined &&
+      liveMetadataVisible(liveState, obsKey, live.order, field) &&
+      !logicalNewer(at, by, live.at, live.by)
+    ) {
+      return false
+    }
+    const clear = latestClear(liveState, obsKey, field)
+    return clear === undefined || logicalNewer(at, by, clear.at, clear.by)
+  }
   for (const entry of metadata.annotations) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.annotations.get(obsKey)
-    if (
-      live !== undefined &&
-      liveMetadataVisible(liveState, obsKey, live.order, "annotation") &&
-      !logicalNewer(entry.at, entry.by, live.at, live.by)
-    ) {
-      continue
-    }
-    const clear = latestClear(liveState, obsKey, "annotation")
-    if (clear !== undefined && !logicalNewer(entry.at, entry.by, clear.at, clear.by)) {
+    if (!shouldReplayMetadata(obsKey, "annotation", live, entry.at, entry.by)) {
       continue
     }
     drafts.push({
@@ -840,15 +849,7 @@ export function planRestoreDrafts(
   for (const entry of metadata.confirmations) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.confirmations.get(obsKey)
-    if (
-      live !== undefined &&
-      liveMetadataVisible(liveState, obsKey, live.order, "confirmation") &&
-      !logicalNewer(entry.at, entry.by, live.at, live.by)
-    ) {
-      continue
-    }
-    const clear = latestClear(liveState, obsKey, "confirmation")
-    if (clear !== undefined && !logicalNewer(entry.at, entry.by, clear.at, clear.by)) {
+    if (!shouldReplayMetadata(obsKey, "confirmation", live, entry.at, entry.by)) {
       continue
     }
     drafts.push({
@@ -863,15 +864,7 @@ export function planRestoreDrafts(
   for (const entry of metadata.attachments) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.attachments.get(observationAttachmentKey(obsKey, entry.hash))
-    if (
-      live !== undefined &&
-      liveMetadataVisible(liveState, obsKey, live.order, "attachment") &&
-      !logicalNewer(entry.at, entry.by, live.at, live.by)
-    ) {
-      continue
-    }
-    const clear = latestClear(liveState, obsKey, "attachment")
-    if (clear !== undefined && !logicalNewer(entry.at, entry.by, clear.at, clear.by)) {
+    if (!shouldReplayMetadata(obsKey, "attachment", live, entry.at, entry.by)) {
       continue
     }
     drafts.push({

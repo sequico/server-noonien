@@ -707,6 +707,40 @@ function observationAddDrafts(
   }
 }
 
+/** Queue the tombstones removing an entity and all its observations. */
+function tombstoneEntityDrafts(
+  drafts: OperationDraft[],
+  entityName: string,
+  observations: readonly string[],
+): void {
+  for (const content of new Set(observations)) {
+    drafts.push({ type: "observation.delete", entityName, content })
+  }
+  drafts.push({ type: "entity.delete", name: entityName })
+}
+
+/** Repoint every relation touching one entity onto another in the working list. */
+function repointIncidentRelations(
+  drafts: OperationDraft[],
+  relations: Relation[],
+  fromName: string,
+  toName: string,
+): void {
+  for (const [index, relation] of relations.entries()) {
+    if (relation.from !== fromName && relation.to !== fromName) {
+      continue
+    }
+    drafts.push({ type: "relation.delete", ...relation })
+    const repointed = {
+      from: relation.from === fromName ? toName : relation.from,
+      to: relation.to === fromName ? toName : relation.to,
+      relationType: relation.relationType,
+    }
+    relations[index] = repointed
+    drafts.push({ type: "relation.add", ...repointed })
+  }
+}
+
 /**
  * The drafts of a rename: tombstone the old entity together with its observations
  * (so a later re-creation of the old name cannot revive them) and repoint every
@@ -721,23 +755,8 @@ function renameDrafts(
   newName: string,
   relations: Relation[],
 ): void {
-  for (const content of new Set(entity.observations)) {
-    drafts.push({ type: "observation.delete", entityName: entity.name, content })
-  }
-  drafts.push({ type: "entity.delete", name: entity.name })
-  for (const [index, relation] of relations.entries()) {
-    if (relation.from !== entity.name && relation.to !== entity.name) {
-      continue
-    }
-    drafts.push({ type: "relation.delete", ...relation })
-    const repointed = {
-      from: relation.from === entity.name ? newName : relation.from,
-      to: relation.to === entity.name ? newName : relation.to,
-      relationType: relation.relationType,
-    }
-    relations[index] = repointed
-    drafts.push({ type: "relation.add", ...repointed })
-  }
+  tombstoneEntityDrafts(drafts, entity.name, entity.observations)
+  repointIncidentRelations(drafts, relations, entity.name, newName)
 }
 
 /**
@@ -927,23 +946,8 @@ function planMerge(
     present.add(content)
     added.push(content)
   }
-  for (const [index, relation] of relations.entries()) {
-    if (relation.from !== input.from && relation.to !== input.from) {
-      continue
-    }
-    drafts.push({ type: "relation.delete", ...relation })
-    const repointed = {
-      from: relation.from === input.from ? input.into : relation.from,
-      to: relation.to === input.from ? input.into : relation.to,
-      relationType: relation.relationType,
-    }
-    relations[index] = repointed
-    drafts.push({ type: "relation.add", ...repointed })
-  }
-  for (const content of new Set(from.observations)) {
-    drafts.push({ type: "observation.delete", entityName: input.from, content })
-  }
-  drafts.push({ type: "entity.delete", name: input.from })
+  repointIncidentRelations(drafts, relations, input.from, input.into)
+  tombstoneEntityDrafts(drafts, input.from, from.observations)
   observationAddDrafts(drafts, input.into, added)
   for (const content of new Set(from.observations)) {
     if (added.includes(content) || metadata.get(input.into)?.get(content) === undefined) {
@@ -1853,13 +1857,9 @@ export class MemoryGraph {
         const targets = new Set(deleted)
         const drafts: OperationDraft[] = []
         for (const entity of graph.entities) {
-          if (!targets.has(entity.name)) {
-            continue
+          if (targets.has(entity.name)) {
+            tombstoneEntityDrafts(drafts, entity.name, entity.observations)
           }
-          for (const content of new Set(entity.observations)) {
-            drafts.push({ type: "observation.delete", entityName: entity.name, content })
-          }
-          drafts.push({ type: "entity.delete", name: entity.name })
         }
         for (const relation of graph.relations) {
           if (targets.has(relation.from) || targets.has(relation.to)) {

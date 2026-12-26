@@ -59,7 +59,7 @@ parameter. The default scope keeps the v1 store layout at the root; a non-defaul
   <node>.jsonl                 shards
   <node>-import.jsonl          adoption/import shard
   <node>-restore.jsonl         snapshot restore shard
-  <node>-daemon.jsonl          daemon-authored metadata ops (when a daemon runs)
+  <node>-daemon.jsonl          purge/acknowledgement metadata shard (server, CLI and daemon)
   state/<node>/                checkpoints, export/import markers
   config/                      quotas.json
   blobs/<sha256>               content-addressed attachments

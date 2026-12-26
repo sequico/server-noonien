@@ -8,7 +8,7 @@ export const SHARD_EXTENSION = ".jsonl"
 /**
  * A node id becomes a shard-file stem, so it must be path-safe: a bounded label
  * of letters, digits, dot, underscore and hyphen, starting alphanumeric and never
- * containing `..`. Remote node ids (a `NOONIEND_PEERS` host, a digest summary, an
+ * containing `..`. Remote node ids (a `daemon.peers` host, a digest summary, an
  * `/shards/{node}` path) all pass through here, so no caller can escape the
  * directory with a separator or a parent segment.
  */

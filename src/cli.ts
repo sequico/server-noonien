@@ -972,7 +972,7 @@ interface PrunedImport {
  * only where it is sound, physically drop the surviving tombstones.
  *
  * Without a daemon that is sound only where this node is the directory's only writer
- * (`NOONIEN_GC`), because there is no per-peer knowledge to gate on: a peer that is
+ * (`gc: true`), because there is no per-peer knowledge to gate on: a peer that is
  * offline, or configured but not yet synced, is simply not in the directory and its
  * unsynced write would be lost. Where a daemon owns the directory it holds the knowledge
  * and maintains the shard, so this keeps its view whole — pruning a shadowed operation

@@ -51,7 +51,8 @@ function decodeKeyMaterial(raw: Buffer, source: string): Buffer {
 
 /**
  * Load a 32-byte key from a file (base64, hex or raw bytes), or `keyring:<name>`
- * from the OS keyring (with `NOONIEN_KEYRING_<name>` overriding it), and its `kid`.
+ * from the OS keyring (with `keyring.<name>` or the v1 `NOONIEN_KEYRING_<name>`
+ * migration input overriding it), and its `kid`.
  */
 export function loadSealingKey(path: string, source: NodeJS.ProcessEnv = process.env): SealingKey {
   const env = effectiveEnv(source)

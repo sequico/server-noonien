@@ -109,8 +109,10 @@ tool surface:
   `nooniend` daemon — only IP reachability, over a VPN or a LAN — so several machines share one
   memory with **no shared folder** and **no service to host**. Prefer a folder or a bucket you
   already have? `file` and `s3` work too: the transport is a choice, not a lock-in.
-- **Local-first and offline-friendly.** Every node reads and writes its own shard on disk and keeps
-  a full local replica, so it keeps working offline; the mesh reconverges when the network returns.
+- **Local-first and offline-friendly.** Every node reads and writes its own node-owned shard through
+  the configured backend (local directory by default, bucket on `s3`, or in-process `memory`) and
+  keeps a full replica of the shards it can see, so it keeps working offline; the mesh reconverges
+  when the network returns.
 - **Drop-in for the official server.** The same nine tools, inputs and outputs, so it slots under
   the `memory` server name with no agent changes — plus the extension tools under
   [Tools](#tools), the operations the official nine have no equivalent for.
@@ -374,12 +376,13 @@ wildcard address.
 
 How it behaves:
 
-- **Never authors graph operations.** Each node's MCP server writes graph operations to its own
-  base `<node>.jsonl` (first-start auto-import in `<node>-import`, purge acknowledgements in
-  `<node>-daemon`), and never writes another node's shard; the daemon keeps replicas of the
-  peers' shards and only ever pushes its own shards — the base shard and its one-off `-import`,
-  `-restore` and `-daemon` shards — so the single-writer rule holds. It also restores its own
-  shards from a peer's replica when the local copy is behind.
+- **Never authors graph operations.** The MCP server writes graph operations to its own base
+  `<node>.jsonl` (with first-start auto-import in `<node>-import`), while `<node>-daemon` is the
+  purge/acknowledgement metadata shard written by the server, CLI and daemon; no node writes
+  another node's shard. The daemon keeps replicas of the peers' shards and only ever pushes its own
+  shards — the base shard and its one-off `-import`, `-restore` and `-daemon` shards — so the
+  single-writer rule holds. It also restores its own shards from a peer's replica when the local
+  copy is behind.
 - **Push on change + periodic anti-entropy.** On a local change (`daemon.push`) and every
   `daemon.interval` seconds it compares the per-shard high-water `seq` and moves the delta in
   whichever direction is behind. Operations are idempotent, so delivery may be best-effort — no

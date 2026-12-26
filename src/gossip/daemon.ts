@@ -1142,7 +1142,7 @@ export interface RetireInput {
   /** Seconds of silence after which a peer is retired; `0` never retires. */
   readonly forgetAfterMs: number
   /**
-   * Node ids whose writes are forfeited (`NOONIEND_REVOKED` / `_DEPARTED`). Their author
+   * Node ids whose writes are forfeited (`daemon.revoked` / `daemon.departed`). Their author
    * entries are dropped before the frontier is judged — see {@link withoutForfeited} —
    * or a forfeited node would make every other peer look unaccounted and blanket the mesh.
    */

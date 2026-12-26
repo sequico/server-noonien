@@ -175,9 +175,10 @@ The full reference with every option, result shape and example is
 
 ## Sharing one memory across machines
 
-The MCP server always reads and writes its own shard (`<node>.jsonl`) on the
-local disk and folds every shard it can see. The transport only decides how
-shards reach other machines.
+The MCP server always reads and writes its own shard (`<node>.jsonl`) through
+the configured store backend (local directory by default, `s3` bucket or
+in-process `memory`) and folds every shard it can see. The transport only
+decides how shards reach other machines.
 
 ### Peer to peer with `nooniend`
 

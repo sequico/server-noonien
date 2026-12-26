@@ -103,67 +103,69 @@ export interface GossipConfig {
 }
 
 /**
- * Resolve the gossip configuration from the environment.
+ * Resolve the daemon configuration from the resolved v2 settings fields.
  *
- * The daemon replicates a **directory**, so `NOONIEN_BACKEND` must be `file` (its
+ * The daemon replicates a **directory**, so `backend` must be `file` (its
  * default): `memory` and `s3` are refused rather than silently replicating a local
  * folder the server never uses.
  *
- * - `NOONIEND_LISTEN` — `host:port` to bind, default `0.0.0.0:49778`.
- * - `NOONIEND_ADVERTISE` — `host:port` this node advertises, default from
+ * - `daemon.listen` — `host:port` to bind, default `0.0.0.0:49778`.
+ * - `daemon.advertise` — `host:port` this node advertises, default from
  *   the listen host (or the hostname when the bind is a wildcard).
- * - `NOONIEND_PEERS` — static seed list, `node@host:port` or `host:port`.
- * - `NOONIEND_DNS_SRV` — domain whose `_nooniend._tcp` SRV records
+ * - `daemon.peers` — static seed list, `node@host:port` or `host:port`.
+ * - `daemon.dnsSrv` — domain whose `_nooniend._tcp` SRV records
  *   are the seeds.
- * - `NOONIEND_TAILSCALE` — discover seeds from `tailscale status`.
- * - `NOONIEND_DISCOVER_INTERVAL` — seconds between discovery refreshes (default 300;
+ * - `daemon.tailscale` — discover seeds from `tailscale status`.
+ * - `daemon.discoverInterval` — seconds between discovery refreshes (default 300;
  *   `0` reads the discovery sources once at startup). A refresh only adds candidates;
  *   a candidate is adopted once it answers `/info`.
- * - `NOONIEND_INTERVAL` — anti-entropy period in seconds (default 30).
- * - `NOONIEND_SUSPECT_AFTER` / `_DEAD_AFTER` — failed exchanges that mark
+ * - `daemon.interval` — anti-entropy period in seconds (default 30).
+ * - `daemon.suspectAfter` / `daemon.deadAfter` — failed exchanges that mark
  *   a peer suspect (3) and dead (6).
- * - `NOONIEND_DEAD_RETRY` — seconds a dead peer is left alone before it is
+ * - `daemon.deadRetry` — seconds a dead peer is left alone before it is
  *   probed again (default 300).
- * - `NOONIEND_MEMBERSHIP_TTL` — seconds a dead peer is kept before it is
+ * - `daemon.membershipTtl` — seconds a dead peer is kept before it is
  *   forgotten entirely (default 604800, one week).
- * - `NOONIEND_REVOKED` — comma-separated node ids refused on every route
+ * - `daemon.revoked` — node ids refused on every route
  *   (a revoked peer's certificate is rejected; the daemon does not sync with it).
- * - `NOONIEND_FANOUT` — peers contacted per round; `0` (default) is every
+ * - `daemon.fanout` — peers contacted per round; `0` (default) is every
  *   contactable peer, above it a random subset of that size (the adaptive
  *   topology).
- * - `NOONIEND_DIGEST_MIN_SHARDS` — shard count at or above which the
+ * - `daemon.digestMinShards` — shard count at or above which the
  *   compact digest replaces the full shard list (default 32; `0` always uses the
  *   digest when the peer supports it).
- * - `NOONIEND_CHANNELS` — gossip membership on its own channel instead of
+ * - `daemon.channels` — gossip membership on its own channel instead of
  *   piggybacking the peer list on every data exchange (default off).
- * - `NOONIEND_RELAY` — comma-separated node ids of a relay / super-peer
+ * - `daemon.relay` — node ids of a relay / super-peer
  *   that every node always samples.
- * - `NOONIEND_GC` — collect the local shard: prune the operations a later one
+ * - `daemon.gc` — collect the local shard: prune the operations a later one
  *   shadows and drop a tombstone once no peer off the mesh could hold an unseen
  *   operation on its element, so a deletion becomes physical (default on; with no
  *   peers it is immediate). Only the authored shard is rewritten; peers adopt it
  *   through the compaction generation.
- * - `NOONIEND_DEPARTED` — comma-separated node ids explicitly departed: their
+ * - `daemon.departed` — node ids explicitly departed: their
  *   replica is discarded, they are refused on every route and they stop blocking
  *   collection. A node that is merely absent keeps blocking it, because it may be
  *   alive off-mesh with valid unsent writes.
- * - `NOONIEND_FORGET_AFTER` — seconds of silence after which a retained peer is
+ * - `daemon.forgetAfter` — seconds of silence after which a retained peer is
  *   **retired** (default 180 days; `0` never). Retirement is semantically invisible:
  *   an accounted peer's frontier is merged into the durable *retired frontier* (the
  *   same per-element decisions, one map bounded by the shards this node holds) and an
  *   unaccounted peer leaves a durable *blanket*. Nothing is forfeited — that stays
- *   `NOONIEND_DEPARTED` — so this only bounds the metadata the gate depends on.
- * - `NOONIEND_HOOK_URL` — `http(s)` URL POSTed with `{ node, watermark, scope? }` when the
+ *   `daemon.departed` — so this only bounds the metadata the gate depends on.
+ * - `daemon.hookUrl` — `http(s)` URL POSTed with `{ node, watermark, scope? }` when the
  *   stable watermark advances, so a listener learns a peer wrote something (best effort;
  *   `scope` is included for non-default scopes).
- * - `NOONIEND_TLS_CERT` / `_KEY` / `_CA` / `_REQUIRE_CLIENT` — enable TLS;
+ * - `daemon.tls.cert` / `key` / `ca` / `requireClient` — enable TLS;
  *   a client certificate is required by default (mTLS).
+ *
+ * V1 environment names are migration inputs only (see docs/configuration-env.md).
  */
 export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): GossipConfig {
   const env = effectiveEnv(source)
   const base = loadConfig(env)
   // The daemon replicates a **directory**: it has no object-store backend, so with
-  // `NOONIEN_BACKEND=s3` (or `memory`) it would replicate a local folder the server
+  // `backend: "s3"` (or `"memory"`) it would replicate a local folder the server
   // never uses — doing nothing, silently, with no watchful eye on it. Refuse instead.
   if (base.backend !== "file") {
     throw new Error(
@@ -290,7 +292,7 @@ function parseDaemonScopes(value: string | undefined, fallback: string): readonl
 }
 
 /**
- * The address this node tells peers to dial: `NOONIEND_ADVERTISE`, or the bound host
+ * The address this node tells peers to dial: `daemon.advertise`, or the bound host
  * and port. Peers dial the advertised address, not the bound one, so a deliberate
  * mismatch (a proxy or a NAT forward) is legal but a typo partitions the mesh — say it
  * loudly instead of discovering it as a silent absence. A value no peer could accept is

@@ -181,7 +181,7 @@ export function exceedsLocal(frontier: Frontier, local: Frontier): boolean {
 }
 
 /**
- * Drop the authors whose writes are forfeited — `NOONIEND_REVOKED` / `NOONIEND_DEPARTED`.
+ * Drop the authors whose writes are forfeited — `daemon.revoked` / `daemon.departed`.
  *
  * A forfeited node is refused on every route and its shard is never pulled again, so no
  * operation it authored can reach this node after the forfeit. Its author entry, however,
@@ -192,7 +192,7 @@ export function exceedsLocal(frontier: Frontier, local: Frontier): boolean {
  *
  * A *revoked* node keeps its replica here, so its operations that we already hold still keep
  * their elements frozen through the fold (the plan will not drop a tombstone whose
- * competitor survives) — that one is `NOONIEND_DEPARTED`'s job, which discards it.
+ * competitor survives) — that one is `daemon.departed`'s job, which discards it.
  */
 export function withoutForfeited(frontier: Frontier, forfeited: ReadonlySet<string>): Frontier {
   if (![...frontier.keys()].some((author) => forfeited.has(author))) {

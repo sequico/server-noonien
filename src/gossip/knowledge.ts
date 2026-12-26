@@ -455,7 +455,7 @@ export class PeerKnowledge {
 
   /**
    * Drop everything a node left behind: its live record **and** its blanket. This is
-   * the explicit departure (`NOONIEND_REVOKED` / `NOONIEND_DEPARTED`), the one place
+   * the explicit departure (`daemon.revoked` / `daemon.departed`), the one place
    * an operator accepts that the node's writes are expendable. The retired frontier is
    * deliberately not touched — see {@link retire}.
    */

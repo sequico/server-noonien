@@ -16,9 +16,9 @@ export const SETTINGS_VERSION = 2
 
 /**
  * One structured JSON file (`~/.config/noonien/config.json` or
- * `$NOONIEN_CONFIG_FILE`) is the single runtime settings source. v2 environment
- * variables are not read as settings; recognised v1 variables are accepted only
- * as migration inputs by {@link migrateLegacySettings}.
+ * `$NOONIEN_CONFIG_FILE`) is the single runtime settings source. Environment
+ * variables are not read as runtime settings; recognised v1 variables are
+ * accepted only as migration inputs by {@link migrateLegacySettings}.
  */
 type ConfigKind = "string" | "number" | "boolean" | "stringList" | "stringOrList" | "toggle"
 

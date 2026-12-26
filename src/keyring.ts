@@ -7,10 +7,10 @@ import { KEYRING_ENV_PREFIX } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
 /**
- * Read a named secret from the OS keyring, with `NOONIEN_KEYRING_<name>` as
- * the environment override (CI, containers and tests without a keyring daemon).
- * On Linux the keyring is read through `secret-tool` (libsecret) with service
- * `noonien` and account `<name>`.
+ * Read a named secret from the OS keyring, with `keyring.<name>` (or the v1
+ * `NOONIEN_KEYRING_<name>` migration input) as the environment override (CI,
+ * containers and tests without a keyring daemon). On Linux the keyring is read
+ * through `secret-tool` (libsecret) with service `noonien` and account `<name>`.
  */
 export function readKeyringSecret(name: string, source: NodeJS.ProcessEnv = process.env): string {
   const env = effectiveEnv(source)

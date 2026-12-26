@@ -37,7 +37,7 @@ export interface Config {
   readonly compactBytes: number
   /**
    * True when the operator declares this directory written by this node alone
-   * (`NOONIEN_GC`): the promise that makes a physical collection without a daemon
+   * (`gc: true`): the promise that makes a physical collection without a daemon
    * sound. Nothing in the directory can prove it — see {@link collectionDecision}.
    */
   readonly collect: boolean
@@ -46,27 +46,29 @@ export interface Config {
 }
 
 /**
- * Resolve configuration from the environment.
+ * Resolve the v2 settings fields through the resolved environment map.
  *
- * - `NOONIEN_BACKEND` — `file` (default), `memory` or `s3`.
- * - `NOONIEN_DIR` — shard directory, default `~/.noonien` (file backend).
- * - `NOONIEN_NODE_ID` — this node's shard name, default the hostname.
- * - `NOONIEN_S3_BUCKET` — bucket (required for the s3 backend).
- * - `NOONIEN_S3_PREFIX` — key prefix for the shards.
- * - `NOONIEN_S3_REGION` — region, default `us-east-1`.
- * - `NOONIEN_S3_ENDPOINT` — custom endpoint (MinIO, R2, ...).
- * - `NOONIEN_S3_FORCE_PATH_STYLE` — path-style requests (default: on when an
- *   endpoint is set, off otherwise).
- * - `NOONIEN_COMPACT_AFTER` — run the online maintenance after this many appended
+ * - `backend` — `file` (default), `memory` or `s3`.
+ * - `dir` — shard directory, default `~/.noonien` (file backend).
+ * - `nodeId` — this node's shard name, default the hostname.
+ * - `s3.bucket` — bucket (required for the s3 backend).
+ * - `s3.prefix` — key prefix for the shards.
+ * - `s3.region` — region, default `us-east-1`.
+ * - `s3.endpoint` — custom endpoint (MinIO, R2, ...).
+ * - `s3.forcePathStyle` — path-style requests (default: on when an endpoint is
+ *   set, off otherwise).
+ * - `compactAfter` — run the online maintenance after this many appended
  *   operations (default 1000; 0 disables): compact the local shard and, when
  *   collection is allowed, physically drop its tombstones.
- * - `NOONIEN_COMPACT_BYTES` — run it once the shard this node authors has grown by this
+ * - `compactBytes` — run it once the shard this node authors has grown by this
  *   many bytes since the last pass (default 8388608, 8 MiB; 0 disables). A count of
  *   operations cannot see size: one observation can weigh as much as a thousand.
- * - `NOONIEN_GC` — declare this directory written by this node alone, which is the
+ * - `gc` — declare this directory written by this node alone, which is the
  *   only thing that makes a physical collection **without a daemon** sound (default
  *   off: prune only). It has no effect where a daemon owns the directory — the daemon
  *   holds the peer knowledge and collects.
+ *
+ * V1 environment names are migration inputs only (see docs/configuration-env.md).
  */
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const env = effectiveEnv(source)
@@ -183,7 +185,7 @@ export interface CollectionDecision {
  * - a directory this node is the **only** writer of. That cannot be read off the
  *   directory — a peer that is offline, or configured but not yet synced, is simply not
  *   there to be seen, and a collection would lose its unsynced write — so it is a
- *   **promise by the operator** (`NOONIEN_GC=true`), never an inference.
+ *   **promise by the operator** (`gc: true`), never an inference.
  *
  * Everything else keeps the tombstones and prunes the shadowed operations. Where a
  * daemon owns the directory it holds the knowledge and decides, and it is the only

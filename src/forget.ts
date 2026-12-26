@@ -743,7 +743,7 @@ export async function forgetStatusFor(
 
 /**
  * F18 active retention: purge facts whose TTL has passed when
- * NOONIEN_RETENTION=enforce. Idempotent across nodes: a fact already covered by
+ * `retention: "enforce"`. Idempotent across nodes: a fact already covered by
  * an existing marker digest is skipped.
  */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: retention plans and applies every expired fact

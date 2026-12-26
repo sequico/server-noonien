@@ -62,7 +62,7 @@ export function warn(message: string): void {
 
 /**
  * Structured log line (F7): one JSON object per line on stderr when
- * `NOONIEN_LOG=json`, otherwise the regular diagnostic line. Never stdout,
+ * `log: "json"`, otherwise the regular diagnostic line. Never stdout,
  * which is the MCP protocol on stdio.
  */
 export function logStructured(

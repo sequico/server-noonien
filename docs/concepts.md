@@ -131,7 +131,7 @@ Each scope has a directory (or S3 prefix):
   <node>.jsonl                 own append-only shard
   <node>-import.jsonl          import/adoption shard
   <node>-restore.jsonl         snapshot restore shard
-  <node>-daemon.jsonl          daemon-authored metadata ops
+  <node>-daemon.jsonl          purge/acknowledgement metadata shard (server, CLI and daemon)
   state/<node>/                checkpoint, export/import markers
   config/                      quotas.json
   blobs/<sha256>               content-addressed attachments

@@ -438,11 +438,12 @@ Usage:
 
 Replicates this node's shard directory peer to peer over HTTP/1.1 JSON with an
 NDJSON operations stream. It never authors graph operations: the MCP server
-writes graph operations to its own base <node>.jsonl (first-start auto-import
-in <node>-import and purge acknowledgements in <node>-daemon) and never writes
-another node's shard; the daemon keeps replicas of peers' shards, pushes only
-its own shards (base plus -import, -restore and -daemon variants), and
-restores its own lost shards from a peer.
+writes graph operations to its own base <node>.jsonl (with first-start
+auto-import in <node>-import), the server, CLI and daemon write
+purge/acknowledgement metadata to <node>-daemon, and no node writes another
+node's shard; the daemon keeps replicas of peers' shards, pushes only its own
+shards (base plus -import, -restore and -daemon variants), and restores its own
+lost shards from a peer.
 Configuration is read from the one versioned JSON settings file (daemon
 section; version: 2, see docs/configuration.md); v1 NOONIEND_* environment
 variables are migration inputs only and are ignored once the v2 JSON exists.

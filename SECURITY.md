@@ -49,7 +49,7 @@ The package spawns external processes only through `execFile`, never a shell:
 - `nooniend` runs `tailscale status --json` in `src/gossip/bootstrap.ts` when the operator sets
   `NOONIEND_TAILSCALE=true` (off by default), with constant arguments.
 - Keyring lookups run `secret-tool lookup service noonien account <name>` (`src/keyring.ts`) only
-  when an operator-configured keyring entry or event secret uses `keyring:<name>`; the account name
+  when an operator-configured keyring entry uses `keyring:<name>`; the account name
   comes from operator configuration, never from tool input or a peer, and reaches `execFile` as a
   single argument with no shell expansion.
 
@@ -62,15 +62,13 @@ trust report for the listing): that is the capability, not a vulnerability.
 
 - **Node 24 or later** is supported (`engines.node >= 24`); the development and CI baseline is Node 26.
 - The stdio server and CLI are local processes under the host's operating-system permissions.
-- The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/profile`, `/admin/reload`, `/blobs`,
-  `/ui`) is off by default and binds loopback; exposing it requires authentication
-  (`NOONIEN_AUTH=bearer|oauth|hybrid`),
-  explicit allowed origins, and TLS when non-loopback. Tokens and OAuth scopes authorize
-  `memory:read`, `memory:write` and `memory:admin`; tool profiles only narrow the tools the
-  scopes already allow. Refused tool calls and authentication failures are logged structurally.
-- The local viewer is read-only unless an explicit admin token or `memory:admin` scope is present;
-  non-loopback binds require a token plus TLS or a trusted TLS-terminating proxy, reject foreign
-  browser origins and send a strict CSP without CORS headers.
+- The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/reload`) is off by default and binds
+  loopback; exposing it requires bearer authentication (`auth.mode = "bearer"`), explicit allowed
+  origins, and TLS when non-loopback. Bearer tokens authorize `memory:read`, `memory:write` and
+  `memory:admin`; tool profiles only narrow the tools the scopes already allow. Refused tool calls
+  and authentication failures are logged structurally. Non-loopback authenticated binds require TLS
+  or an explicit trusted TLS-terminating proxy; foreign browser origins and foreign Host headers
+  are refused, and no CORS headers are sent.
 
 ## Encryption at rest and TLS
 
@@ -91,9 +89,9 @@ trust report for the listing): that is the capability, not a vulnerability.
 `noonien forget` erases covered operations from authored shards, checkpoints, quarantine and
 unreferenced blobs and records opaque digests/markers/acks; the purge view hides covered content in
 every read, search, export and doctor surface even before replicas are replaced. Erasure cannot
-reach copies already exported outside the store, revoked or unreachable nodes, or content delivered
-to an external webhook with `payload: "content"`; completion is certified only by acknowledgements
-from reachable replicas and blob-absence acks. Exported snapshot paths are reported as warnings.
+reach copies already exported outside the store, or revoked or unreachable nodes; completion is
+certified only by acknowledgements from reachable replicas and blob-absence acks. Exported snapshot
+paths are reported as warnings.
 
 ## Supported versions
 

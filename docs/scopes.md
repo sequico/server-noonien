@@ -2,20 +2,25 @@
 
 ## At a glance
 
-- A **scope** is a partition of the mesh chosen by deployment (`NOONIEN_SCOPE`),
-  never by a tool parameter.
+- A **scope** is a partition of the mesh chosen by deployment (the `scope`
+  setting), never by a tool parameter.
 - `default` keeps shards at the store root; a named scope lives under
   `scopes/<name>/` with its own shards, state, config, blobs, quarantine and
   daemon knowledge.
 - **Non-default scopes require mTLS** and a certificate URI SAN grant
   (`urn:noonien:scope:<name>` or `noonien://scope/<name>`); no grant means
   `default` only. Plain HTTP serves only `default`.
-- A daemon serves the scopes listed in `NOONIEND_SCOPES`; every route except
+- A daemon serves the scopes listed in `daemon.scopes`; every route except
   `/info` accepts `?scope=<name>` (malformed `400`, ungranted/unserved `403`).
-- `NOONIEN_KEY_FILE` seals the whole store at rest with AES-256-GCM; sealed data
+- `keyFile` seals the whole store at rest with AES-256-GCM; sealed data
   is authenticated against its key and location, a wrong key or swapped value
   fails loudly and plaintext is refused (legacy v1 sealed records still decrypt).
   `noonien reseal` rotates it and can convert a plaintext store.
+
+Every environment variable shown in this guide is a first-start migration input
+for the matching `config.json` field (`scope`, `dir`, `nodeId`, `keyFile`,
+`daemon.scopes`, `daemon.tls.*`); once `config.json` exists, edit those fields
+instead (see [Configuration](configuration.md)).
 
 ```sh
 # Client/server in the "team" scope, daemon serving both scopes
@@ -29,7 +34,7 @@ NOONIEN_SCOPE=team noonien upgrade
 
 ## Scope behavior
 
-A scope is a partition of the mesh selected by deployment (`NOONIEN_SCOPE`), never by a tool
+A scope is a partition of the mesh selected by deployment (`scope` setting), never by a tool
 parameter. The default scope keeps the v1 store layout at the root; a non-default scope lives under
 `scopes/<name>/`.
 
@@ -37,7 +42,7 @@ parameter. The default scope keeps the v1 store layout at the root; a non-defaul
   daemon knowledge, digest, watermark and collection gate.
 - Scopes require mTLS for replication: a certificate's URI SAN grants (`urn:noonien:scope:<name>`
   or `noonien://scope/<name>`); no grant means `default` only. Plain HTTP serves only `default`.
-- `NOONIEND_SCOPES` lists the scopes a daemon serves and replicates. The daemon advertises the
+- `daemon.scopes` lists the scopes a daemon serves and replicates. The daemon advertises the
   additive capabilities `digest`, `v2`, `scopes`, `coverage`, `sync-view`, `snapshots` and `blobs`;
   every route except `/info` takes an optional `?scope=<name>` parameter (malformed `400`, ungranted
   or unserved `403`, each naming the scope).
@@ -55,7 +60,7 @@ parameter. The default scope keeps the v1 store layout at the root; a non-defaul
   blobs/<sha256>               content-addressed attachments
   blobs/meta/<sha256>.json     MIME/name sidecar
   quarantine/                  repaired corrupt lines
-  .nooniend-peers.json         daemon peer knowledge (file backend; sealed when NOONIEN_KEY_FILE is set)
+  .nooniend-peers.json         daemon peer knowledge (file backend; sealed when keyFile is set)
 ```
 
 `<scope dir>` is the store root for `default`, `scopes/<name>/` otherwise; on `s3` the keys sit
@@ -63,16 +68,16 @@ under the configured prefix and the same layout.
 
 ## Upgrade and encryption
 
-`noonien upgrade [--check]` validates the layout, refuses a live writer via the exclusive store lock
-on `file`, and creates the scope container when configured; no shard moves are needed and existing
-markers are preserved. Without `--check` it also writes the default structured configuration file
-when none exists (see [`configuration.md`](configuration.md)).
+`noonien upgrade [--check]` validates the layout and creates the scope container when configured;
+without `--check` it refuses a live writer via the exclusive store lock on `file` and writes the
+default structured configuration file when none exists; no shard moves are needed and existing
+markers are preserved (see [`configuration.md`](configuration.md)).
 
-`NOONIEN_KEY_FILE` enables AES-256-GCM sealing at rest for shards and objects (including checkpoints,
+`keyFile` enables AES-256-GCM sealing at rest for shards and objects (including checkpoints,
 state, config, blobs, quarantine and the daemon's `.nooniend-peers.json`). Authenticated context
 binds ciphertext to the key, its location and its scope, so moving sealed data between scopes is
 refused. The key comes from that
-file (base64, hex or 32 raw bytes) or from the OS keyring with `NOONIEN_KEY_FILE=keyring:<name>`
+file (base64, hex or 32 raw bytes) or from the OS keyring with `keyFile: "keyring:<name>"`
 (resolved through `secret-tool` under service `noonien`, account `<name>`, or the
 `NOONIEN_KEYRING_<name>` environment override). A wrong key fails loudly and never falls back to
 plaintext. A sealed shared area requires every writer to be v2; a node-local sealed store behind
@@ -95,9 +100,10 @@ with a certificate whose CN is not. Scope grants come from URI SANs
 `NOONIEND_TLS_CIPHERS` and the HTTP equivalents are validated at load. A certificate expiring within
 30 days logs a warning and the `noonien_gossip_cert_expiry_seconds` gauge reports the remaining time.
 
-`noonien upgrade` is idempotent: it validates shards, one-off shard ownership, state/config
-directories and scope containers, creates the `scopes/` container when a non-default scope is
-configured, and refuses while a shared store lock is held (`file` backend) or a live writer exists.
+`noonien upgrade` is idempotent: it validates safe shard names (including one-off shards),
+state/config/blob/quarantine objects and scope containers, creates the `scopes/` container when a
+non-default scope is configured, and (without `--check`) refuses while a shared store lock is held
+(`file` backend) or a live writer exists.
 No marker or derived file is dropped, so a v1 store upgraded in place keeps its checkpoint, import
 marker and export marker. A legacy directory needs no shard move because the default scope
 remains at the store root.

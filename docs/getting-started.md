@@ -88,12 +88,15 @@ settings > defaults. On the first v2 start an unversioned v1 config file and
 recognised v1 `NOONIEN_*`/`NOONIEND_*` setting environment variables (like the
 client snippet above) are migrated automatically into the JSON file with a
 `.v1.bak` backup and mode `0600`; afterwards those variables are ignored and
-reported by `status`/`doctor`.
+reported by `status`/`doctor`. The environment examples below therefore work as
+first-start migration inputs; on an existing v2 install put the same values in
+`config.json` (see [`configuration.md`](configuration.md)) or use CLI flags
+where the command supports them.
 
 ### Streamable HTTP
 
 ```sh
-NOONIEN_PROFILE=full server-noonien --transport streamable-http
+server-noonien --profile full --transport streamable-http
 # memory MCP server listening on http://127.0.0.1:3001/mcp
 ```
 
@@ -177,8 +180,9 @@ shards reach other machines.
 ### Peer to peer with `nooniend`
 
 Recommended when machines have no shared folder. Each machine runs one daemon
-with the same `NOONIEN_DIR` and unique `NOONIEN_NODE_ID` as its server, plus one
-discovery source:
+with the same store `dir` and unique `nodeId` as its server, plus one discovery
+source (shown below as first-start migration environment variables; in
+`config.json` these are `daemon.tailscale`, `daemon.peers`, etc.):
 
 ```sh
 # On every machine, with Tailscale installed (node1 is this machine; give each
@@ -249,9 +253,9 @@ cannot know whether an absent peer holds unsynced writes. See
 
 ### Scopes
 
-`NOONIEN_SCOPE` selects an isolated partition (`default` keeps the legacy root
+The `scope` setting selects an isolated partition (`default` keeps the legacy root
 layout; other scopes live under `scopes/<name>/`). The daemon serves
-`NOONIEND_SCOPES` and non-default scopes require mTLS certificate URI SAN
+`daemon.scopes` and non-default scopes require mTLS certificate URI SAN
 grants. Use scopes to isolate projects or teams without running separate meshes.
 See [Scopes and deployment](scopes.md).
 

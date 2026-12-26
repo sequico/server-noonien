@@ -62,6 +62,8 @@ function spawnDaemon(nodeId, directory, listen, peers) {
   const child = spawn(process.execPath, [bin], {
     env: {
       ...process.env,
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_BACKEND: "file",
       NOONIEN_DIR: directory,
       NOONIEN_NODE_ID: nodeId,
       XDG_CONFIG_HOME: join(directory, ".config"),
@@ -171,6 +173,8 @@ async function runIteration(index) {
   const { portA, portB } = await allocatePorts()
   const baseEnv = {
     ...process.env,
+    NOONIEN_CONFIG_FILE: "",
+    NOONIEN_BACKEND: "file",
     NOONIEND_INTERVAL: "1",
     NOONIEND_PUSH: "true",
     NOONIEND_DISCOVER_INTERVAL: "0",

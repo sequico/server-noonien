@@ -14,6 +14,11 @@ auth: the MCP client already runs the process under the local user account.
 | Exact tool list                 | `NOONIEN_PROFILE=custom NOONIEN_TOOLS=read_graph,noonien_find`               |
 | Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                         |
 
+The v1 environment names in the table are migration inputs only: on the first v2
+start they are written to the JSON settings file (`auth.*`, `profile`, `tools`,
+`http.*`) and ignored afterwards. On an existing v2 install, set the matching
+JSON fields or use `server-noonien --profile/--tools`.
+
 - **Scopes authorize, profiles expose.** Effective tools are
   `tools(profile) ∩ tools(token.scopes)`.
 - **Three scopes**: `memory:read` (read tools, resources, metrics), `memory:write`
@@ -97,17 +102,18 @@ A profile selects which tools the server exposes; scopes authorize. The effectiv
 - `full` (default): every registered tool.
 - `read-only`: read tools, resources and subscriptions; every write tool is absent from
   `tools/list` and refused on `tools/call`.
-- `custom`: the names in `NOONIEN_TOOLS` (comma separated).
+- `custom`: the names in the `tools` setting (array).
 
 ```json
 { "profile": "custom", "tools": ["read_graph", "search_nodes", "noonien_find"] }
 ```
 
-`--profile` and `NOONIEN_PROFILE` choose the deployment profile. `POST /admin/reload`
-(`memory:admin`) or `SIGHUP` re-reads the configuration file and reapplies the reloadable subset
-— profile, limits and hygiene, HTTP auth/origin policy and runtime policy — emitting
-`notifications/tools/list_changed` to open sessions, as described in
-[`configuration.md`](configuration.md). A deprecated 1.x extension name in
-`NOONIEN_TOOLS` or a custom profile resolves to its grouped tool (`find_nodes` → `noonien_find`,
+The `profile` and `tools` JSON settings choose the deployment profile; `--profile` and `--tools`
+override them on `server-noonien`, and the v1 `NOONIEN_PROFILE`/`NOONIEN_TOOLS` variables are
+migration inputs only. `POST /admin/reload` (`memory:admin`) or `SIGHUP` re-reads the
+configuration file and reapplies the reloadable subset — profile, limits and hygiene, HTTP
+auth/origin policy and runtime policy — emitting `notifications/tools/list_changed` to open
+sessions, as described in [`configuration.md`](configuration.md). A deprecated 1.x extension name
+in a custom profile resolves to its grouped tool (`find_nodes` → `noonien_find`,
 `update_entities` → `noonien_edit`). Deprecated alias calls are never listed and obey the same
 read/write classification as their group.

@@ -81,7 +81,11 @@ for (let index = 0; index < iterations && Date.now() < deadline; index += 1) {
 
 let httpRan = 0
 const handle = await httpModule.startHttpServer({
-  env: { ["NOONIEN_BACKEND"]: "memory", ["NOONIEN_NODE_ID"]: "fuzz" },
+  env: {
+    ["NOONIEN_CONFIG_FILE"]: "",
+    ["NOONIEN_BACKEND"]: "memory",
+    ["NOONIEN_NODE_ID"]: "fuzz",
+  },
   host: "127.0.0.1",
   port: 0,
 })

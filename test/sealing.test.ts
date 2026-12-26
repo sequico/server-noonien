@@ -10,6 +10,7 @@ import { MemoryGraph } from "../src/graph/graph.js"
 import { loadSealingKey, openText, SealedBackend, sealShardText, sealText } from "../src/sealing.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
+import { MemoryBackend } from "../src/sync/memory.js"
 import { createTempDirectory } from "./support/tmp.js"
 
 const directories: string[] = []
@@ -94,6 +95,24 @@ describe("F13 encryption at rest", () => {
     await raw.putObject("blobs/shared", stored.bytes, undefined)
     const defaultScope = new SealedBackend(raw, key)
     await expect(defaultScope.getObject("blobs/shared")).rejects.toThrow(/cannot be decrypted/)
+  })
+
+  it("reseals the sealed scope container marker", async () => {
+    const directory = await tempDirectory()
+    const oldKey = loadSealingKey(await keyFile(directory, "scope-old.txt", "a"))
+    const newKey = loadSealingKey(await keyFile(directory, "scope-new.txt", "b"))
+    const raw = new MemoryBackend()
+    const alpha = new SealedBackend(raw.scoped("alpha"), oldKey, { scope: "alpha" })
+    await alpha.putObject(".keep", "", undefined)
+    expect(await raw.getObject("scopes/alpha/.keep")).toBeDefined()
+    expect(await alpha.reseal(newKey)).toEqual({ shards: 0, objects: 1 })
+    expect(
+      await new SealedBackend(raw.scoped("alpha"), oldKey, { scope: "alpha" }).getObject(".keep"),
+    ).rejects.toThrow(/wrong key/)
+    const rotated = await new SealedBackend(raw.scoped("alpha"), newKey, {
+      scope: "alpha",
+    }).getObject(".keep")
+    expect(rotated?.bytes).toEqual(new Uint8Array())
   })
 
   it("encrypts binary objects, checkpoints and replica reads, and reseals idempotently", async () => {

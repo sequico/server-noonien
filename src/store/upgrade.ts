@@ -9,6 +9,7 @@ import { createRootBackend, loadConfig } from "../config.js"
 import { isNotFound } from "../errors.js"
 import { assertLayoutKey, DEFAULT_SCOPE } from "../layout.js"
 import { scopeDirectory } from "../paths.js"
+import { loadSealingKey, SealedBackend } from "../sealing.js"
 import { configFilePath, DEFAULT_CONFIG_TEMPLATE, effectiveEnv } from "../settings.js"
 import { assertShardName, ObjectChangedError, SHARD_EXTENSION } from "../sync/backend.js"
 import { acquireStoreLock, type StoreLock } from "./lock.js"
@@ -80,6 +81,11 @@ export async function upgradeStore(
     for (const object of configObjects) {
       assertLayoutKey(object.key)
     }
+    for (const prefix of ["blobs/", "quarantine/"] as const) {
+      for (const object of await scopeBackend.listObjects(prefix)) {
+        assertLayoutKey(object.key)
+      }
+    }
     if (config.scope !== DEFAULT_SCOPE) {
       if (config.backend === "file") {
         let exists = true
@@ -96,12 +102,18 @@ export async function upgradeStore(
           created.push(`scopes/${config.scope}/`)
         }
       } else if (config.backend === "s3") {
-        const key = `scopes/${config.scope}/.keep`
-        const existing = await root.statObject(key)
+        const container = root.scoped(config.scope)
+        const existing = await container.statObject(".keep")
         if (existing === undefined) {
           if (!check) {
+            const writer =
+              config.keyFile === undefined
+                ? container
+                : new SealedBackend(container, loadSealingKey(config.keyFile, env), {
+                    scope: config.scope,
+                  })
             try {
-              await root.putObject(key, "", undefined)
+              await writer.putObject(".keep", "", undefined)
               created.push(`scopes/${config.scope}/`)
             } catch (error) {
               if (!(error instanceof ObjectChangedError)) {

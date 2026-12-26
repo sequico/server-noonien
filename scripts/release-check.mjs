@@ -69,7 +69,18 @@ function registeredTools() {
   ].join("\n")}\n`
   let output
   try {
-    output = execFileSync("node", [bin], { input, encoding: "utf8", timeout: 30_000 })
+    output = execFileSync("node", [bin], {
+      input,
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...process.env,
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "release-check",
+        NOONIEN_PROFILE: "full",
+      },
+    })
   } catch (error) {
     fail(`the built server did not answer (run npm run build first): ${String(error)}`)
   }
@@ -176,9 +187,9 @@ const bins = Object.values(pkg.bin ?? {})
 if (bins.length === 0) {
   fail("package.json declares no bin")
 }
-for (const target of bins) {
-  if (!files.has(target)) {
-    fail(`the tarball is missing the bin target ${target}`)
+for (const required of ["package.json", "README.md", "LICENSE", "NOTICE", ...bins]) {
+  if (!files.has(required)) {
+    fail(`the server-noonien tarball is missing ${required}`)
   }
 }
 

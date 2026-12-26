@@ -96,8 +96,9 @@ cleanup operations are allowed. `memory://quota` and `noonien quota [--json]` sh
   rewrite) and rewrites authored shards with a new compaction generation; `--pull-replicas`
   re-pulls corrupt foreign replicas explicitly with the daemon TLS configuration without ever
   rewriting them locally.
-- `noonien doctor [--json]` is read-only and reports corrupt locations, orphan relations, unmoved
-  shards, checkpoint status, hygiene findings and warnings.
+- `noonien doctor [--json]` is read-only and reports corrupt locations, orphan relations,
+  incomplete transactions, idempotency conflicts, unmoved shards, checkpoint status, hygiene
+  findings and warnings; it exits `1` on any defect.
 
 ## Revert, sessions and audit
 

@@ -5,6 +5,12 @@ recipe starts with the goal and the commands or tool calls; the reference for
 every option is in [MCP tools and resources](mcp-tools.md) and
 [CLI reference](cli.md).
 
+Environment-variable examples below use v1 setting names as migration inputs:
+on the first v2 start they are written to `config.json` and ignored afterwards,
+so on an existing v2 install set the matching JSON fields (`dir`, `nodeId`,
+`scope`, `auth.*`, `http.*`, `daemon.*`; see
+[Configuration](configuration.md)) or pass CLI flags where supported.
+
 ## At a glance
 
 | Goal                                | Start at                                                                                                                                                                   |

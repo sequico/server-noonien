@@ -830,8 +830,8 @@ The MCP surface is the official nine, drop-in: names, inputs, outputs and messag
 `@modelcontextprotocol/server-memory`. Extensions the official server does not have are added on top
 — an entity, a relation and an observation can be edited, two entities can be merged, the elements
 more than one machine wrote are visible and can be settled, a window of changes can be read instead
-of the whole graph, a search can be written the way a query is spoken, a neighbourhood can be walked,
-and pairs that look like the same thing can be proposed — and the nine are never changed. `read_graph`
+of the whole graph, a search can be written the way a query is spoken, and a neighbourhood can be
+walked — and the nine are never changed. `read_graph`
 and `search_nodes` take an optional page and type filter; without them they return the complete
 result.
 

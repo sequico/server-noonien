@@ -1146,7 +1146,7 @@ export class ShardLog implements OperationLog {
         }
         const lines = text.split("\n")
         const valid: Operation[] = []
-        const lineByOpId = new Map<string, { line: number; raw: string }>()
+        const linesByOpId = new Map<string, { line: number; raw: string }[]>()
         const bad: { line: number; raw: string }[] = []
         for (const [index, raw] of lines.entries()) {
           const trimmed = raw.trim()
@@ -1158,7 +1158,9 @@ export class ShardLog implements OperationLog {
             const result = OperationSchema.safeParse(parsed)
             if (result.success) {
               valid.push(result.data)
-              lineByOpId.set(result.data.id, { line: index + 1, raw })
+              const entries = linesByOpId.get(result.data.id) ?? []
+              entries.push({ line: index + 1, raw })
+              linesByOpId.set(result.data.id, entries)
               continue
             }
           } catch {
@@ -1169,8 +1171,7 @@ export class ShardLog implements OperationLog {
         const incomplete = incompleteTransactionGroups(valid)
         const discardedIds = new Set(incomplete.flatMap((group) => group.ops.map((op) => op.id)))
         const discarded = [...discardedIds]
-          .map((id) => lineByOpId.get(id))
-          .filter((entry): entry is { line: number; raw: string } => entry !== undefined)
+          .flatMap((id) => linesByOpId.get(id) ?? [])
           .sort((left, right) => left.line - right.line)
         if (bad.length === 0 && discarded.length === 0) {
           return { rewritten: false, quarantined: 0, lines: [] }

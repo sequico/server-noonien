@@ -110,7 +110,7 @@ Properties required and tested:
   per-shard fold state and its metadata side maps are checkpointed at
   `state/<node>/checkpoint.json` so a restart resumes from the checkpoint; as-of and historical
   reads bypass the current-state checkpoint and fold the retained log at the requested
-  cut. When `NOONIEN_KEY_FILE` is set, shards, checkpoints, state, configuration, blobs, quarantine
+  cut. When `keyFile` is set, shards, checkpoints, state, configuration, blobs, quarantine
   and daemon peer knowledge are sealed with AES-256-GCM.
 - **Compaction** — online and via `noonien compact`: rewrite a node's shard keeping, per element,
   only the operations no later one shadows, as a compare-and-swap that re-reads and retries on a
@@ -310,8 +310,8 @@ Two decisions shape this surface:
 
 The full graph is served at the `memory://knowledge-graph` resource and the changes window at
 `memory://changes` — with `since`, `until` and attribute filters — through a query-aware
-`resources/read` dispatcher; the complete resource table (versions, aliases, quota, blobs,
-historical search) is in README's Resources section. On the
+`resources/read` dispatcher; the complete resource table (versions, aliases, diff, health, quota
+and blobs) is in README's Resources section. On the
 legacy protocol era a client subscribes with `resources/subscribe` and receives
 `notifications/resources/updated` after every mutation; on the modern protocol era (revision
 `2026-07-28`) it opens a `subscriptions/listen` stream instead. The server speaks both protocol eras
@@ -321,13 +321,13 @@ and both transports (stdio and Streamable HTTP).
 
 The package ships three commands. `server-noonien` is the MCP server — stdio by default, or
 Streamable HTTP with `--transport streamable-http`. `noonien` is the maintenance CLI: it covers
-serving, official-server import, export/restore/verify-backup, compact, stats/review,
+serving, official-server import, setup, export/restore/verify-backup, compact, stats/review,
 doctor/repair, forget/audit/revert, alias, quota/blob, status/upgrade/reseal and help;
 [the CLI reference](cli.md) is the complete
 list of commands, arguments and behaviour, and README carries the summary table. `nooniend` is the
 peer-to-peer replication daemon; it takes no operational arguments (`--help` and `--version` only)
-and is configured through the shared `NOONIEN_DIR` and `NOONIEN_NODE_ID` plus the `NOONIEND_*`
-variables.
+and is configured through the shared `dir` and `nodeId` settings plus the `daemon.*` settings in
+the v2 JSON settings file (v1 `NOONIEN_*`/`NOONIEND_*` variables are migration inputs only).
 
 ## Distribution
 
@@ -406,10 +406,10 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   canonical aliases and canonical conflict listing/settling.
 - **Maintenance and safety** — `repair` with sealed quarantine, `doctor --json`,
   conditional writes with structured refusals, verified deletion (`forget`) with purge markers/acks
-  across shards, replicas and blobs, active retention (`NOONIEN_RETENTION=enforce`), content
-  hygiene (`NOONIEN_HYGIENE=strict`), limits and cancellation, `audit`, `revert` and operation
+  across shards, replicas and blobs, active retention (`retention: "enforce"`), content
+  hygiene (`hygiene: "strict"`), limits and cancellation, `audit`, `revert` and operation
   sessions.
-- **Scopes and quota** — `NOONIEN_SCOPE` with the `scopes/<name>/` layout and certificate scope
+- **Scopes and quota** — the `scope` setting with the `scopes/<name>/` layout and certificate scope
   grants and per-scope quotas.
 - **HTTP and operations** — Streamable HTTP on both protocol eras (`/mcp`, `/metrics`,
   `/admin/reload`), bearer auth with `memory:read`/`write`/`admin` scopes, least-privilege tool
@@ -420,7 +420,7 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   `@sequico/noonien-htclient` typed SDK.
 - **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
   catch-up, blob replication by hash, per-scope crypto keys, optional AES-256-GCM encryption at rest
-  (`NOONIEN_KEY_FILE`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
+  (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
   policy and certificate-CN validation, corruption detection with automatic replica re-pull, and the
   `noonien upgrade` layout validation.
 - **S3 backend** — shards as objects written with versioned conditional writes that are retried on

@@ -30,7 +30,8 @@
   "author": "Sequi Company (https://sequi.company)",
   "funding": "https://github.com/sponsors/sequico",
   "files": [
-    "dist"
+    "dist",
+    "NOTICE"
   ],
   "publishConfig": {
     "access": "public",

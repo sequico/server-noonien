@@ -126,16 +126,17 @@ noonien import ./graph-2026-01-01T00-00-00-000Z.json
 Output: `Imported N of M entities and R of S relations ...` or `Imported
 snapshot from <file>: ...`.
 
-### `noonien restore <snapshot.json> [--dry-run]`
+### `noonien restore <snapshot.json> [--dry-run] [--idempotency-key <key>]`
 
 Restore a versioned JSON snapshot into this scope's `<node>-restore` shard as a
 per-element merge. Blobs bundled in the snapshot are verified and stored before
 attachment links; purge markers are applied and purged content is skipped.
 Markdown files are refused (`restore accepts JSON snapshots only`).
 
-| Option      | Meaning                                                  |
-| ----------- | -------------------------------------------------------- |
-| `--dry-run` | print the planned merge report as JSON and write nothing |
+| Option                    | Meaning                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `--dry-run`               | print the planned merge report as JSON and write nothing                           |
+| `--idempotency-key <key>` | on a same-payload retry return the stored result; a different payload is refused   |
 
 ```sh
 noonien restore ./graph-2026-01-01T00-00-00-000Z.json --dry-run
@@ -253,9 +254,10 @@ noonien review --json
 
 Read-only store verification: shards, operations, parse errors, torn lines,
 corrupt line locations, orphan relations, unmoved shards (a week untouched,
-informational), hygiene findings, warnings, fold milliseconds and checkpoint
-status. Exits `1` on parse errors, torn lines or orphan relations. Never
-rewrites.
+informational), incomplete transactions, idempotency conflicts, hygiene
+findings, warnings, fold milliseconds and checkpoint status. Exits `1` on parse
+errors, torn lines, orphan relations, incomplete transactions or idempotency
+conflicts. Never rewrites.
 
 ```sh
 noonien doctor
@@ -264,12 +266,14 @@ noonien doctor --json
 
 ### `noonien upgrade [--check] [--json]`
 
-Validate the scope layout (shards, safe names, `state/` and `config/` objects,
-scope container) and create the configured non-default scope container. Without
-`--check`, takes the exclusive store lock on `file`, creates `scopes/<scope>/`
-when needed and writes a starter default config file (mode `0600`) when none
-exists; an explicit `NOONIEN_CONFIG_FILE` path must already exist. Refuses while
-a live writer holds a lock. `--check` reports without writing.
+Validate the scope layout (safe shards including one-off shards, `state/`,
+`config/`, `blobs/` and `quarantine/` objects, scope container) and create the
+configured non-default scope container. Without `--check`, takes the exclusive
+store lock on `file`, creates `scopes/<scope>/` when needed (sealing its
+container marker when a key is configured) and writes a starter default config
+file (mode `0600`) when none exists; an explicit `NOONIEN_CONFIG_FILE` path must
+already exist. Refuses while a live writer holds a lock. `--check` reports
+without writing.
 
 ```sh
 noonien upgrade --check
@@ -305,7 +309,8 @@ noonien repair --pull-replicas --json
 Manage canonical retired-name aliases. `add <retired-name> <target-name>`
 requires the target to exist and the alias not to be a present entity; remove
 takes `<alias>`; `list` (default) shows aliases and marks dangling ones; `--json`
-emits `{ aliases }`.
+emits `{ aliases }`. `add` and `remove` accept `--dry-run` and
+`--idempotency-key <key>`.
 
 ```sh
 noonien alias add OldName NewName

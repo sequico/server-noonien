@@ -282,6 +282,28 @@ describe("ShardLog", () => {
     expect(Buffer.from(quarantine?.bytes ?? []).toString("utf8")).toContain("not an operation")
   })
 
+  it("quarantines every duplicate line of a discarded incomplete transaction", async () => {
+    const backend = new MemoryBackend()
+    const entry = {
+      ...op(
+        { type: "entity.create", name: "Ada", entityType: "t" },
+        { ts: "2026-01-01T00:00:00.000Z", seq: 0 },
+      ),
+      tx: { id: "tx-dup", index: 0, count: 2 },
+    }
+    const line = `${encodeOperation(entry)}\n`
+    await backend.append("n1.jsonl", `${line}${line}`)
+    const key = "quarantine/n1.jsonl.2026-01-01T00-00-00-000Z.corrupt"
+    const repaired = await new ShardLog(backend, "n1").repair(key)
+    expect(repaired).toMatchObject({ rewritten: true, quarantined: 2 })
+    const quarantine = await backend.getObject(key)
+    const lines = Buffer.from(quarantine?.bytes ?? [])
+      .toString("utf8")
+      .trimEnd()
+      .split("\n")
+    expect(lines).toHaveLength(2)
+  })
+
   it("reports the shards it can see", async () => {
     const backend = new MemoryBackend()
     const log = new ShardLog(backend, "n1")

@@ -423,7 +423,7 @@ export class SealedBackend implements SyncBackend {
       shards += 1
     }
     const seen = new Set<string>()
-    for (const prefix of LAYOUT_PREFIXES) {
+    for (const prefix of [...LAYOUT_PREFIXES, ".keep"]) {
       for (const info of await this.raw.listObjects(`${prefix}/`)) {
         if (seen.has(info.key) || info.key.endsWith(".jsonl")) {
           continue

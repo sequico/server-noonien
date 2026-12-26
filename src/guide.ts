@@ -125,7 +125,7 @@ external document.
   concurrent. Page large reads with limit/offset to stay under the response limit.
 - **Hygiene**: the default permissive mode stores control/bidi/invisible characters
   and flags them in memory://health and doctor; hygiene: strict in the settings
-  file refuses them with a named error.
+  file refuses them with a structured limit refusal (limit: 'hygiene').
 
 ## 4. The nine drop-in tools
 
@@ -357,9 +357,9 @@ but not the knowledge-graph resource. A mutation that writes nothing is silent.
     exact payload or use a new key. Concurrent same-key winners/losers appear in
     read_conflicts and doctor; revert can undo the losing transaction.
 - **Ordinary tool errors** set isError: true with a text message: missing entity or
-  observation, invalid arguments, a disabled tool from the profile, strict hygiene,
-  blob limits or a missing blob hash. Re-read the live schema and the current graph
-  before retrying; a refused write writes nothing.
+  observation, invalid arguments, a disabled tool from the profile, blob limits or
+  a missing blob hash. Re-read the live schema and the current graph before retrying;
+  a refused write writes nothing.
 - **HTTP and sessions**: 401/403 means the bearer token or its memory:read,
   memory:write or memory:admin scope is missing, or the profile removed the tool;
   memory:read is also required for resource reads and subscriptions. Authenticated

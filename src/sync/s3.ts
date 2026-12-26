@@ -73,6 +73,13 @@ function versionedText(object: VersionedObject): string {
     : Buffer.from(object.content).toString("utf8")
 }
 
+/** The exact bytes of a versioned object's string or binary content. */
+function versionedBytes(object: VersionedObject): Uint8Array {
+  return typeof object.content === "string"
+    ? new Uint8Array(Buffer.from(object.content, "utf8"))
+    : new Uint8Array(object.content)
+}
+
 /** Connection settings for an S3-compatible object store. */
 export interface AwsS3Config {
   readonly bucket: string
@@ -134,7 +141,7 @@ export class S3Backend implements SyncBackend {
     if (object === undefined) {
       return undefined
     }
-    const bytes = new Uint8Array(Buffer.from(versionedText(object), "utf8"))
+    const bytes = versionedBytes(object)
     return {
       bytes,
       token: object.version,

@@ -129,8 +129,8 @@ export async function healthFor(
     readonly days?: number
     readonly now?: Date
     readonly view?: GraphView | undefined
-    /** Do not materialize or refresh the derived checkpoint (doctor is read-only). */
-    readonly readOnly?: boolean | undefined
+    /** Precomputed quota for this view, so callers do not measure it twice. */
+    readonly quota?: QuotaUsage | undefined
   } = {},
 ): Promise<MemoryHealth> {
   const days = options.days ?? 30
@@ -206,7 +206,7 @@ export async function healthFor(
       `purge markers are present and exported snapshots remain outside the store: ${retainedSnapshots.join(", ")}`,
     )
   }
-  const quota = await quotaUsage(graph, { view })
+  const quota = options.quota ?? (await quotaUsage(graph, { view }))
   warnings.push(...quota.warnings, ...quota.overQuota.map((entry) => `over quota: ${entry}`))
   if (keyFile !== undefined) {
     if (hasDaemon || (await hasPeerKnowledge(scopeDirectory))) {

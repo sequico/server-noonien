@@ -19,24 +19,22 @@ export async function diagnosticsFor(
   graph: MemoryGraph,
   options: {
     readonly view?: GraphView | undefined
-    readonly readOnly?: boolean | undefined
     readonly days?: number | undefined
     readonly now?: Date | undefined
   } = {},
 ): Promise<OperationalDiagnostics> {
+  const view = options.view ?? (await graph.readView())
+  const quota = await quotaUsage(graph, { view })
   const health = await healthFor(graph, {
-    ...(options.view === undefined ? {} : { view: options.view }),
-    ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
+    view,
+    quota,
     ...(options.days === undefined ? {} : { days: options.days }),
     ...(options.now === undefined ? {} : { now: options.now }),
-  })
-  const quota = await quotaUsage(graph, {
-    ...(options.view === undefined ? {} : { view: options.view }),
   })
   return {
     health,
     quota,
-    warnings: [...health.warnings, ...quota.warnings],
+    warnings: health.warnings,
   }
 }
 
@@ -49,7 +47,7 @@ export async function doctorDiagnostics(source: NodeJS.ProcessEnv = process.env)
 }> {
   const report = await createShardLog(source).inspect()
   const graph = createMemoryGraph(source)
-  const { health } = await diagnosticsFor(graph, { readOnly: true })
+  const { health } = await diagnosticsFor(graph)
   const warnings = [
     ...health.warnings,
     ...(health.hygiene > 0

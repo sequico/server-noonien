@@ -739,7 +739,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
           cached.view.ops !== view.ops ||
           now - cached.at >= HEALTH_METRICS_TTL_MS
         ) {
-          const { health, quota } = await diagnosticsFor(activeGraph, { view, readOnly: true })
+          const { health, quota } = await diagnosticsFor(activeGraph, { view })
           cached = { view, at: now, health, quota }
           metricsCache = cached
         }

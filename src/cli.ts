@@ -782,7 +782,7 @@ async function stats(json: boolean, health: boolean): Promise<void> {
   const graph = createMemoryGraph()
   const value = await graph.stats()
   if (health) {
-    const { health: healthValue } = await diagnosticsFor(graph, { readOnly: true })
+    const { health: healthValue } = await diagnosticsFor(graph)
     if (json) {
       printJson({ ...value, health: healthValue })
     } else {
@@ -1449,7 +1449,7 @@ export async function runCli(argv: string[]): Promise<void> {
       }
       case "status": {
         const graph = createMemoryGraph()
-        const { health } = await diagnosticsFor(graph, { readOnly: true })
+        const { health } = await diagnosticsFor(graph)
         const sync = await fetchLocalSync(process.env)
         const entity = values.entity
         let reachability: unknown

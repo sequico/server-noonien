@@ -68,13 +68,16 @@ function registeredTools() {
     JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   ].join("\n")}\n`
   let output
+  const isolatedEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("NOONIEN_")),
+  )
   try {
     output = execFileSync("node", [bin], {
       input,
       encoding: "utf8",
       timeout: 30_000,
       env: {
-        ...process.env,
+        ...isolatedEnv,
         NOONIEN_CONFIG_FILE: "",
         NOONIEN_BACKEND: "memory",
         NOONIEN_NODE_ID: "release-check",

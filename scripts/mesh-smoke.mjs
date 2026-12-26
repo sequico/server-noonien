@@ -22,6 +22,9 @@ const cli = join(root, "dist", "noonien.js")
 const iterations = Math.max(1, Number(process.env.MESH_ITERATIONS ?? "1"))
 const seed = Number(process.env.MESH_SEED ?? "20261224")
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const cleanEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !key.startsWith("NOONIEN_")),
+)
 
 let rngState = Number.isFinite(seed) ? seed >>> 0 : 1
 function nextRandom() {

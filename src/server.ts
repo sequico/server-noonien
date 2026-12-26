@@ -469,7 +469,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Create Entities",
       description:
-        "Create multiple new entities in the knowledge graph. A name that already exists, or repeats an earlier entity in the same call, is skipped and left unchanged — use add_observations to extend it — and only the entities actually created are returned; the response names the ones it skipped. Repeated observations within one created entity are deduplicated, like upstream 2.2.4.",
+        "Create one or more named entities in the knowledge graph in a single batch. Use create_entities for brand-new entities, create_relations to link them, and add_observations to extend an entity that already exists. Entity names are unique keys: a name that already exists or repeats in the same call is skipped and left unchanged, and only the entities actually created are returned (the response names the skipped ones). Repeated observations within one entity are deduplicated and observation order is preserved.",
       ...TOOL_SCHEMAS.create_entities,
       annotations: annotationsAdd,
     },
@@ -496,7 +496,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Create Relations",
       description:
-        'Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. Both endpoints must already exist: one missing name fails the whole call with "Entity with name … not found". A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`.',
+        'Create one or more relations between existing entities in the knowledge graph. Use create_relations only after both endpoints exist; create_entities creates missing endpoints (any missing name fails the whole call with "Entity with name … not found"). Name relationType in active voice, such as "works_at". A relation already in the graph, or repeated in the same call, is skipped rather than failing; the result lists the skipped relations in `skipped`.',
       ...TOOL_SCHEMAS.create_relations,
       annotations: annotationsAdd,
     },
@@ -526,7 +526,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Add Observations",
       description:
-        "Add new observations to existing entities in the knowledge graph. Content the entity already holds is not added again, and a content repeated within one request is stored once; the response reports what was added per entity. Every named entity must exist — a missing one fails the whole call, so create it with create_entities first. To replace a content use noonien_edit action update_observations; to remove one use delete_observations.",
+        "Add new observations to existing entities in the knowledge graph. Each entry names one entity and a contents array whose strings are stored verbatim; content the entity already holds is not added again, and content repeated within one request is collapsed once in request order. Use add_observations to extend an existing entity; a missing entity fails the whole call, so create it with create_entities first. The response reports what was added per entity. To replace content in place use noonien_edit action update_observations; to remove content use delete_observations.",
       ...TOOL_SCHEMAS.add_observations,
       annotations: annotationsAdd,
     },
@@ -669,7 +669,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Delete Entities",
       description:
-        "Delete multiple entities and their associated relations from the knowledge graph. Unknown names are ignored rather than failing, and the message reports how many were deleted and which were not found. The deletion also removes the entity's observations and its incident relations, and it is durable: a tombstone beats a concurrent write from another machine.",
+        "Delete multiple entities by exact name, together with their observations and every incident relation. Use delete_entities when the whole entity should go; use delete_observations to remove only selected observations, and delete_relations to drop only an edge while both endpoints stay. Unknown names are ignored rather than failing, so the batch is not all-or-nothing; counts cover distinct requested names, and the message reports how many were deleted and which were not found. The deletion is durable: a tombstone beats a concurrent write from another machine.",
       ...TOOL_SCHEMAS.delete_entities,
       annotations: annotationsDelete,
     },
@@ -694,7 +694,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Delete Observations",
       description:
-        "Delete specific observations from entities in the knowledge graph. Deletion is by content: every occurrence of that content on the entity goes. A batch is not all-or-nothing — the message reports how many were deleted and names the entities that were not found. To replace a content in place use noonien_edit action update_observations; to remove the whole entity use delete_entities.",
+        "Delete specific observation contents from entities in the knowledge graph. Matching is exact and content-level: every occurrence of a listed content on that entity is removed, without parsing it as a prefix or pattern. A batch is not all-or-nothing — counts cover distinct requested (entityName, content) pairs, and the message reports how many were deleted and names entities that were not found; a missing observation on an existing entity counts as not deleted without being reported as a missing entity. To replace content in place use noonien_edit action update_observations; to remove the whole entity use delete_entities.",
       ...TOOL_SCHEMAS.delete_observations,
       annotations: annotationsDelete,
     },
@@ -718,7 +718,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Delete Relations",
       description:
-        "Delete multiple relations from the knowledge graph. A relation is matched by its from, to and relationType; one that matches nothing is ignored, and the message reports how many of the requested relations were deleted. Deleting an entity removes its incident relations with it, so this is for dropping one edge while both endpoints stay.",
+        "Delete one or more relations from the knowledge graph, matched exactly by the triple (from, to, relationType). Use delete_relations to drop an edge while keeping both endpoint entities; use delete_entities to remove an entity together with its incident relations. A relation that matches nothing is ignored, so the batch is not all-or-nothing; counts cover distinct requested triples, and the message reports how many were deleted.",
       ...TOOL_SCHEMAS.delete_relations,
       annotations: annotationsDelete,
     },
@@ -744,7 +744,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph, a page of it, or only the entities of the types you name: the optional limit and offset take a slice of the entities in name order, and entityTypes keeps the entities of those types with the relations touching them. Use it for the whole graph; for a query use search_nodes, for names you already know use open_nodes, and for the elements more than one author wrote use noonien_find action read_conflicts. To read only what changed since your last visit, use noonien_find action read_changes.",
+        "Read the knowledge graph as a whole, a page of entities in name order, or only entities whose entityType exactly matches one of entityTypes, with the relations touching them. Use read_graph to enumerate entities; use search_nodes for a literal substring query, open_nodes for exact known names, noonien_find action read_conflicts for multi-author elements, and noonien_find action read_changes for what changed since a prior visit. Pagination applies to entities, not observations; observationLimit trims each returned entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
       ...TOOL_SCHEMAS.read_graph,
       annotations: annotationsRead,
     },
@@ -764,7 +764,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Search Nodes",
       description:
-        "Search for nodes in the knowledge graph based on a query. The query is matched against entity names, types and observation content; entityType narrows to one exact type, and limit/offset page the matches in name order. For the whole graph use read_graph, and for names you already know use open_nodes. For a search written the way a query is spoken, use noonien_find action find_nodes: it matches whole words and ranks the results.",
+        "Search for nodes by a literal, case-insensitive substring of entity names, entity types or observation contents. Use search_nodes for exact substring matching; use noonien_find action find_nodes for whole-word BM25 ranking, filters or fuzzy fallback, open_nodes for known names, and read_graph for the whole graph. Results are returned in name order with no ranking; entityType narrows to one exact type, limit/offset page the matches, and query is at most 2048 characters.",
       ...TOOL_SCHEMAS.search_nodes,
       annotations: annotationsRead,
     },
@@ -784,7 +784,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Open Nodes",
       description:
-        "Open specific nodes in the knowledge graph by their names. Names that do not exist are omitted rather than failing, and the result carries every relation touching the entities returned, including relations to entities outside it. Use it when the names are known; for a query use search_nodes, for everything use read_graph.",
+        "Open specific entities in the knowledge graph by exact name. Use open_nodes when exact entity names are already known; use search_nodes or noonien_find action find_nodes for queries, and read_graph to list the graph. Unknown names are omitted rather than failing, and the result carries every relation touching the returned entities, including relations to entities outside the requested set. Returned entities follow the graph's name order; observationLimit trims each entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
       ...TOOL_SCHEMAS.open_nodes,
       annotations: annotationsRead,
     },
@@ -1048,16 +1048,12 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     name: "noonien_find",
     title: "Find Memory",
     description:
-      "Read the knowledge graph with one action selector. action is required and picks the read: " +
-      "find_nodes (BM25-ranked word search with fuzzy fallback, matched-observation snippets/limit, filters, recent sort, proximity, aliases, includeExpired, " +
-      "asOf/includeDeleted; query omittable when other selectors are given), " +
-      "expand_nodes (walk a neighbourhood out to depth from names, resolveAliases, relationTypes), " +
-      "read_conflicts (list elements more than one author wrote with each author's value), " +
-      "read_history (operations touching entities newest first with node, kind, actor, session, optional content/key/since/until filters), " +
-      "read_changes (changed entities and deleted names in a since/until window). " +
-      "Every other field and the result shape are the action's own; the result also echoes action. " +
-      "For the whole graph, a literal substring search or known names use read_graph, search_nodes, " +
-      "open_nodes instead.",
+      "Read the knowledge graph through one required action selector; every action is read-only, leaves the graph unchanged, and returns only the selected action's fields plus an echoed action. " +
+      "Use find_nodes for BM25-ranked word search with optional bounded fuzzy fallback, matched-observation snippets/limit, ANDed filters (entityType, key, value, relatedTo plus relationType, updatedSince), recent sort, decaying graph-proximity depth, alias resolution, asOf or includeDeleted history; query may be omitted when filters select entities. " +
+      "Use expand_nodes to walk a neighbourhood from exact names out to depth 1–5, optionally restricted by relationTypes or resolving aliases; missing names are skipped and limit drops the farthest frontier with truncated:true. " +
+      "Use read_conflicts to inspect elements written by more than one author (and idempotency conflicts for same-key concurrent writes), read_history for operations touching entities newest first with content, key, since/until or session filters, and read_changes for changed entities and deleted names in a since/until window using the same half-open HLC cursors as memory://changes. " +
+      "An invalid action or malformed field fails validation; a search matching nothing returns an empty result. " +
+      "Use read_graph for the whole graph or paging, search_nodes for literal substring matching, and open_nodes for exact known names instead.",
     actions: EXTENSION_GROUP_ACTIONS.noonien_find,
     annotations: annotationsRead,
   },
@@ -1065,22 +1061,15 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     name: "noonien_edit",
     title: "Edit Memory",
     description:
-      "Change what already exists in the knowledge graph with one action selector; do not compose " +
-      "delete + create. action is required and picks the edit: update_entities (rename and/or change " +
-      "type keeping observations, relations and metadata; renames record a canonical alias), " +
-      "update_observations (replace contents in place), update_relations (change type and/or " +
-      "endpoints), set_observations (keep one key: value fact current, with source, " +
-      "expiresAt and confirm metadata), merge_entities (union two " +
-      "entities, repoint relations and copy metadata; target keeps its name and source becomes an " +
-      "alias; pass dryRun to report without writing), attach_blob (attach a content-addressed " +
-      "binary file to an existing observation from base64 data + mime or an existing hash). " +
-      "update_entities, update_observations, update_relations and set_observations accept an " +
-      "optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob " +
-      "has no version precondition. A stale write returns a structured refusal writing nothing. " +
-      "Every write action accepts dryRun (preview, " +
-      "write nothing), idempotencyKey (actor/scope retry returns the stored result; a different " +
-      "payload is refused) and batch (ordered write actions in one transaction); a write producing " +
-      "two or more operations is one closed v2 transaction (v1 ignores/strips the additive tx tags). " +
+      "Change existing knowledge graph elements in place through one required action selector; do not compose delete + create. " +
+      "Use create_entities, create_relations and add_observations for new elements, the delete_* tools to remove them, and noonien_edit to update, merge, annotate or attach to what exists. " +
+      "action is required and picks the edit: update_entities (rename and/or change type keeping observations, relations and metadata; renames record a canonical alias), " +
+      "update_observations (replace contents in place), update_relations (change type and/or endpoints), set_observations (keep one key: value fact current, with source, expiresAt and confirm metadata), " +
+      "merge_entities (union two entities, repoint relations and copy metadata; target keeps its name and source becomes an alias; pass dryRun to report without writing), and " +
+      "attach_blob (attach a content-addressed binary file to an existing observation from base64 data + mime or an existing hash). " +
+      "update_entities, update_observations, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition; a stale write returns a structured refusal and writes nothing. " +
+      "Every write action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction; each batch item is an object with an action field plus that action's own fields). " +
+      "A write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags), and a failed entry aborts the batch and rolls back its writes. " +
       "Every other field and the result shape are the action's own; the result also echoes action.",
     actions: EXTENSION_GROUP_ACTIONS.noonien_edit,
     annotations: annotationsUpdate,
@@ -1089,15 +1078,16 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     name: "noonien_decide",
     title: "Decide Memory",
     description:
-      "Settle a contested element with one action selector. action is required and picks the " +
-      "action: resolve_conflict (keep or drop contested observations/relations with a fresh stamp " +
-      "after a read_conflicts report; a non-contested element already standing as asked writes " +
-      "nothing, while a contested one already standing writes the settle marker). Every write " +
-      "action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; " +
-      "a different payload is refused) and batch (ordered write actions in one transaction); a write " +
-      "producing two or more operations is one closed v2 transaction (v1 ignores/strips the additive " +
-      "tx tags). Every other field and the result shape are the action's own; the result also echoes " +
-      "action.",
+      "Settle a conflict on an observation or relation so a keep or drop decision wins on every node; use it after noonien_find action read_conflicts names a contested element, or when a keep/drop must override concurrent authors. " +
+      "Use noonien_edit for ordinary content, type or endpoint edits, and the delete_* tools for uncontested deletion. " +
+      "action is required and must be resolve_conflict. " +
+      "Each element is either an observation (entityName + content) or a relation (from + to + relationType), not both; keep:true makes it stand and keep:false makes it go. " +
+      "The decision is written with a fresh stamp that orders after every operation this node has seen (clamped to the clock-skew bound) and propagates as the winning value. " +
+      "A missing entity — or a missing endpoint when keeping a relation — aborts the whole call and writes nothing; observations need their entity to exist. " +
+      "A non-contested element already standing as requested writes nothing and reports changed:false; a contested element always writes a conflict.settle marker and reports changed:true, even when the fold already agrees. " +
+      "Elements accept an optional version precondition; a stale version returns a structured refusal writing nothing. " +
+      "Every write accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered actions in one transaction; each item is an object with an action field plus that action's own fields); a write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags). " +
+      "The result echoes action and returns one {element, keep, changed} per entry.",
     actions: EXTENSION_GROUP_ACTIONS.noonien_decide,
     annotations: annotationsUpdate,
   },

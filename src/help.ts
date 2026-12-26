@@ -401,7 +401,7 @@ Available MCP tools (12 listed):
     noonien_edit: update_entities, update_observations, update_relations,
                   set_observations, merge_entities, attach_blob
     noonien_decide: resolve_conflict
-  Deprecated 1.x extension names for these actions remain callable as unlisted aliases.
+  Deprecated flat names (1.x names and attach_blob) remain callable as unlisted aliases.
 Resources include memory://guide (self-contained in-band field guide with
 workflows and examples), memory://knowledge-graph, memory://changes,
 memory://health, memory://diff{?from,to},

@@ -45,7 +45,7 @@ src/graph/          CRDT model: types, operations, hlc, codec, fold, graph, sear
 src/store/          shard log, checkpoints, locks and upgrade
 src/sync/           backends behind one interface: backend, file, s3, s3-aws, memory
 src/gossip/         daemon: config, protocol, transport, server, exchange, replica, membership, knowledge, snapshot
-scripts/            release preflight, docs/link checks, benchmarks, fuzz, mesh smoke, MCPB and update artifacts
+scripts/            release preflight, docs/link checks, benchmarks, fuzz, mesh smoke and MCPB packaging
 test/               Vitest: unit, integration, mixed-version and CRDT property tests
 docs/               current-state reference set; docs/wayforward/ holds the v3 plan
 ```

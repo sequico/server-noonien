@@ -26,8 +26,9 @@ export interface DeprecatedAliasTarget {
 }
 
 /**
- * The surviving 1.x extension tool names, kept callable (never listed) as deprecated
- * aliases of the multi-action tools. A v1 client calling one of these still works unchanged.
+ * The flat pre-grouping extension tool names (surviving 1.x names plus the 2.0
+ * attach_blob name), kept callable (never listed) as deprecated aliases of the
+ * multi-action tools. A client calling one of these still works unchanged.
  */
 export const DEPRECATED_EXTENSION_ALIASES: Readonly<Record<string, DeprecatedAliasTarget>> =
   Object.fromEntries(

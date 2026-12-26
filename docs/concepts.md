@@ -248,10 +248,11 @@ snapshots.
   similar tokens. With query text only observations that matched are returned;
   `observationLimit` caps them and `snippets: true` adds excerpts around the
   first match. Structured filters AND together; `depth` adds graph-proximity
-  neighbours with decaying boosts; `includeExpired` hides expired TTL observations;
-  `resolveAliases` substitutes canonical names in query and filters; `sort: "recent"`
-  orders by newest touching operation. Results carry `count`, `scores`, `scoring`,
-  `truncated`, entity `version`, `updatedAt` and `changedBy`.
+  neighbours with decaying boosts; `includeExpired: false` hides expired TTL
+  observations (default `true`); `resolveAliases` substitutes canonical names in
+  query and filters; `sort: "recent"` orders by newest touching operation.
+  Results carry `count`, `scores`, `scoring`, `truncated`, entity `version`,
+  `updatedAt` and `changedBy`.
 - **Historical views**: `asOf` folds the retained log at a physical cut;
   `includeDeleted` includes deleted/replaced facts (`state` is `current`,
   `historical` for deleted observations or `deleted` for deleted entities, with

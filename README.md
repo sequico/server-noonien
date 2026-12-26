@@ -871,7 +871,7 @@ The complete per-tool and per-action reference, with inputs, outputs, semantics 
 | `noonien_edit`        | change what exists via a required `action`: `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities` (with optional `dryRun`), `attach_blob` (content-addressed file from base64 data or existing hash) |
 | `noonien_decide`      | settle a contested element via the required `action` `resolve_conflict` (keep/drop with a fresh stamp)                                                                                                                                            |
 
-The multi-action extension tools are the listed surface; the surviving flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the 1.x `attach_blob` tool remain callable as deprecated unlisted aliases with their legacy result shape, so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the alias mapping and removed 1.x additions.
+The multi-action extension tools are the listed surface; the surviving flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the pre-grouping `attach_blob` name remain callable as deprecated unlisted aliases with their legacy result shape, so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the alias mapping and removed 1.x additions.
 
 ## Resources
 

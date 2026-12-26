@@ -295,8 +295,9 @@ The nine official tools are drop-in. Three extension tools carry the rest by a r
 `merge_entities`, `attach_blob`) and `noonien_decide` (`resolve_conflict`). An
 edit, a merge, a settle or a `key: value` write is a tombstone of what it replaces
 plus an add of what it becomes, so they introduce no operation type and leave the nine unchanged.
-The surviving 1.x flat extension names stay callable as deprecated aliases (never listed in
-`tools/list`) and resolve to the grouped action with the legacy result shape. `read_graph` and
+The surviving 1.x flat extension names and the pre-grouping `attach_blob` alias stay callable as
+deprecated aliases (never listed in `tools/list`) and resolve to the grouped action with the
+legacy result shape. `read_graph` and
 `search_nodes` take optional paging (and a single-type filter) beside the official server's own
 `entityTypes` and `observationLimit`, all of which default to the official behaviour.
 

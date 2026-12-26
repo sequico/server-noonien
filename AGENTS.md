@@ -29,7 +29,7 @@ All repository content — code, identifiers, comments, docs and commit messages
 - Extensions beyond the nine are allowed as long as the nine stay exact — same names, inputs,
   outputs and messages — and never depend on them. The grouped extension tools `noonien_find`,
   `noonien_edit` (including `attach_blob`) and `noonien_decide` are the current surface; the
-  flat 1.x names stay callable as deprecated unlisted aliases.
+  surviving flat 1.x names stay callable as deprecated unlisted aliases.
 - Any behaviour change must be reflected in tests and in the README.
 
 ## CRDT semantics

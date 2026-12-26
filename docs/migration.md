@@ -57,25 +57,25 @@ noonien doctor
 ## Extension tools: flat 1.x names → grouped 2.0 tools
 
 The nine drop-in tools are untouched. The extension surface is grouped into three tools with a
-required `action` field; the surviving old flat names — `attach_blob` included — stay **callable**
-as deprecated aliases (never listed in `tools/list`) and return their legacy result shape, so an
-existing 1.x client that calls them keeps working unchanged. New clients should use the grouped
-form:
+required `action` field. The surviving 1.x flat names stay **callable** as deprecated aliases
+(never listed in `tools/list`) and return their legacy result shape, so an existing 1.x client that
+calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also accepted as a
+deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the grouped form:
 
-| 1.x extension tool    | 2.0 tool and action                         |
-| --------------------- | ------------------------------------------- |
-| `find_nodes`          | `noonien_find` action `find_nodes`          |
-| `expand_nodes`        | `noonien_find` action `expand_nodes`        |
-| `read_conflicts`      | `noonien_find` action `read_conflicts`      |
-| `read_history`        | `noonien_find` action `read_history`        |
-| `read_changes`        | `noonien_find` action `read_changes`        |
-| `update_entities`     | `noonien_edit` action `update_entities`     |
-| `update_observations` | `noonien_edit` action `update_observations` |
-| `update_relations`    | `noonien_edit` action `update_relations`    |
-| `set_observations`    | `noonien_edit` action `set_observations`    |
-| `merge_entities`      | `noonien_edit` action `merge_entities`      |
-| `resolve_conflict`    | `noonien_decide` action `resolve_conflict`  |
-| `attach_blob`         | `noonien_edit` action `attach_blob`         |
+| Old flat alias         | 2.0 tool and action                         |
+| ---------------------- | ------------------------------------------- |
+| `find_nodes`           | `noonien_find` action `find_nodes`          |
+| `expand_nodes`         | `noonien_find` action `expand_nodes`        |
+| `read_conflicts`       | `noonien_find` action `read_conflicts`      |
+| `read_history`         | `noonien_find` action `read_history`        |
+| `read_changes`         | `noonien_find` action `read_changes`        |
+| `update_entities`      | `noonien_edit` action `update_entities`     |
+| `update_observations`  | `noonien_edit` action `update_observations` |
+| `update_relations`     | `noonien_edit` action `update_relations`    |
+| `set_observations`     | `noonien_edit` action `set_observations`    |
+| `merge_entities`       | `noonien_edit` action `merge_entities`      |
+| `resolve_conflict`     | `noonien_decide` action `resolve_conflict`  |
+| `attach_blob` (2.0)    | `noonien_edit` action `attach_blob`         |
 
 Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
 `noonien_decide` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to

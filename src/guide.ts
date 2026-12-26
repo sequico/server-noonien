@@ -26,8 +26,8 @@ an external document.
   (create_entities, create_relations, add_observations, delete_entities,
   delete_observations, delete_relations, read_graph, search_nodes, open_nodes) and
   3 grouped extension tools with a required 'action' field: **noonien_find**,
-  **noonien_edit**, **noonien_decide**. Deprecated 1.x flat extension names for
-  these actions stay callable as unlisted aliases.
+  **noonien_edit**, **noonien_decide**. Deprecated flat pre-grouping names (1.x
+  names and attach_blob) stay callable as unlisted aliases.
 - Grouped tool results echo the action alongside the action's own result shape.
   Failed calls set isError: true. Limits and stale precondition writes return a
   structured refusal (refused: 'limit' | 'precondition') and write nothing; a

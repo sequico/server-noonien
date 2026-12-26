@@ -319,8 +319,9 @@ as opt-in:
   (`packages/client`).
 - **Compatibility** — the nine drop-in tools stay exact, default-scope shards keep the legacy store
   layout and the wire stays at protocol revision `1`, so v1 peers keep converging graph content; new
-  metadata degrades on a v1 relay and is recovered by content-digest re-pull. Deprecated 1.x
-  extension aliases stay callable but unlisted — see [`docs/migration.md`](docs/migration.md).
+  metadata degrades on a v1 relay and is recovered by content-digest re-pull. Surviving
+  deprecated 1.x extension aliases stay callable but unlisted — see
+  [`docs/migration.md`](docs/migration.md) for the removed 1.x additions.
 
 ## Share across machines
 

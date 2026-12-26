@@ -77,9 +77,9 @@ jobs:
           npm run bench
       # The gate proves the tree builds and passes; this proves the *release* is coherent:
       # every versioned artifact carries the version release-please computed, every `bin`
-      # is in the tarball, and the changelog's top heading either is `Unreleased` or names
-      # exactly that version. A hand-cut heading that disagrees has to fail here — before
-      # the merge, the tag and the publish — not after them.
+      # is in the tarball, and the changelog's top heading names exactly that version. A
+      # hand-cut heading that disagrees has to fail here — before the merge, the tag and
+      # the publish — not after them.
       - name: Release preflight
         if: ${{ steps.pr.outputs.number != '' }}
         run: npm run release:check

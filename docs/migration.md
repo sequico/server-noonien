@@ -7,22 +7,24 @@ migration guide.
 
 1. Upgrade Node to **24 or later** (`engines.node >= 24`; development and CI
    baseline Node 26).
-2. Run `noonien upgrade --check`, then `noonien upgrade` — the default scope
-   stays at the store root and **no shard move is needed**.
-3. Update the npm package and restart the MCP server, keeping the same
+2. Update the npm package and restart the MCP server, keeping the same
    `NOONIEN_DIR` and `NOONIEN_NODE_ID`. Existing v1 config/environment settings
    migrate automatically into the versioned v2 JSON file (`version: 2`, mode
    `0600`) on the first start; an existing v1 config file is backed up as
    `config.json.v1.bak`, while an environment-only migration has no config
    backup. Afterwards v1 setting environment variables are ignored and reported
    by `status`/`doctor`.
+3. Run `noonien upgrade --check`, then `noonien upgrade` — the default scope
+   stays at the store root and **no shard move is needed**.
 4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
    extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the
-   surviving flat 1.x extension names remain callable as deprecated aliases
-   (the removed 1.x additions are noted below).
+   surviving flat 1.x extension names and the pre-grouping 2.0 `attach_blob`
+   alias remain callable as deprecated aliases (the removed 1.x additions are
+   noted below).
 5. Mixed v1/v2 meshes keep converging default-scope graph content; v2 metadata
-   recovers through content-digest re-pull. Non-default scopes and sealed shared
-   `file`/`s3` areas require v2 on both sides.
+   is replicated among v2 peers and preserved in snapshots, while metadata a v1
+   relay drops is not automatically re-pulled. Non-default scopes and sealed
+   shared `file`/`s3` areas require v2 on both sides.
 
 ```sh
 npm install -g server-noonien@latest
@@ -35,16 +37,17 @@ noonien doctor
 
 1. **Node 24 or later** is accepted (`engines.node >= 24`); Sequi Company develops and runs CI
    on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
-2. **Your store needs no shard move.** The default scope still lives at the store root; run
-   `noonien upgrade --check` to validate the layout, then `noonien upgrade` to create the `scopes/`
-   container when you use a non-default `scope` setting.
+2. **Your store needs no shard move.** After updating the package, the default scope still lives at
+   the store root; run `noonien upgrade --check` to validate the layout, then `noonien upgrade` to
+   create the `scopes/` container when you use a non-default `scope` setting.
 3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
    v1 peers ignore the new metadata operations and continue converging graph content. Metadata
-   (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is restored on v2
-   peers by the normal replication, though a v1
-   relay may drop it until upgraded. Non-default scopes need the `scopes` capability and are refused
-   for v1 peers. A sealed shared `file`/`s3` area requires every writer on that area to be v2;
-   sealing a node-local store behind `nooniend` keeps mixed meshes compatible.
+   (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is replicated
+   normally between v2 peers and preserved by snapshots, though a v1 relay may drop it until
+   upgraded; that loss is not detected automatically. Non-default scopes need the `scopes`
+   capability and are refused for v1 peers. A sealed shared `file`/`s3` area requires every writer
+   on that area to be v2; sealing a node-local store behind `nooniend` keeps mixed meshes
+   compatible.
 4. **Two 2.2.4 alignments are in by default**: `create_entities` deduplicates repeated observations
    inside one entity, and `create_relations` returns skipped relations plus a notice. The nine tools
    keep their names, inputs and outputs otherwise.
@@ -99,8 +102,8 @@ its group.
 | Protocol revision and routes                              | revision `1`, existing routes                                                           | additive capabilities, same routes, `?scope=`                                        |
 | Nine drop-in tools                                        | exact                                                                                   | exact                                                                                |
 | Extension tools                                           | surviving flat names (deprecated aliases still accepted)                                | grouped tools; surviving old names callable but unlisted                             |
-| v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored by a v1 relay; recovered on v2 via contentDigest re-pull and normal replication | replicated, folded and enforced                                                      |
-| Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                                  | markers, acks and digest re-pull propagate them                                      |
+| v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored and possibly dropped by a v1 relay; not automatically re-pulled                | replicated among v2 peers, folded and enforced                                       |
+| Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                                  | markers and acks propagate among v2 peers                                            |
 | Non-default scopes                                        | refused (`scopes` capability absent)                                                    | served under `scopes/<name>/` with certificate grants                                |
 | Sealed shared `file`/`s3` area                            | not supported (v1 cannot read sealed lines)                                             | requires every writer on that area to be v2                                          |
 | Node-local sealed store behind `nooniend`                 | compatible: v2 daemon transfers ordinary ops                                            | sealed at rest, decrypted for transfer over mTLS                                     |
@@ -108,9 +111,12 @@ its group.
 | Transaction tags and idempotency records                  | v1 ignores/strips additive `tx`/`idempotency` fields and applies ordinary operations    | v2 applies complete multi-op transactions all-or-nothing and records idempotency LWW |
 | Settings JSON v2                                          | env/config settings are migration inputs                                                | one `version: 2` JSON file; v1 env variables ignored after migration with a hint     |
 
-If a v1 relay drops metadata, either route around it (v2 peers reconcile directly) or upgrade the
-relay: contentDigest differences trigger a recovery re-pull from a v2 holder, and purge markers are
-re-delivered until acknowledged.
+If a v1 relay drops metadata, upgrade the relay or replace it with a v2 path: the exchange
+reconciles by `maxSeq` and `generation` and does not compare content digests, so a dropped
+operation or stripped envelope field with the same high-water mark is not detected or re-pulled
+automatically. To restore such a shard, re-pull it explicitly from a v2 holder (for example by
+removing the incomplete replica and letting the daemon pull it again) or restore a snapshot that
+carries the metadata. `forget` completion still depends on acknowledgements from reachable peers.
 
 ## Upgrading the CLI and MCP client
 

@@ -44,12 +44,12 @@ export function deprecatedAliasTarget(name: string): DeprecatedAliasTarget | und
     : undefined
 }
 
-/** Map a deprecated 1.x extension name to its canonical multi-action tool name. */
+/** Map a deprecated flat pre-grouping extension name to its canonical multi-action tool name. */
 export function canonicalToolName(name: string): string {
   return deprecatedAliasTarget(name)?.tool ?? name
 }
 
-/** True for the grouped extension write tools and their deprecated 1.x aliases. */
+/** True for the grouped extension write tools and their deprecated flat pre-grouping aliases. */
 export function isExtensionWriteTool(name: string): boolean {
   const canonical = canonicalToolName(name)
   return canonical === "noonien_edit" || canonical === "noonien_decide"

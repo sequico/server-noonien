@@ -281,9 +281,9 @@ as opt-in:
 - **Grouped extension tools** — `noonien_find` (`find_nodes`, `expand_nodes`, `read_conflicts`,
   `read_history`, `read_changes`), `noonien_edit` (`update_entities`, `update_observations`,
   `update_relations`, `set_observations`, `merge_entities`, `attach_blob`) and `noonien_decide`
-  (`resolve_conflict`). The surviving 1.x flat extension names remain callable as deprecated
-  unlisted aliases with their legacy result shape (see [Migration](docs/migration.md) for removed
-  1.x additions such as `find_duplicates`).
+  (`resolve_conflict`). The surviving 1.x flat extension names and the pre-grouping 2.0
+  `attach_blob` alias remain callable as deprecated unlisted aliases with their legacy result shape
+  (see [Migration](docs/migration.md) for removed 1.x additions such as `find_duplicates`).
 - **MCP-native surface and in-band guidance** — progress notifications, request/era-aware logging
   notifications, and the self-contained `memory://guide` field guide carrying workflows, limits
   and examples beside `memory://health`, `memory://quota` and `memory://changes`.
@@ -319,8 +319,9 @@ as opt-in:
   (`packages/client`).
 - **Compatibility** — the nine drop-in tools stay exact, default-scope shards keep the legacy store
   layout and the wire stays at protocol revision `1`, so v1 peers keep converging graph content; new
-  metadata degrades on a v1 relay and is recovered by content-digest re-pull. Surviving
-  deprecated 1.x extension aliases stay callable but unlisted — see
+  metadata degrades on a v1 relay and is replicated among v2 peers, but a dropped operation or
+  stripped envelope field is not automatically re-pulled. Surviving deprecated 1.x extension aliases
+  and the pre-grouping 2.0 `attach_blob` alias stay callable but unlisted — see
   [`docs/migration.md`](docs/migration.md) for the removed 1.x additions.
 
 ## Share across machines

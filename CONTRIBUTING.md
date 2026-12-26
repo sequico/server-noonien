@@ -37,8 +37,8 @@ by hand. Node 24 or later is supported; the development and CI baseline is Node 
    same names, inputs and outputs. Extensions are allowed alongside them as long as the nine stay
    exact; the current extension tools are the grouped `noonien_find`, `noonien_edit` (including the
    `attach_blob` action) and `noonien_decide`, while the surviving deprecated 1.x extension names
-   remain callable but unlisted (removed 1.x additions are listed in
-   [Migration](docs/migration.md)).
+   and the pre-grouping 2.0 `attach_blob` alias remain callable but unlisted (removed 1.x additions
+   are listed in [Migration](docs/migration.md)).
 2. Model behaviour as CRDT operations — additive or tombstone, never an in-place mutation — and add
    or extend the property tests when a change touches merge, serialization or ordering.
 3. Add unit tests for the logic, keep the tree clean (no leftover files), and do not commit

@@ -164,8 +164,11 @@ The total order used to fold (last-writer-wins) is `(hlc, node, seq)`, with `ts`
 missing `hlc`. Only the six graph operations and their tombstones change graph elements; the
 metadata operation types are folded into side maps (element-scoped, scope-scoped or durable purge
 markers) and never count as elements. They are additive and ignorable: a v1 peer skips an unknown
-type and strips the optional `actor`/`session` envelope fields, while v2 restores the metadata by
-content-digest re-pull or snapshot.
+type and strips the optional `actor`/`session` envelope fields, while v2 peers replicate the
+metadata among themselves and preserve it in snapshots. Reconciliation compares `maxSeq` and
+`generation` only; the coverage endpoint reports per-shard `contentDigest`/`coverageDigest` for
+inspection and does not trigger an automatic re-pull when a v1 relay drops metadata or strips
+envelope fields.
 
 A `GET /shards/{node}/ops?after=N` response streams the operations **in sequence order**; the cursor
 `after` is exclusive and defaults to `-1`. A client that reaches the response cap continues from the

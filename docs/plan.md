@@ -67,8 +67,8 @@ Represent every mutation as an operation in an append-only log. The merged state
   fold keeps them in side maps (element-scoped, scope-scoped or durable purge markers), and the
   envelope's
   optional `actor` and `session` fields are additive. v1 peers ignore the new operation types and
-  strip the envelope fields; v2 re-pulls restore them, and default-scope graph content keeps
-  converging on both.
+  strip the envelope fields; v2 peers replicate metadata among themselves and snapshots preserve
+  it, while default-scope graph content keeps converging on both.
 
 Properties required and tested:
 
@@ -355,7 +355,7 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
   and the maintenance commands.
 - Integration tests over the real serving entry (stdio and Streamable HTTP, both protocol eras)
   asserting the nine-tool drop-in contract, the grouped extension tools and surviving deprecated
-  1.x aliases, resources, progress and logging.
+  aliases (1.x names and the pre-grouping 2.0 `attach_blob` alias), resources, progress and logging.
 - Conformance against pinned `@modelcontextprotocol/server-memory`; migration round-trips from an
   official `memory.jsonl`; the mixed v1/v2 mesh matrix, snapshot bootstrap, blob replication and
   fault injection; parser/route fuzzing, benchmark thresholds and the multi-process mesh smoke/soak.
@@ -402,8 +402,8 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
 - **Core CRDT and storage** — an append-only operation log, the fold and its metadata side maps,
   checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, and three
   grouped extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`, with `attach_blob` as a
-  `noonien_edit` action) plus surviving deprecated 1.x extension aliases accepted but unlisted;
-  optional paging on the reads.
+  `noonien_edit` action) plus surviving deprecated 1.x extension aliases and the pre-grouping 2.0
+  `attach_blob` alias accepted but unlisted; optional paging on the reads.
 - **Retrieval and provenance** — as-of views, entity versions, graph diffs, filtered watch, BM25
   ranking with language-neutral Unicode analysis and CJK segmentation, matched-observation results
   with `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, structured
@@ -445,7 +445,8 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
 - **Peer-to-peer sync** (`nooniend`) — the daemon replicates the shards directly between nodes over
   any IP-reachable underlay, with no shared area, over HTTP/JSON with optional mTLS, static/DNS-SRV/
   Tailscale bootstrap and a gossiped peer set; mixed v1/v2 meshes keep converging default-scope graph
-  content while v2 metadata degrades and recovers by content-digest re-pull.
+  content while v2 metadata degrades on v1 relays and is replicated among v2 peers (not
+  automatically re-pulled after a relay drop).
 - **Scaling foundations and cost model** — HLC ordering, incremental reads with a memoized fold,
   checkpointed state and cost-model benchmarks (fold, read after write, checkpoint write/load/size,
   heap on the `file` backend at 20k and 50k operations), cross-shard compaction, cost signals in

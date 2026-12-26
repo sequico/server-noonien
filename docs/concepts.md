@@ -16,7 +16,8 @@ wire contract in [Protocol](protocol.md).
   convergent.
 - **Metadata** (annotations, confirmations, attachments, aliases, conflict
   settles, purge markers) is folded into side maps and is never a graph element;
-  v1 peers ignore it and v2 recovers it by digest re-pull.
+  v1 peers ignore it, v2 peers replicate it among themselves, and snapshots
+  preserve it (a v1 relay's loss is not automatically re-pulled).
 - **Reads** are incremental: changed shards are decoded once, the fold is
   memoized, and current-state reads are checkpointed at
   `state/<node>/checkpoint.json`; historical/as-of reads fold the retained log.

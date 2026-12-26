@@ -79,7 +79,8 @@ route around the permission prompt. A passing gate is 0/0/0.
 
 - **Wire compatibility**: protocol revision `1`; the nine official tools keep exact names, inputs,
   outputs and messages; extension actions are grouped under `noonien_find`, `noonien_edit` and
-  `noonien_decide` with surviving deprecated 1.x aliases callable but unlisted.
+  `noonien_decide` with surviving deprecated 1.x aliases and the pre-grouping 2.0 `attach_blob`
+  alias callable but unlisted.
 - **CRDT**: append-only operation log; LWW-Element-Set fold ordered by `(HLC, node, seq)`;
   tombstones for deletes; `shard.compact` metadata is ignored by the fold. A v2 write producing two
   or more operations is one closed transaction with additive `tx`/idempotency metadata (v1 codecs
@@ -116,7 +117,8 @@ route around the permission prompt. A passing gate is 0/0/0.
 
 1. Keep the nine official tool names, inputs and outputs exact. Extensions beside them are grouped
    `noonien_find`, `noonien_edit` (including `attach_blob`) and `noonien_decide`; surviving
-   deprecated 1.x flat names stay unlisted aliases, not new surface.
+   deprecated 1.x flat names and the pre-grouping 2.0 `attach_blob` alias stay unlisted aliases,
+   not new surface.
 2. Model graph changes as additive/tombstone operations in `src/graph/`; never mutate shareable state
    in place.
 3. Register names/settings/commands/resources in their single catalogs, then update in-binary

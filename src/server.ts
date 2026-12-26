@@ -1454,9 +1454,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     )
   }
 
-  // Surviving deprecated 1.x extension names stay callable but are never listed:
-  // translate the call to the grouped tool and action, and strip the echoed action from
-  // the legacy result so a v1 client sees the exact shape it expects.
+  // Surviving deprecated flat extension names (1.x names and attach_blob) stay callable
+  // but are never listed: translate the call to the grouped tool and action, and strip
+  // the echoed action from the legacy result so a legacy client sees the exact shape it
+  // expects.
   server.server.use("tools/call", async (request, ctx, next) => {
     const params = request.params as { name?: unknown; arguments?: unknown } | undefined
     if (typeof params?.name !== "string") {

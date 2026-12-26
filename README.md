@@ -374,7 +374,7 @@ wildcard address.
 
 How it behaves:
 
-- **Never authors operations.** Each node's MCP server writes only its own `<node>.jsonl`; the
+- **Never authors graph operations.** Each node's MCP server writes only its own `<node>.jsonl`; the
   daemon keeps replicas of the peers' shards and only ever pushes its own shards — the base shard
   and its one-off `-import`, `-restore` and `-daemon` shards — so the single-writer rule holds. It
   also restores its own shards from a peer's replica when the local copy is behind.

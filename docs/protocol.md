@@ -13,7 +13,7 @@ configuration is listed in
 | Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                          |
 | Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                         |
 | Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                            |
-| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); every candidate must answer `GET /info` before joining                              |
+| Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly, a bare candidate must answer `GET /info` first |
 | Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                  |
 | Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)               |
 | Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                |
@@ -60,10 +60,12 @@ completeness.
 - Every node has a **node id** (unique per machine), a **`host:port` address**, and an integer
   **version** (a logical stamp set when the node starts, so a restart is a fresh identity; used only
   to detect staleness in gossip, never as the protocol revision).
-- A discovery source (Tailscale, `_nooniend._tcp` DNS SRV records, or a static seed) returns
-  **candidates**. A candidate is adopted into the membership only after it answers `GET /info`; the
-  node id always comes from that answer, never from the discovery source, so a device on the network
-  that does not run `nooniend` is never adopted.
+- A discovery source (Tailscale, `_nooniend._tcp` DNS SRV records, or a bare static address)
+  returns **candidates**. A candidate is adopted into the membership only after it answers
+  `GET /info`; the node id always comes from that answer, never from the discovery source, so a
+  device on the network that does not run `nooniend` is never adopted. A static `node@host:port`
+  seed names its node id explicitly: it is operator intent and enters the membership directly on
+  the first discovery.
 - Every request carries the caller's identity in three request headers:
 
   | Header              | Meaning                                |

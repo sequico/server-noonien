@@ -420,8 +420,8 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
 - **MCP-native surface and SDK** — progress notifications, logging notifications and the standalone
   `@sequico/noonien-htclient` typed SDK.
 - **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
-  catch-up, blob replication by hash, per-scope crypto keys, optional AES-256-GCM encryption at rest
-  (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
+  catch-up, blob replication by hash, optional AES-256-GCM sealing bound to key, location and
+  scope (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
   policy and certificate-CN validation, corruption detection with automatic replica re-pull, and the
   `noonien upgrade` layout validation.
 - **S3 backend** — shards as objects written with versioned conditional writes that are retried on

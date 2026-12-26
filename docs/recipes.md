@@ -96,9 +96,11 @@ NOONIEND_TAILSCALE=true nooniend
 ```
 
 `NOONIEND_TAILSCALE=true` derives candidate addresses from `tailscale status`;
-a peer joins only after answering `/info` with its own node id. With no
-Tailscale, give one seed (`NOONIEND_PEERS=node1.tailnet.example:49778`) on one
-node; membership propagates. Verify on any node:
+a bare candidate joins only after answering `/info` with its own node id (a
+`node@host:port` static seed names its id explicitly and enters membership
+directly). With no Tailscale, give one seed
+(`NOONIEND_PEERS=node1.tailnet.example:49778`) on one node; membership
+propagates. Verify on any node:
 
 ```sh
 curl -s http://127.0.0.1:49778/status
@@ -115,7 +117,6 @@ Description=nooniend — peer-to-peer shard replication
 After=network-online.target
 
 [Service]
-EnvironmentFile=%h/.config/noonien/nooniend.env
 ExecStart=%h/.local/bin/nooniend
 Restart=always
 RestartSec=5
@@ -123,6 +124,10 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 ```
+
+The unit reads the default v2 settings file (`$XDG_CONFIG_HOME/noonien/config.json`, falling back
+to `~/.config/noonien/config.json`); set `Environment=NOONIEN_CONFIG_FILE=/path/to/config.json`
+under `[Service]` to point it at another file.
 
 ```sh
 systemctl --user daemon-reload

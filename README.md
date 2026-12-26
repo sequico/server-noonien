@@ -312,8 +312,8 @@ as opt-in:
   compression for large JSON responses, graceful drain, per-peer limits and byte budgets, structured
   audit trail, actor/session envelopes and `noonien audit`/`revert`.
 - **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
-  catch-up, blob replication by hash, per-scope crypto keys, optional AES-256-GCM encryption at rest
-  (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
+  catch-up, blob replication by hash, optional AES-256-GCM sealing bound to key, location and
+  scope (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
   policy and certificate-CN validation, corruption detection with automatic replica re-pull, and the
   `noonien upgrade` layout validation.
 - **SDK** — the standalone `@sequico/noonien-htclient` typed HTTP and in-process SDK
@@ -433,13 +433,17 @@ Description=nooniend — peer-to-peer shard replication
 After=network-online.target
 
 [Service]
-EnvironmentFile=%h/.config/noonien/nooniend.env
 ExecStart=%h/.local/bin/nooniend
 Restart=on-failure
 
 [Install]
 WantedBy=default.target
 ```
+
+`nooniend` reads the default v2 settings file (`$XDG_CONFIG_HOME/noonien/config.json`, falling
+back to `~/.config/noonien/config.json`); to point the service at another file, set
+`Environment=NOONIEN_CONFIG_FILE=/path/to/config.json` in `[Service]` — the only runtime
+environment pointer.
 
 ### The daemon HTTP API
 

@@ -437,61 +437,60 @@ pushes only its own shards (base plus -import, -restore and -daemon variants),
 and restores its own lost shards from a peer.
 Configuration is read from the one versioned JSON settings file (daemon
 section; version: 2, see docs/configuration.md); v1 NOONIEND_* environment
-variables are migrated automatically on first v2 start and ignored afterwards.
+variables are migration inputs only and are ignored once the v2 JSON exists.
 Shared keys: dir (default ~/.noonien), nodeId (default hostname; unique per
-machine and the certificate CN under mTLS), scope (default default) and
-backend=file (the daemon replicates a directory, so memory/s3 are refused).
-keyFile seals the daemon's peer knowledge when set. The setting names below are
-the v1 migration variables kept in the reference; the same fields live under
-daemon.* in config.json.
+machine and the certificate CN under mTLS), scope (default default),
+backend=file (the daemon replicates a directory, so memory/s3 are refused) and
+keyFile (seals the daemon's peer knowledge when set).
 
-At least one discovery source reaches peers: NOONIEND_TAILSCALE,
-NOONIEND_DNS_SRV or NOONIEND_PEERS. Discovery proposes candidates; a candidate
-joins only after answering GET /info with its own node id. With mTLS every
-route requires a client certificate whose CN is the peer node id.
+At least one discovery source reaches peers: daemon.tailscale, daemon.dnsSrv or
+daemon.peers. A bare candidate joins only after answering GET /info with its
+own node id; a node@host:port static seed names its id explicitly and enters
+membership directly. With mTLS every route requires a client certificate whose
+CN is the peer node id.
 
 Transport and discovery:
-  NOONIEND_LISTEN          listen host:port or bare port (default 0.0.0.0:49778)
-  NOONIEND_ADVERTISE       host:port peers dial (default listen host/hostname)
-  NOONIEND_PEERS           static seeds, comma-separated node@host:port or host:port
-  NOONIEND_DNS_SRV         domain whose _nooniend._tcp SRV records are seeds
-  NOONIEND_TAILSCALE       on/off; derive candidates from tailscale status
-  NOONIEND_DISCOVER_INTERVAL seconds between discovery refreshes (300; 0 once)
-  NOONIEND_INTERVAL        anti-entropy period seconds (30)
-  NOONIEND_PUSH            reconcile on local shard change (on)
-  NOONIEND_FANOUT          peers sampled per round (0 = every reachable peer;
-                           a cap > 0 excludes NOONIEND_GC and is refused with it)
-  NOONIEND_DIGEST_MIN_SHARDS digest threshold (32; 0 = whenever supported)
-  NOONIEND_CHANNELS        membership on its own channel (off)
-  NOONIEND_RELAY           comma-separated node ids always sampled (relays)
+  daemon.listen            listen host:port or bare port (default 0.0.0.0:49778)
+  daemon.advertise         host:port peers dial (default listen host/hostname)
+  daemon.peers             static seeds, comma-separated node@host:port or host:port
+  daemon.dnsSrv            domain whose _nooniend._tcp SRV records are seeds
+  daemon.tailscale         on/off; derive candidates from tailscale status (false)
+  daemon.discoverInterval  seconds between discovery refreshes (300; 0 once)
+  daemon.interval          anti-entropy period seconds (30)
+  daemon.push              reconcile on local shard change (true)
+  daemon.fanout            peers sampled per round (0 = every reachable peer;
+                           a cap > 0 excludes daemon.gc and is refused with it)
+  daemon.digestMinShards   digest threshold (32; 0 = whenever supported)
+  daemon.channels          membership on its own channel (false)
+  daemon.relay             comma-separated node ids always sampled (relays)
 Liveness and membership:
-  NOONIEND_SUSPECT_AFTER   failed exchanges before suspect (3)
-  NOONIEND_DEAD_AFTER      failures before dead (6; must be >= suspect)
-  NOONIEND_DEAD_RETRY      seconds before retrying a dead peer (300)
-  NOONIEND_MEMBERSHIP_TTL  seconds before forgetting a dead peer (604800)
+  daemon.suspectAfter      failed exchanges before suspect (3)
+  daemon.deadAfter         failures before dead (6; must be >= suspectAfter)
+  daemon.deadRetry         seconds before retrying a dead peer (300)
+  daemon.membershipTtl     seconds before forgetting a dead peer (604800)
 Collection and retention:
-  NOONIEND_GC              collect tombstones under the safety gate (on)
-  NOONIEND_FORGET_AFTER    silence seconds before retiring a peer (15552000 = 180d; 0 never)
-  NOONIEND_REVOKED         node ids refused on every route
-  NOONIEND_DEPARTED        node ids forfeited: replica discarded, collection unblocked
+  daemon.gc                collect tombstones under the safety gate (true)
+  daemon.forgetAfter       silence seconds before retiring a peer (15552000 = 180d; 0 never)
+  daemon.revoked           node ids refused on every route
+  daemon.departed          node ids forfeited: replica discarded, collection unblocked
 Observability and delivery:
-  NOONIEND_HOOK_URL        http(s) URL POSTed { node, watermark, scope? } when the
+  daemon.hookUrl           http(s) URL POSTed { node, watermark, scope? } when the
                            stable watermark advances (best effort; scope included for
                            non-default scopes)
-  NOONIEND_LOCAL_LISTEN    loopback /sync listener (127.0.0.1:0)
-  NOONIEND_LOCAL_STATUS    on/off; off disables the loopback /sync listener
-  NOONIEND_LOCAL_STATE_FILE runtime file with the local listener URL and token
+  daemon.local.listen      loopback /sync listener (127.0.0.1:0)
+  daemon.local.status      on/off; off disables the loopback /sync listener (true)
+  daemon.local.stateFile   runtime file with the local listener URL and token
                            (a leading ~ expands)
-  NOONIEND_LOCAL_STATE_DIR base directory for that runtime file (a leading ~ expands)
+  daemon.local.stateDir    base directory for that runtime file (a leading ~ expands)
 TLS and mTLS:
-  NOONIEND_TLS_CERT, NOONIEND_TLS_KEY  certificate and key (both or neither)
-  NOONIEND_TLS_CA                     CA bundle verifying peer certificates
-  NOONIEND_TLS_REQUIRE_CLIENT         require client certificates (on)
-  NOONIEND_TLS_MIN_VERSION            TLSv1.2 (default) or TLSv1.3
-  NOONIEND_TLS_CIPHERS                colon-separated cipher list
+  daemon.tls.cert, daemon.tls.key  certificate and key (both or neither)
+  daemon.tls.ca                    CA bundle verifying peer certificates
+  daemon.tls.requireClient         require client certificates (true)
+  daemon.tls.minVersion            TLSv1.2 (default) or TLSv1.3
+  daemon.tls.ciphers               colon-separated cipher list
 Scopes and replication routes (HTTP/JSON):
-  NOONIEND_SCOPES          scopes this daemon serves and replicates
-                           (comma-separated; default: NOONIEN_SCOPE only;
+  daemon.scopes            scopes this daemon serves and replicates
+                           (comma-separated; default: the configured scope;
                            non-default scopes require mTLS)
   GET /health /info /sync /peers /membership /status /graph /shards
       /shards/digest /shards/coverage /shards/{node}/snapshot
@@ -501,10 +500,17 @@ Scopes and replication routes (HTTP/JSON):
   Every route except /info accepts ?scope=<name>; non-default scopes require
   certificate URI SAN grants (urn:noonien:scope:<name> or noonien://scope/<name>).
 
-Examples:
-  NOONIEN_DIR=~/.noonien NOONIEND_TAILSCALE=true nooniend
-  NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_PEERS=10.0.0.2:49778 nooniend
-  NOONIEND_LISTEN=0.0.0.0:49778 NOONIEND_ADVERTISE=node1:49778 nooniend
+Examples (config.json; v1 NOONIEN_*/NOONIEND_* variables are first-start
+migration inputs only):
+  { "version": 2, "dir": "~/.noonien", "nodeId": "node1",
+    "daemon": { "tailscale": true } }
+  { "version": 2, "dir": "/srv/noonien", "nodeId": "node1",
+    "daemon": { "peers": ["10.0.0.2:49778"] } }
+  { "version": 2,
+    "daemon": { "listen": "0.0.0.0:49778", "advertise": "node1:49778",
+                "tls": { "cert": "/etc/noonien/daemon.crt",
+                         "key": "/etc/noonien/daemon.key",
+                         "ca": "/etc/noonien/ca.crt" } } }
 
 Signals: SIGINT and SIGTERM stop the daemon after the in-flight round finishes.
 `

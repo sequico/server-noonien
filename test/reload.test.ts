@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { MemoryGraph } from "../src/graph/graph.js"
 import { type HttpServerHandle, startHttpServer } from "../src/http.js"
+import { bootstrapRuntime } from "../src/runtime.js"
 import { effectiveEnv } from "../src/settings.js"
 import { acquireStoreLock } from "../src/store/lock.js"
 import { ShardLog } from "../src/store/log.js"
@@ -208,6 +209,41 @@ describe("explicit configuration reload", () => {
       "utf8",
     )
     expect(() => handle.reload()).toThrow(/compactAfter, compactBytes, gc/)
+  })
+
+  it("refuses HTTP bind and TLS changes on a runtime reload without an HTTP listener", async () => {
+    const directory = await createTempDirectory("noonien-reload-runtime-")
+    directories.push(directory)
+    const file = join(directory, "config.json")
+    const base = {
+      version: 2,
+      backend: "memory",
+      dir: directory,
+      nodeId: "runtime-bind",
+    }
+    await writeFile(
+      file,
+      JSON.stringify({ ...base, http: { host: "127.0.0.1", port: 3001 } }),
+      "utf8",
+    )
+    const handle = await bootstrapRuntime({
+      env: { NOONIEN_CONFIG_FILE: file },
+      startMaintenance: false,
+      lock: false,
+    })
+    try {
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...base,
+          http: { host: "0.0.0.0", port: 3002, tls: { minVersion: "TLSv1.3" } },
+        }),
+        "utf8",
+      )
+      expect(() => handle.reload()).toThrow(/http\.host, http\.port, http\.tls/)
+    } finally {
+      await handle.close()
+    }
   })
 
   it("releases the store lock when graph construction fails", async () => {

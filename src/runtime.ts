@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { autoImportFromMemoryFile } from "./adoption.js"
+import { HTTP_DEFAULT_HOST, HTTP_DEFAULT_PORT } from "./auth.js"
 import { type Config, createBackend, createMemoryGraph, loadConfig } from "./config.js"
 import { describe, warn } from "./diagnostics.js"
+import { nonEmptyTrimmed } from "./env.js"
 import type { MemoryGraph } from "./graph/graph.js"
 import type { Metrics } from "./metrics.js"
 import {
@@ -92,11 +94,74 @@ export interface RuntimeBootstrapOptions {
   readonly metrics?: Metrics | undefined
   /** Acquire the shared file-store lock when this runtime owns the graph. */
   readonly lock?: boolean | undefined
-  /** Import MEMORY_FILE_PATH on first start (stdio server). */
+  /** Import memoryFilePath on first start (MCP server transports). */
   readonly autoImport?: boolean | undefined
   /** Start the maintenance tick immediately (long-running transports). */
   readonly startMaintenance?: boolean | undefined
   readonly maintenanceIntervalMs?: number | undefined
+  /** HTTP bind fields fixed by the server invocation, overriding the settings. */
+  readonly httpBindOverrides?: HttpBindOverrides | undefined
+}
+
+export interface HttpBindOverrides {
+  readonly host?: boolean | undefined
+  readonly port?: boolean | undefined
+  readonly tls?: boolean | undefined
+}
+
+interface HttpBindSettings {
+  readonly host: string
+  readonly port: number
+  readonly tls: string
+}
+
+function httpPortFromEnv(env: NodeJS.ProcessEnv): number {
+  const raw = nonEmptyTrimmed(env["NOONIEN_HTTP_PORT"])
+  const port = raw === undefined ? HTTP_DEFAULT_PORT : Number(raw)
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`http.port must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
+  }
+  return port
+}
+
+function httpTlsSignature(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify([
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_KEY"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CA"]) ?? "",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_MIN_VERSION"]) ?? "TLSv1.2",
+    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CIPHERS"]) ?? "",
+  ])
+}
+
+function httpBindFromEnv(env: NodeJS.ProcessEnv, overrides?: HttpBindOverrides): HttpBindSettings {
+  return {
+    host: nonEmptyTrimmed(env["NOONIEN_HTTP_HOST"]) ?? HTTP_DEFAULT_HOST,
+    port: overrides?.port === true ? 0 : httpPortFromEnv(env),
+    tls: httpTlsSignature(env),
+  }
+}
+
+function assertHttpBindUnchanged(
+  initial: HttpBindSettings,
+  next: HttpBindSettings,
+  overrides: HttpBindOverrides | undefined,
+): void {
+  const changed: string[] = []
+  if (overrides?.host !== true && next.host !== initial.host) {
+    changed.push("http.host")
+  }
+  if (overrides?.port !== true && next.port !== initial.port) {
+    changed.push("http.port")
+  }
+  if (overrides?.tls !== true && next.tls !== initial.tls) {
+    changed.push("http.tls")
+  }
+  if (changed.length > 0) {
+    throw new Error(
+      `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,
+    )
+  }
 }
 
 /** The runtime-owned settings, graph, lock, services and timers shared by entry points. */
@@ -125,6 +190,7 @@ export async function bootstrapRuntime(
   let settings = loadSettingsSnapshot(sourceEnv)
   let currentEnv = settings.env as NodeJS.ProcessEnv
   const config = loadConfig(currentEnv)
+  const initialHttpBind = httpBindFromEnv(currentEnv, options.httpBindOverrides)
   let ownsGraph = false
   let storeLock: StoreLock | undefined
   let graph = options.graph
@@ -182,6 +248,11 @@ export async function bootstrapRuntime(
           `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,
         )
       }
+      assertHttpBindUnchanged(
+        initialHttpBind,
+        httpBindFromEnv(nextEnv, options.httpBindOverrides),
+        options.httpBindOverrides,
+      )
       const result = apply(nextEnv)
       settings = nextSettings
       currentEnv = nextEnv

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { autoImportFromMemoryFile } from "../src/adoption.js"
 import { CLIENTS, clientSnippet } from "../src/clients.js"
 import { createMemoryGraph } from "../src/config.js"
+import { startHttpServer } from "../src/http.js"
 import { runSetup } from "../src/setup.js"
 import { createTempDirectory } from "./support/tmp.js"
 
@@ -75,6 +76,31 @@ describe("MEMORY_FILE_PATH auto-import", () => {
         await readFile(join(store, "state", "n1", "import.json"), "utf8"),
       ) as { sha256?: string }
       expect(typeof marker.sha256).toBe("string")
+    }
+  })
+
+  it("auto-imports memoryFilePath on first HTTP server start", async () => {
+    const directory = await tempDirectory()
+    const source = join(directory, "memory.jsonl")
+    await writeFile(source, OFFICIAL)
+    const store = join(directory, "store")
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_DIR: store,
+        NOONIEN_NODE_ID: "http-import",
+        MEMORY_FILE_PATH: source,
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    try {
+      const marker = JSON.parse(
+        await readFile(join(store, "state", "http-import", "import.json"), "utf8"),
+      ) as { sha256?: string }
+      expect(typeof marker.sha256).toBe("string")
+    } finally {
+      await handle.close()
     }
   })
 

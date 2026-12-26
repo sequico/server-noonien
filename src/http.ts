@@ -300,48 +300,6 @@ const SDK_BODY_LIMIT = Number.MAX_SAFE_INTEGER
 /** Explicit ceiling for legacy HTTP sessions; the oldest session is evicted first. */
 export const MAX_LEGACY_SESSIONS = 256
 
-function tlsBindSignature(env: NodeJS.ProcessEnv): string {
-  return JSON.stringify([
-    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CERT"]) ?? "",
-    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_KEY"]) ?? "",
-    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CA"]) ?? "",
-    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_MIN_VERSION"]) ?? "TLSv1.2",
-    nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CIPHERS"]) ?? "",
-  ])
-}
-
-function assertHttpBindUnchanged(
-  options: HttpServerOptions,
-  initial: { readonly host: string; readonly port: number; readonly tls: string | undefined },
-  nextEnv: NodeJS.ProcessEnv,
-): void {
-  const changed: string[] = []
-  if (options.host === undefined) {
-    const nextHost = nonEmptyTrimmed(nextEnv["NOONIEN_HTTP_HOST"]) ?? HTTP_DEFAULT_HOST
-    if (nextHost !== initial.host) {
-      changed.push("http.host")
-    }
-  }
-  if (options.port === undefined) {
-    const rawNextPort = nonEmptyTrimmed(nextEnv["NOONIEN_HTTP_PORT"])
-    const nextPort = rawNextPort === undefined ? HTTP_DEFAULT_PORT : Number(rawNextPort)
-    if (!Number.isInteger(nextPort) || nextPort < 0 || nextPort > 65535) {
-      throw new Error(`http.port must be a port number, got ${nextEnv["NOONIEN_HTTP_PORT"]}`)
-    }
-    if (nextPort !== initial.port) {
-      changed.push("http.port")
-    }
-  }
-  if (options.tls === undefined && tlsBindSignature(nextEnv) !== initial.tls) {
-    changed.push("http.tls")
-  }
-  if (changed.length > 0) {
-    throw new Error(
-      `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,
-    )
-  }
-}
-
 const MAX_OPERATION_SESSION_LENGTH = 256
 
 /** Validate an optional client session hint before stamping it on operations. */
@@ -586,11 +544,6 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`http.port must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
   }
-  const initialBind = {
-    host,
-    port,
-    tls: options.tls === undefined ? tlsBindSignature(env) : undefined,
-  }
   const tls = options.tls ?? (await loadHttpTls(env))
   const envBehindProxy = parseFlag(env["NOONIEN_HTTP_BEHIND_PROXY"], false, "http.behindProxy")
   let behindProxy = options.behindProxy === true || envBehindProxy
@@ -606,7 +559,13 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     ...(options.graph === undefined ? {} : { graph: options.graph }),
     metrics,
     lock: true,
+    autoImport: true,
     startMaintenance: false,
+    httpBindOverrides: {
+      host: options.host !== undefined,
+      port: options.port !== undefined,
+      tls: options.tls !== undefined,
+    },
   })
   const activeGraph = runtime.graph
   const config = runtime.config
@@ -769,7 +728,6 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   /** Re-read the configuration file and apply the reloadable, non-bind policy. */
   const reload = (): ReloadReport => {
     return runtime.reload((nextEnv) => {
-      assertHttpBindUnchanged(options, initialBind, nextEnv)
       const nextAuth = options.auth ?? loadAuthConfig(nextEnv)
       const nextEnvBehindProxy = parseFlag(
         nextEnv["NOONIEN_HTTP_BEHIND_PROXY"],

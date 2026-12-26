@@ -84,6 +84,12 @@ export function parseForgetTarget(raw: string): ForgetTarget {
     }
     return { kind: "key", entityName: rest.slice(0, colon), key: rest.slice(colon + 1) }
   }
+  const relationTarget = (parts: readonly string[]): ForgetTarget => ({
+    kind: "relation",
+    from: parts[0] ?? "",
+    to: parts[1] ?? "",
+    relationType: parts[2] ?? "",
+  })
   if (raw.startsWith("relation:")) {
     const parts = raw.slice("relation:".length).split("|")
     if (parts.length !== 3) {
@@ -91,22 +97,12 @@ export function parseForgetTarget(raw: string): ForgetTarget {
         `relation target must be relation:<from>|<to>|<type>, got ${JSON.stringify(raw)}`,
       )
     }
-    return {
-      kind: "relation",
-      from: parts[0] ?? "",
-      to: parts[1] ?? "",
-      relationType: parts[2] ?? "",
-    }
+    return relationTarget(parts)
   }
   if (raw.includes("|")) {
     const parts = raw.split("|")
     if (parts.length === 3) {
-      return {
-        kind: "relation",
-        from: parts[0] ?? "",
-        to: parts[1] ?? "",
-        relationType: parts[2] ?? "",
-      }
+      return relationTarget(parts)
     }
   }
   // A bare argument is a content when it contains a colon-space or matches an

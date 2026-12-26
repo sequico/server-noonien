@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { readFileSync, statSync } from "node:fs"
+import { nonEmptyTrimmed } from "./env.js"
 import { readKeyringSecret } from "./keyring.js"
 import { resolvePath } from "./paths.js"
 import { effectiveEnv } from "./settings.js"
@@ -60,8 +61,8 @@ export function resolveConfiguredSecret(
   source: NodeJS.ProcessEnv = process.env,
   label = "secret",
 ): string | undefined {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return undefined
   }
   if (!trimmed.startsWith("file:") && !trimmed.startsWith("keyring:")) {

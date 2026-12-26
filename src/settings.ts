@@ -725,22 +725,29 @@ function configContainsSecrets(raw: unknown): boolean {
   return isRecord(keyring) && Object.keys(keyring).length > 0
 }
 
+function readRawConfigFile(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"))
+  } catch (error) {
+    throw new Error(`cannot read configuration file ${path}: ${describe(error)}`)
+  }
+}
+
+function assertConfigFileMode(path: string, raw: unknown, mode: number): void {
+  if (configContainsSecrets(raw) && (mode & 0o077) !== 0) {
+    throw new Error(
+      `configuration file ${path} contains secrets and must be mode 0600 (group/other permissions are refused)`,
+    )
+  }
+}
+
 function readConfigFile(path: string, status: CachedStat): ParsedConfig {
   const cached = configCache.get(path)
   if (cached !== undefined && cached.fingerprint === status.fingerprint) {
     return cached.parsed
   }
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"))
-  } catch (error) {
-    throw new Error(`cannot read configuration file ${path}: ${describe(error)}`)
-  }
-  if (configContainsSecrets(raw) && (status.mode & 0o077) !== 0) {
-    throw new Error(
-      `configuration file ${path} contains secrets and must be mode 0600 (group/other permissions are refused)`,
-    )
-  }
+  const raw = readRawConfigFile(path)
+  assertConfigFileMode(path, raw, status.mode)
   const parsed = parseConfigObject(raw)
   configCache.set(path, { fingerprint: status.fingerprint, parsed })
   return parsed
@@ -913,12 +920,7 @@ export function migrateLegacySettings(
     clearResolutionCaches()
     return { migrated: true, path, backup: undefined, legacyEnvKeys, reason: undefined }
   }
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"))
-  } catch (error) {
-    throw new Error(`cannot read configuration file ${path}: ${describe(error)}`)
-  }
+  const raw = readRawConfigFile(path)
   const parsed = parseConfigObject(raw)
   if (parsed.version === SETTINGS_VERSION) {
     return {
@@ -929,11 +931,7 @@ export function migrateLegacySettings(
       reason: "already-v2",
     }
   }
-  if (configContainsSecrets(raw) && (mode & 0o077) !== 0) {
-    throw new Error(
-      `configuration file ${path} contains secrets and must be mode 0600 (group/other permissions are refused)`,
-    )
-  }
+  assertConfigFileMode(path, raw, mode)
   const all = new Map<string, string>([...parsed.values, ...parsed.dynamicValues])
   for (const [name, value] of legacySettingEnvEntries(source)) {
     all.set(name, value)

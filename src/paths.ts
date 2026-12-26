@@ -4,6 +4,7 @@
 
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
+import { nonEmptyTrimmed } from "./env.js"
 
 /** The home directory a path expands against: HOME, then USERPROFILE, then the OS user. */
 export function homeDirectory(env: NodeJS.ProcessEnv = process.env): string {
@@ -19,8 +20,8 @@ export function expandPath(
   value: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const trimmed = value?.trim()
-  if (trimmed === undefined || trimmed === "") {
+  const trimmed = nonEmptyTrimmed(value)
+  if (trimmed === undefined) {
     return undefined
   }
   const home = homeDirectory(env)

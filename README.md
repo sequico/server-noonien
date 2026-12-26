@@ -984,9 +984,10 @@ and in full only where it is needed.
   only narrow the tools the scopes already allow. Bearer token files and config files containing
   secrets require mode `0600`.
 - **Encryption at rest.** `NOONIEN_KEY_FILE` enables optional AES-256-GCM sealing of shards,
-  checkpoints, state, config, blobs, quarantine and daemon peer knowledge; `noonien reseal` rotates
-  the key under an exclusive lock. A sealed shared area requires every writer to be a current v2
-  node, while a node-local sealed store behind `nooniend` stays compatible with v1 peers because the
+  checkpoints, state, config, blobs, quarantine and daemon peer knowledge, authenticated per key
+  and location so plaintext or repositioned ciphertext is refused; `noonien reseal` rotates the key
+  under an exclusive lock. A sealed shared area requires every writer to be a current v2 node,
+  while a node-local sealed store behind `nooniend` stays compatible with v1 peers because the
   daemon transfers ordinary operations over mTLS.
 - **Reporting a vulnerability.** Do not open a public issue — see [`SECURITY.md`](SECURITY.md).
 

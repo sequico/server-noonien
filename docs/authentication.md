@@ -37,7 +37,9 @@ NOONIEN_PROFILE=read-only server-noonien
 `server-noonien --transport streamable-http` serves `/mcp` on `127.0.0.1:3001` by default. It
 serves both protocol eras: the legacy era through per-session Streamable HTTP transports and the
 modern era (protocol revision `2026-07-28`) through the SDK handler. Foreign browser origins are
-refused with `403`; no CORS headers are sent.
+refused with `403`; no CORS headers are sent. Every request must carry a `Host` naming the bound
+host or an allowed-origin hostname (`403` otherwise), so a DNS-rebinding page cannot reach the port
+through a foreign name; request bodies larger than the configured payload limit are answered `413`.
 
 | `NOONIEN_AUTH`  | Behaviour                                                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------- |

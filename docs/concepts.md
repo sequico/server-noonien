@@ -274,8 +274,9 @@ grant serves `default` only.
 
 `NOONIEN_KEY_FILE` (a key file: base64, hex or raw 32 bytes, or
 `keyring:<name>`) enables AES-256-GCM sealing of shards, objects, checkpoints,
-state, config, blobs, quarantine and daemon peer knowledge. A wrong key fails
-loudly; it never falls back to plaintext. A sealed shared area requires every
+state, config, blobs, quarantine and daemon peer knowledge. A wrong key or
+ciphertext moved to another key/location fails loudly; plaintext is refused
+while legacy v1 sealed records still decrypt. A sealed shared area requires every
 writer to be v2; a node-local sealed store behind `nooniend` stays compatible
 with v1 peers because the daemon decrypts ordinary operations for transfer over
 mTLS. `noonien reseal` re-encrypts under a new key under an exclusive lock. See

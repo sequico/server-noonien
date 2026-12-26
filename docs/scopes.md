@@ -12,8 +12,10 @@
   `default` only. Plain HTTP serves only `default`.
 - A daemon serves the scopes listed in `NOONIEND_SCOPES`; every route except
   `/info` accepts `?scope=<name>` (malformed `400`, ungranted/unserved `403`).
-- `NOONIEN_KEY_FILE` seals the whole store at rest with AES-256-GCM; a wrong key
-  fails loudly and never falls back to plaintext. `noonien reseal` rotates it.
+- `NOONIEN_KEY_FILE` seals the whole store at rest with AES-256-GCM; sealed data
+  is authenticated against its key and location, a wrong key or swapped value
+  fails loudly and plaintext is refused (legacy v1 sealed records still decrypt).
+  `noonien reseal` rotates it and can convert a plaintext store.
 
 ```sh
 # Client/server in the "team" scope, daemon serving both scopes

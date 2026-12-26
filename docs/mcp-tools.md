@@ -34,9 +34,12 @@ Shared rules in one paragraph:
   (actor/scope scoped: same-payload retry returns the stored result, different
   payload is refused with `refused: "idempotency"`, concurrent cross-node
   duplicates flag the loser in `read_conflicts`/`doctor` for revert) and `batch`
-  (ordered write actions committed as one transaction). HTTP write calls also
-  read `Idempotency-Key` or `X-Idempotency-Key` and `X-Dry-Run` headers. The
-  nine official tools keep their exact schemas.
+  (ordered `{ action, ...fields }` write entries of that tool, validated against
+  each action schema and committed as one transaction; a refused entry aborts the
+  batch and writes nothing). `dryRun` also skips blob writes and resource
+  notifications. HTTP write calls also read `Idempotency-Key` or
+  `X-Idempotency-Key` and `X-Dry-Run` headers. The nine official tools keep their
+  exact schemas.
 - Tool calls return JSON text in `content` and the same value as
   `structuredContent` (grouped tools add `action` to `structuredContent`).
   Errors set `isError: true`. Limit, stale-precondition and idempotency
@@ -508,7 +511,8 @@ Attaches a content-addressed binary blob (screenshot, PDF, audio) to an existing
 observation without touching its text. Supply base64 `data` plus `mime`, or the
 `hash` of an existing blob; optional `name` is a display name. Bytes are
 deduplicated by SHA-256 and replicated by the daemon; size and MIME limits from
-`blobs.*` apply.
+`blobs.*` apply. `dryRun: true` validates the request, computes the metadata and
+writes neither the blob nor the attachment.
 
 **Result:** `{ hash, mime, size, name? }`
 

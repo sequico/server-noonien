@@ -203,7 +203,11 @@ last sequence received, so a shard larger than one response is pulled page by pa
   (the compressed body's SHA-256 content address), beside `x-noonien-node`, `x-noonien-generation`,
   `x-noonien-max-seq`, `x-noonien-length`, `x-noonien-sha256` and
   `x-noonien-compressed-sha256`; a peer without the manifest headers is still accepted after the
-  body checks. Blob GET supports `Range` and returns `x-noonien-sha256`.
+  body checks. Blob GET supports `Range` (including suffix ranges and a clipped
+  end past the body) and returns `x-noonien-sha256`. Pushed bodies must be clean
+  NDJSON for the named shard: malformed/invalid lines or torn tails are refused
+  with `400` and write nothing, and resumed `206` snapshot responses are checked
+  against the partial range and headers before they are used.
 
 ## Limits
 

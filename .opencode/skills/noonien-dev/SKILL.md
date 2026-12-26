@@ -86,9 +86,10 @@ route around the permission prompt. A passing gate is 0/0/0.
   ignore/strip it; incomplete transactions are unapplied and reported in doctor/status); a
   single-operation write stays ordinary.
 - **Settings**: one versioned JSON file (`version: 2`) is the single runtime source; v1 config and
-  environment settings migrate automatically at every entry point with a `.v1.bak` backup and mode
-  `0600`; afterward v1 setting env variables are ignored with a status/doctor hint. CLI operation
-  flags override JSON settings.
+  environment settings migrate automatically at every entry point with mode `0600` (an existing
+  v1 config file is backed up as `.v1.bak`; an environment-only migration has no config backup);
+  afterward v1 setting env variables are ignored with a status/doctor hint. CLI operation flags
+  override JSON settings.
 - **Security and operations**: keep off/bearer auth, bearer token files, TLS/mTLS and
   trust/certificate policy, `revoked`/`behindProxy`/`allowInsecure`, AES-256-GCM sealing and
   `reseal`, peer discovery, the local status listener and `daemon.local.*` settings.

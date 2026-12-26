@@ -102,9 +102,10 @@ server-noonien --profile full --transport streamable-http
 ```
 
 The HTTP transport serves both protocol eras (`initialize` and 2026-07-28
-`server/discover`) plus `/metrics` and `/admin/reload`. It
-binds loopback by default; authenticated non-loopback exposure needs bearer
-auth, explicit origins and TLS (or an explicit trusted proxy). See
+`server/discover`) plus `/metrics` and `/admin/reload`. It binds loopback by
+default; authenticated non-loopback exposure needs bearer auth and TLS (or an
+explicit trusted proxy). List extra browser or alternate-host origins in
+`http.allowedOrigins` when they are used. See
 [Authentication and tool profiles](authentication.md).
 
 ## First memory

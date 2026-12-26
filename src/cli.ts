@@ -171,8 +171,10 @@ Transactions and idempotency:
   Every v2 write that produces two or more operations is one closed transaction
   on the author shard (additive tx metadata; v2 peers apply it all-or-nothing;
   v1 operations stay untagged). A single-operation write stays a single
-  operation. Extension writes, HTTP and the write CLI flags accept dryRun and
-  idempotencyKey; HTTP reads Idempotency-Key/X-Idempotency-Key and X-Dry-Run.
+  operation. Extension write actions accept dryRun and idempotencyKey; HTTP
+  accepts Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers. CLI commands
+  accept --dry-run where documented and --idempotency-key on restore, revert and
+  alias add/remove; other commands refuse the flags.
 
 Exit status: 0 on success; 1 on a fatal error (doctor also exits 1 on defects,
 verify-backup on failure, revert dry-run when there is something to revert).

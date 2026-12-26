@@ -161,7 +161,7 @@ Every *-import shard (this node's and a peer's) is pruned: it only ever adds,
 so shadowed adds can be dropped without peer knowledge.
 Also applies pending purge markers and enforced retention before compacting.
 
-Output: "Compacted <shard>: before -> after operations (frozen frozen)." then
+Output: "Compacted <shard>: before -> after operations (<frozen> frozen)." then
 a reason when tombstones were kept, and one "Pruned <import-shard>: ..." line
 per import shard.
 Exit status: 0 on success; 1 on failure.
@@ -446,7 +446,7 @@ variables are migration inputs only and are ignored once the v2 JSON exists.
 Shared keys: dir (default ~/.noonien), nodeId (default hostname; unique per
 machine and the certificate CN under mTLS), scope (default default),
 backend=file (the daemon replicates a directory, so memory/s3 are refused) and
-keyFile (seals the daemon's peer knowledge when set).
+keyFile (seals shards, state, config, blobs and peer knowledge when set).
 
 At least one discovery source reaches peers: daemon.tailscale, daemon.dnsSrv or
 daemon.peers. A bare candidate joins only after answering GET /info with its

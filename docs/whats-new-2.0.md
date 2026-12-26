@@ -62,8 +62,10 @@ tokenization, accent stripping and CJK segmentation, matched-observation results
 
 ## 6. Safe transactions and idempotency
 
-Multi-step agent changes can now be **transactional and idempotent** on existing extension writes,
-HTTP and CLI — the nine official MCP tools stay exact and no new MCP tools are added.
+Multi-step agent changes can now be **transactional and idempotent** on extension writes, HTTP and
+the CLI commands that document the flags — the nine official MCP tools stay exact; the grouped
+extension tools `noonien_find`, `noonien_edit` and `noonien_decide` are the new listed extension
+surface, with the 1.x flat names kept as unlisted deprecated aliases.
 
 - **All or nothing:** a multi-step change lands together or not at all; validation, precondition or
   limit failure writes nothing.

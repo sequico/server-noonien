@@ -40,9 +40,10 @@ endpoints to exist and skips duplicates. Deleting an entity tombstones its
 observations and incident relations.
 
 The graph representation of the official server is unchanged: entities carry
-observations, relations are triples. `read_graph` and `search_nodes` add optional
-`limit`/`offset`/`entityTypes`/`observationLimit`; extension tools add everything
-else.
+observations, relations are triples. `read_graph` adds optional
+`limit`/`offset`/`entityTypes`/`observationLimit`; `search_nodes` adds optional
+`limit`/`offset`/`entityType`/`observationLimit`; `open_nodes` adds optional
+`observationLimit`. Extension tools add everything else.
 
 ## Operations and the CRDT fold
 

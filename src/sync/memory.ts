@@ -5,10 +5,10 @@
 import { compareStrings } from "../canonical.js"
 import {
   assertObjectKey,
+  assertObjectPrefix,
   assertShardName,
-  isSafeNodeId,
+  isShardName,
   NO_SHARD,
-  nodeOfShard,
   type ObjectInfo,
   type ObjectRead,
   type ObjectStat,
@@ -58,11 +58,7 @@ export class MemoryBackend implements SyncBackend {
         continue
       }
       const relative = key.slice(this.prefix.length)
-      if (
-        relative.includes("/") ||
-        !relative.endsWith(".jsonl") ||
-        !isSafeNodeId(nodeOfShard(relative))
-      ) {
+      if (!isShardName(relative)) {
         continue
       }
       names.push(relative)
@@ -119,6 +115,14 @@ export class MemoryBackend implements SyncBackend {
     this.root.modified.set(key, Date.now())
   }
 
+  private objectMeta(full: string, bytes: Uint8Array): ObjectStat {
+    return {
+      token: String(this.root.versions.get(full) ?? 0),
+      size: bytes.byteLength,
+      modifiedAt: this.root.modified.get(full) ?? 0,
+    }
+  }
+
   async getObject(key: string): Promise<ObjectRead | undefined> {
     assertObjectKey(key)
     const full = this.key(key)
@@ -126,26 +130,14 @@ export class MemoryBackend implements SyncBackend {
     if (bytes === undefined) {
       return undefined
     }
-    return {
-      bytes: new Uint8Array(bytes),
-      token: String(this.root.versions.get(full) ?? 0),
-      size: bytes.byteLength,
-      modifiedAt: this.root.modified.get(full) ?? 0,
-    }
+    return { bytes: new Uint8Array(bytes), ...this.objectMeta(full, bytes) }
   }
 
   async statObject(key: string): Promise<ObjectStat | undefined> {
     assertObjectKey(key)
     const full = this.key(key)
     const bytes = this.root.objects.get(full)
-    if (bytes === undefined) {
-      return undefined
-    }
-    return {
-      token: String(this.root.versions.get(full) ?? 0),
-      size: bytes.byteLength,
-      modifiedAt: this.root.modified.get(full) ?? 0,
-    }
+    return bytes === undefined ? undefined : this.objectMeta(full, bytes)
   }
 
   async putObject(
@@ -181,9 +173,7 @@ export class MemoryBackend implements SyncBackend {
   }
 
   async listObjects(prefix: string): Promise<ObjectInfo[]> {
-    if (prefix.includes("..") || prefix.includes("\u0000") || prefix.startsWith("/")) {
-      throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
-    }
+    assertObjectPrefix(prefix)
     const fullPrefix = this.key(prefix)
     const objects: ObjectInfo[] = []
     for (const [full, bytes] of this.root.objects) {
@@ -191,12 +181,7 @@ export class MemoryBackend implements SyncBackend {
         continue
       }
       const key = full.slice(this.prefix.length)
-      objects.push({
-        key,
-        token: String(this.root.versions.get(full) ?? 0),
-        size: bytes.byteLength,
-        modifiedAt: this.root.modified.get(full) ?? 0,
-      })
+      objects.push({ key, ...this.objectMeta(full, bytes) })
     }
     objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects

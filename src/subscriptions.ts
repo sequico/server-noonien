@@ -35,13 +35,9 @@ export class SubscriptionRegistry {
       this.validator(uri)
       return
     }
-    try {
-      const parsed = new URL(uri)
-      if (parsed.protocol !== "memory:") {
-        throw new Error(`unsupported resource URI ${JSON.stringify(uri)}`)
-      }
-    } catch (error) {
-      throw error instanceof Error ? error : new Error(String(error))
+    const parsed = new URL(uri)
+    if (parsed.protocol !== "memory:") {
+      throw new Error(`unsupported resource URI ${JSON.stringify(uri)}`)
     }
   }
 
@@ -101,13 +97,7 @@ export class SubscriptionRegistry {
 
   /** Every active concrete subscription URI, legacy and modern, deduplicated. */
   activeUris(): string[] {
-    const uris = new Set(this.legacyUrisList())
-    for (const list of this.modernStreams.values()) {
-      for (const uri of list) {
-        uris.add(uri)
-      }
-    }
-    return [...uris]
+    return uniqueUris([this.legacyUrisList(), this.modernUris()])
   }
 
   /** Active legacy `resources/subscribe` URIs, optionally only one connection's. */
@@ -115,30 +105,29 @@ export class SubscriptionRegistry {
     if (owner !== undefined) {
       return [...(this.legacyByOwner.get(owner) ?? [])]
     }
-    const uris = new Set<string>()
-    for (const list of this.legacyByOwner.values()) {
-      for (const uri of list) {
-        uris.add(uri)
-      }
-    }
-    return [...uris]
+    return uniqueUris(this.legacyByOwner.values())
   }
 
   /** Concrete URIs of active modern listen streams, deduplicated. */
   modernUris(): string[] {
-    const uris = new Set<string>()
-    for (const list of this.modernStreams.values()) {
-      for (const uri of list) {
-        uris.add(uri)
-      }
-    }
-    return [...uris]
+    return uniqueUris(this.modernStreams.values())
   }
 
   /** Number of active modern streams (tests/diagnostics). */
   get modernStreamCount(): number {
     return this.modernStreams.size
   }
+}
+
+/** Every distinct URI across a list of URI lists, in first-seen order. */
+function uniqueUris(groups: Iterable<Iterable<string>>): string[] {
+  const uris = new Set<string>()
+  for (const list of groups) {
+    for (const uri of list) {
+      uris.add(uri)
+    }
+  }
+  return [...uris]
 }
 
 /** Extract the validated resourceSubscriptions array from a listen request. */

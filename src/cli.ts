@@ -41,7 +41,6 @@ import {
   observationDigestValue,
   observationKeyToken,
   type PurgeDigestKind,
-  type PurgeDigestTarget,
   purgeDigest,
   relationDigestValue,
   visibleOperations,
@@ -70,18 +69,18 @@ import {
   verifySnapshotObject,
 } from "./snapshot.js"
 
-export { verifySnapshotObject } from "./snapshot.js"
-
-function printJson(value: unknown): void {
-  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
-}
-
 import { acquireStoreLock } from "./store/lock.js"
 import type { CollectionResult, PruneResult } from "./store/log.js"
 import { ShardLog } from "./store/log.js"
 import { upgradeStore } from "./store/upgrade.js"
 import { nodeOfShard } from "./sync/backend.js"
 import { FileBackend } from "./sync/file.js"
+
+export { verifySnapshotObject } from "./snapshot.js"
+
+function printJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
+}
 
 const HELP = `noonien — shared, serverless, conflict-free memory for AI agents
 
@@ -342,11 +341,10 @@ export async function exportGraph(
   const backend = createBackend(config, env)
   const graph = createMemoryGraph(env, backend)
   const view = await graph.readView()
-  const { state } = view
   const operations = view.visibleOps
   const compacted = operations.some((op) => op.type === "shard.compact")
   const exportedAt = new Date().toISOString()
-  const referenced = await graph.referencedBlobs()
+  const referenced = graph.referencedBlobsOfView(view)
   let snapshotBlobs:
     | {
         readonly hash: string
@@ -382,7 +380,6 @@ export async function exportGraph(
     blobHashes: referenced,
     ...(snapshotBlobs === undefined ? {} : { blobs: snapshotBlobs }),
   })
-  void state
   const text =
     format === "json"
       ? `${escapeJsonForExport(JSON.stringify(snapshot, null, 2))}\n`
@@ -497,13 +494,7 @@ async function scrubSnapshotPurged(
   const liveMarkers = [...collectPurgeState(await graph.readOperations()).markers.values()].map(
     (marker) => marker.targets,
   )
-  const snapshotMarkers = (snapshot.metadata.purgeMarkers ?? []).map(
-    (marker) =>
-      marker.targets as {
-        opIds: string[]
-        digests: PurgeDigestTarget[]
-      },
-  )
+  const snapshotMarkers = (snapshot.metadata.purgeMarkers ?? []).map((marker) => marker.targets)
   const targets = [...liveMarkers, ...snapshotMarkers]
   if (targets.length === 0) {
     return { snapshot, removed: 0 }
@@ -1511,11 +1502,7 @@ export async function runCli(argv: string[]): Promise<void> {
           },
           ...(reachability === undefined ? {} : { reachability }),
         }
-        if (values.json === true) {
-          printJson(payload)
-        } else {
-          printJson(payload)
-        }
+        printJson(payload)
         return
       }
       case "quota": {

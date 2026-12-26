@@ -5,17 +5,16 @@
 import { compareStrings } from "../canonical.js"
 import {
   assertObjectKey,
+  assertObjectPrefix,
   assertShardName,
   CONTENTION_BUDGET_MS,
   delay,
-  isSafeNodeId,
+  isShardName,
   NO_SHARD,
-  nodeOfShard,
   type ObjectInfo,
   type ObjectRead,
   type ObjectStat,
   objectChanged,
-  SHARD_EXTENSION,
   type ShardStat,
   type SyncBackend,
   shardChanged,
@@ -65,6 +64,13 @@ export interface ObjectStamp {
   readonly version: string
   readonly size: number
   readonly modifiedAt?: number
+}
+
+/** The UTF-8 text of a versioned object's string or binary content. */
+function versionedText(object: VersionedObject): string {
+  return typeof object.content === "string"
+    ? object.content
+    : Buffer.from(object.content).toString("utf8")
 }
 
 /** Connection settings for an S3-compatible object store. */
@@ -128,10 +134,7 @@ export class S3Backend implements SyncBackend {
     if (object === undefined) {
       return undefined
     }
-    const bytes =
-      typeof object.content === "string"
-        ? new Uint8Array(Buffer.from(object.content, "utf8"))
-        : new Uint8Array(object.content)
+    const bytes = new Uint8Array(Buffer.from(versionedText(object), "utf8"))
     return {
       bytes,
       token: object.version,
@@ -174,9 +177,7 @@ export class S3Backend implements SyncBackend {
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: listing handles metadata and HEAD fallback paths
   async listObjects(prefix: string): Promise<ObjectInfo[]> {
-    if (prefix.includes("..") || prefix.includes("\u0000") || prefix.startsWith("/")) {
-      throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
-    }
+    assertObjectPrefix(prefix)
     const operations = await this.operations()
     const objects: ObjectInfo[] = []
     if (operations.listEntries !== undefined) {
@@ -239,11 +240,7 @@ export class S3Backend implements SyncBackend {
         continue
       }
       const name = entry.key.slice(this.prefix.length)
-      if (
-        !name.endsWith(SHARD_EXTENSION) ||
-        name.includes("/") ||
-        !isSafeNodeId(nodeOfShard(name))
-      ) {
+      if (!isShardName(name)) {
         continue
       }
       shards.push({ name, stat: { token: entry.version, size: entry.size } })
@@ -255,8 +252,7 @@ export class S3Backend implements SyncBackend {
     const operations = await this.operations()
     return (await operations.list(this.prefix))
       .map((key) => key.slice(this.prefix.length))
-      .filter((name) => name.endsWith(SHARD_EXTENSION))
-      .filter((name) => isSafeNodeId(nodeOfShard(name)))
+      .filter(isShardName)
       .sort()
   }
 
@@ -264,12 +260,7 @@ export class S3Backend implements SyncBackend {
     assertShardName(name)
     const operations = await this.operations()
     const object = await operations.getVersioned(this.prefix + name)
-    if (object === undefined) {
-      return undefined
-    }
-    return typeof object.content === "string"
-      ? object.content
-      : Buffer.from(object.content).toString("utf8")
+    return object === undefined ? undefined : versionedText(object)
   }
 
   async stat(name: string): Promise<ShardStat | undefined> {
@@ -287,12 +278,7 @@ export class S3Backend implements SyncBackend {
         // would write a sequence another writer already spent.
         throw shardChanged(name)
       }
-      const currentText =
-        current === undefined
-          ? ""
-          : typeof current.content === "string"
-            ? current.content
-            : Buffer.from(current.content).toString("utf8")
+      const currentText = current === undefined ? "" : versionedText(current)
       return `${currentText}${text}`
     })
   }
@@ -300,12 +286,7 @@ export class S3Backend implements SyncBackend {
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     assertShardName(name)
     await this.conditional(name, (current) => {
-      const currentText =
-        current === undefined
-          ? undefined
-          : typeof current.content === "string"
-            ? current.content
-            : Buffer.from(current.content).toString("utf8")
+      const currentText = current === undefined ? undefined : versionedText(current)
       if (currentText !== expected) {
         throw shardChanged(name)
       }

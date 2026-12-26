@@ -11,6 +11,7 @@ import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
 import {
   compareOperations,
   compareStamps,
+  isPurgeDigestKind,
   namesIn,
   observationContentKey,
   relationKey,
@@ -91,7 +92,10 @@ export interface SnapshotConflictSettle {
 
 export interface SnapshotPurgeMarker {
   readonly markerId: string
-  readonly targets: unknown
+  readonly targets: {
+    readonly opIds: readonly string[]
+    readonly digests: readonly PurgeDigestTarget[]
+  }
   readonly createdAt: string
   readonly at: string
   readonly by: string
@@ -578,17 +582,11 @@ export function parseSnapshot(raw: unknown): Snapshot {
     if (!Array.isArray(digestsRaw)) {
       throw new Error(`${path}.targets.digests must be an array`)
     }
-    const digests = digestsRaw.map((digestRaw, digestIndex) => {
+    const digests: PurgeDigestTarget[] = digestsRaw.map((digestRaw, digestIndex) => {
       const digestPath = `${path}.targets.digests[${digestIndex}]`
       const digest = objectField(digestRaw, digestPath)
       const kind = stringField(digest, "kind", digestPath)
-      if (
-        kind !== "entityName" &&
-        kind !== "observation" &&
-        kind !== "content" &&
-        kind !== "key" &&
-        kind !== "relationKey"
-      ) {
+      if (!isPurgeDigestKind(kind)) {
         throw new Error(`${digestPath} has unknown kind ${JSON.stringify(kind)}`)
       }
       return {
@@ -690,10 +688,7 @@ export function parseSnapshot(raw: unknown): Snapshot {
 
 /** Logical stamp comparison: `at` first, then `by`. */
 export function logicalNewer(at: string, by: string, livedAt: string, liveBy: string): boolean {
-  if (at !== livedAt) {
-    return at > livedAt
-  }
-  return by > liveBy
+  return compareStrings(at, livedAt) > 0 || (at === livedAt && compareStrings(by, liveBy) > 0)
 }
 
 /**
@@ -1002,10 +997,7 @@ export function planRestoreDrafts(
     drafts.push({
       type: "purge.marker",
       markerId: entry.markerId,
-      targets: entry.targets as {
-        opIds: string[]
-        digests: PurgeDigestTarget[]
-      },
+      targets: entry.targets,
       createdAt: entry.createdAt,
       at: entry.at,
       by: entry.by,
@@ -1166,10 +1158,7 @@ export function renderSnapshotMarkdown(
         at: marker.at,
         by: marker.by,
         markerId: marker.markerId,
-        targets: marker.targets as {
-          opIds: string[]
-          digests: PurgeDigestTarget[]
-        },
+        targets: marker.targets,
         createdAt: marker.createdAt,
       })
     }

@@ -19,6 +19,27 @@ export interface BlobLimits {
 export const DEFAULT_BLOB_MAX_BYTES = 10 * 1024 * 1024
 export const DEFAULT_BLOB_GRACE_MS = 24 * 60 * 60 * 1000
 
+const BLOB_HASH = /^[0-9a-f]{64}$/
+
+function isBlobHash(hash: string): boolean {
+  return BLOB_HASH.test(hash)
+}
+
+async function readBlobMeta(
+  backend: SyncBackend,
+  hash: string,
+): Promise<Partial<BlobMeta> | undefined> {
+  const metaObject = await backend.getObject(blobMetaKey(hash))
+  if (metaObject === undefined) {
+    return undefined
+  }
+  try {
+    return JSON.parse(Buffer.from(metaObject.bytes).toString("utf8")) as Partial<BlobMeta>
+  } catch {
+    return undefined
+  }
+}
+
 export function blobLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): BlobLimits {
   const env = effectiveEnv(source)
   const rawMax = env["NOONIEN_BLOB_MAX_BYTES"]?.trim()
@@ -116,7 +137,7 @@ export class BlobStore {
 
   /** Read one blob, verifying its SHA-256 before returning it. */
   async get(hash: string): Promise<StoredBlob | undefined> {
-    if (!/^[0-9a-f]{64}$/.test(hash)) {
+    if (!isBlobHash(hash)) {
       throw new Error(`malformed blob hash ${JSON.stringify(hash)}`)
     }
     const object = await this.backend.getObject(blobKey(hash))
@@ -127,15 +148,7 @@ export class BlobStore {
     if (actual !== hash) {
       throw new Error(`blob ${hash} failed its integrity check (content hashes to ${actual})`)
     }
-    let meta: Partial<BlobMeta> | undefined
-    const metaObject = await this.backend.getObject(blobMetaKey(hash))
-    if (metaObject !== undefined) {
-      try {
-        meta = JSON.parse(Buffer.from(metaObject.bytes).toString("utf8")) as Partial<BlobMeta>
-      } catch {
-        meta = undefined
-      }
-    }
+    const meta = await readBlobMeta(this.backend, hash)
     return {
       hash,
       bytes: object.bytes,
@@ -146,22 +159,14 @@ export class BlobStore {
   }
 
   async stat(hash: string): Promise<BlobMeta | undefined> {
-    if (!/^[0-9a-f]{64}$/.test(hash)) {
+    if (!isBlobHash(hash)) {
       return undefined
     }
     const info = await this.backend.statObject(blobKey(hash))
     if (info === undefined) {
       return undefined
     }
-    const metaObject = await this.backend.getObject(blobMetaKey(hash))
-    let meta: Partial<BlobMeta> | undefined
-    if (metaObject !== undefined) {
-      try {
-        meta = JSON.parse(Buffer.from(metaObject.bytes).toString("utf8")) as Partial<BlobMeta>
-      } catch {
-        meta = undefined
-      }
-    }
+    const meta = await readBlobMeta(this.backend, hash)
     return {
       hash,
       mime: typeof meta?.mime === "string" ? meta.mime : "application/octet-stream",
@@ -179,7 +184,7 @@ export class BlobStore {
         continue
       }
       const hash = segments[1]
-      if (!/^[0-9a-f]{64}$/.test(hash)) {
+      if (!isBlobHash(hash)) {
         continue
       }
       const meta = await this.stat(hash)
@@ -211,7 +216,7 @@ export class BlobStore {
       const segments = object.key.split("/")
       if (segments.length === 2 && segments[1] !== undefined) {
         const hash = segments[1]
-        if (!/^[0-9a-f]{64}$/.test(hash) || referenced.has(hash)) {
+        if (!isBlobHash(hash) || referenced.has(hash)) {
           continue
         }
         if (now - object.modifiedAt < graceMs) {
@@ -222,18 +227,22 @@ export class BlobStore {
           continue
         }
         try {
-          await this.backend.deleteObject(object.key, object.token)
+          await this.deleteBlobObjects(hash, object.token)
         } catch {
           continue
         }
         removed.push(hash)
-        const metaInfo = await this.backend.statObject(blobMetaKey(hash))
-        if (metaInfo !== undefined) {
-          await this.backend.deleteObject(blobMetaKey(hash), metaInfo.token).catch(() => undefined)
-        }
       }
     }
     return removed.sort()
+  }
+
+  private async deleteBlobObjects(hash: string, token: string): Promise<void> {
+    await this.backend.deleteObject(blobKey(hash), token)
+    const metaInfo = await this.backend.statObject(blobMetaKey(hash))
+    if (metaInfo !== undefined) {
+      await this.backend.deleteObject(blobMetaKey(hash), metaInfo.token).catch(() => undefined)
+    }
   }
 
   async delete(hash: string): Promise<boolean> {
@@ -241,11 +250,7 @@ export class BlobStore {
     if (info === undefined) {
       return false
     }
-    await this.backend.deleteObject(blobKey(hash), info.token)
-    const metaInfo = await this.backend.statObject(blobMetaKey(hash))
-    if (metaInfo !== undefined) {
-      await this.backend.deleteObject(blobMetaKey(hash), metaInfo.token).catch(() => undefined)
-    }
+    await this.deleteBlobObjects(hash, info.token)
     return true
   }
 }

@@ -32,9 +32,14 @@ export function nodeOfShard(fileName: string): string {
   return fileName.slice(0, -SHARD_EXTENSION.length)
 }
 
+/** True when a file name is a safe `<node>.jsonl` shard. */
+export function isShardName(name: string): boolean {
+  return name.endsWith(SHARD_EXTENSION) && isSafeNodeId(nodeOfShard(name))
+}
+
 /** Fail when a shard name is not a safe `<node>.jsonl`, guarding every backend path. */
 export function assertShardName(name: string): string {
-  if (!name.endsWith(SHARD_EXTENSION) || !isSafeNodeId(nodeOfShard(name))) {
+  if (!isShardName(name)) {
     throw new Error(`unsafe shard name: ${JSON.stringify(name)}`)
   }
   return name
@@ -87,6 +92,20 @@ export class ObjectChangedError extends Error {
 /** Raise the error an object conditional operation reports on a lost race. */
 export function objectChanged(key: string): ObjectChangedError {
   return new ObjectChangedError(key)
+}
+
+/** Validate a listObjects prefix before every backend turns it into paths or requests. */
+export function assertObjectPrefix(prefix: string): string {
+  if (
+    prefix.includes("..") ||
+    prefix.includes("\u0000") ||
+    prefix.includes("\\") ||
+    prefix.startsWith("/") ||
+    prefix.split("/").some((segment) => segment === ".")
+  ) {
+    throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
+  }
+  return prefix
 }
 
 /**

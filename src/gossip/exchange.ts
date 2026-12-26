@@ -345,7 +345,13 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
     }
     return undefined
   }
-  if (input.forceReplace?.has(node) !== true && local.maxSeq < 0 && remote.maxSeq >= 0) {
+  const forceReplace = input.forceReplace?.has(node) === true
+  const generationAdvanced = remote.generation > local.generation
+  const emptyReplica = local.maxSeq < 0 && remote.maxSeq >= 0
+  if (forceReplace || generationAdvanced || emptyReplica) {
+    // A corrupt replica (F12), a compacted generation, or a fresh replica prefers a
+    // verified exact snapshot when the peer serves one; otherwise the owner's shard
+    // replaces the replica whole.
     const snapshot = await snapshotFor(remote.generation)
     if (snapshot !== undefined) {
       const replaced = await replica.replace(node, snapshot.ops)
@@ -353,33 +359,9 @@ async function reconcileNode(input: ReconcileInput, node: string): Promise<Excha
       const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
       return { pulled: replaced + tailPulled, pushed: 0 }
     }
-  }
-  if (input.forceReplace?.has(node) === true) {
-    // F12: a corrupt replica is replaced from its owner regardless of max seq.
-    const snapshot = await snapshotFor(remote.generation)
-    if (snapshot !== undefined) {
-      const replaced = await replica.replace(node, snapshot.ops)
-      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
-      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
-      return { pulled: replaced + tailPulled, pushed: 0 }
-    }
-    const ops = await transport.opsAfter(node, -1, input.scope)
-    return { pulled: await replica.replace(node, ops), pushed: 0 }
-  }
-  if (remote.generation > local.generation) {
-    // The author compacted: replace the stale replica with the compacted shard,
-    // preferring a verified snapshot when the peer serves one.
-    const snapshot = await snapshotFor(remote.generation)
-    if (snapshot !== undefined) {
-      const replaced = await replica.replace(node, snapshot.ops)
-      const tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
-      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
-      return { pulled: replaced + tailPulled, pushed: 0 }
-    }
-    const ops = await transport.opsAfter(node, -1, input.scope)
-    return {
-      pulled: await replica.replace(node, ops),
-      pushed: 0,
+    if (forceReplace || generationAdvanced) {
+      const ops = await transport.opsAfter(node, -1, input.scope)
+      return { pulled: await replica.replace(node, ops), pushed: 0 }
     }
   }
   if (remote.maxSeq > local.maxSeq) {

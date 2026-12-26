@@ -642,11 +642,9 @@ function keepMetaLatest<T extends OrderedRecord>(
   record: T,
 ): void {
   const current = map.get(key)
+  // On an equal envelope (a duplicate id or the same restored logical record), keep the first.
   if (current === undefined || compareStamps(record.order, current.order) > 0) {
-    map.set(key, record as T)
-  } else if (compareStamps(record.order, current.order) === 0) {
-    // Same envelope (a duplicate id or the same restored logical record): keep the first.
-    void key
+    map.set(key, record)
   }
 }
 

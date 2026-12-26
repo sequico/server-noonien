@@ -10,7 +10,7 @@ import { isNotFound } from "../errors.js"
 import { assertLayoutKey, DEFAULT_SCOPE } from "../layout.js"
 import { scopeDirectory } from "../paths.js"
 import { configFilePath, DEFAULT_CONFIG_TEMPLATE, effectiveEnv } from "../settings.js"
-import { assertShardName, isSafeNodeId, nodeOfShard, ObjectChangedError } from "../sync/backend.js"
+import { assertShardName, ObjectChangedError, SHARD_EXTENSION } from "../sync/backend.js"
 import { acquireStoreLock, type StoreLock } from "./lock.js"
 
 /** What `noonien upgrade` checked and created. */
@@ -58,7 +58,7 @@ export async function upgradeStore(
       try {
         const entries = await readdir(resolvedScopeDirectory, { withFileTypes: true })
         for (const entry of entries) {
-          if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+          if (entry.isFile() && entry.name.endsWith(SHARD_EXTENSION)) {
             assertShardName(entry.name)
           }
         }
@@ -71,10 +71,6 @@ export async function upgradeStore(
     const shards = await scopeBackend.list()
     for (const shard of shards) {
       assertShardName(shard)
-      const stem = nodeOfShard(shard)
-      if (!isSafeNodeId(stem)) {
-        throw new Error(`malformed shard name ${JSON.stringify(shard)} in the store`)
-      }
     }
     const stateObjects = await scopeBackend.listObjects("state/")
     for (const object of stateObjects) {
@@ -86,24 +82,18 @@ export async function upgradeStore(
     }
     if (config.scope !== DEFAULT_SCOPE) {
       if (config.backend === "file") {
-        if (check) {
-          try {
-            await stat(resolvedScopeDirectory)
-          } catch (error) {
-            if (!isNotFound(error)) {
-              throw error
-            }
+        let exists = true
+        try {
+          await stat(resolvedScopeDirectory)
+        } catch (error) {
+          if (!isNotFound(error)) {
+            throw error
           }
-        } else {
-          try {
-            await stat(resolvedScopeDirectory)
-          } catch (error) {
-            if (!isNotFound(error)) {
-              throw error
-            }
-            await mkdir(resolvedScopeDirectory, { recursive: true })
-            created.push(`scopes/${config.scope}/`)
-          }
+          exists = false
+        }
+        if (!exists && !check) {
+          await mkdir(resolvedScopeDirectory, { recursive: true })
+          created.push(`scopes/${config.scope}/`)
         }
       } else if (config.backend === "s3") {
         const key = `scopes/${config.scope}/.keep`

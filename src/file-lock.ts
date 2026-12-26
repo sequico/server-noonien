@@ -56,16 +56,6 @@ export function startHolderHeartbeat(path: string, heartbeatMs: number): NodeJS.
   return timer
 }
 
-/** True when a holder file is older than the stale window (distance-based, clock-safe). */
-export async function holderIsStale(path: string, staleMs: number): Promise<boolean> {
-  try {
-    const info = await stat(path)
-    return Math.abs(Date.now() - info.mtimeMs) > staleMs
-  } catch {
-    return false
-  }
-}
-
 /**
  * Remove a stale holder file, re-checking its mtime immediately before the unlink so
  * a live holder that just refreshed it is not stolen. Returns true when removed.

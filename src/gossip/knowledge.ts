@@ -116,6 +116,15 @@ export async function hasPeerKnowledge(directory: string): Promise<boolean> {
   }
 }
 
+/** Fold one frontier into another, keeping the greatest sequence per author. */
+function mergeMax(target: Map<string, number>, incoming: ReadonlyMap<string, number>): void {
+  for (const [author, seq] of incoming) {
+    if (seq > (target.get(author) ?? -1)) {
+      target.set(author, seq)
+    }
+  }
+}
+
 /** One peer's durable record: when it was last reached and what it held then. */
 interface PeerState {
   lastSeen: number
@@ -330,11 +339,7 @@ export class PeerKnowledge {
   ): void {
     const previous = this.peers.get(node)
     const merged = new Map(previous?.shards ?? [])
-    for (const [author, seq] of shards) {
-      if (seq > (merged.get(author) ?? -1)) {
-        merged.set(author, seq)
-      }
-    }
+    mergeMax(merged, shards)
     const capabilities = meta.capabilities ?? previous?.capabilities
     const scopes = meta.scopes ?? previous?.scopes
     if (this.blankets.delete(node)) {
@@ -372,11 +377,7 @@ export class PeerKnowledge {
    *   *before* its window expires if its contribution must be lifted.
    */
   retire(frontier: ReadonlyMap<string, number>): void {
-    for (const [author, seq] of frontier) {
-      if (seq > (this.retired.get(author) ?? -1)) {
-        this.retired.set(author, seq)
-      }
-    }
+    mergeMax(this.retired, frontier)
     this.dirty = true
   }
 

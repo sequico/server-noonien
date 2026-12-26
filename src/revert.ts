@@ -7,6 +7,7 @@ import { type FoldState, foldState, type ObservationMetadataView } from "./graph
 import { type MemoryGraph, PreconditionFailedError, type PreconditionSpec } from "./graph/graph.js"
 import {
   compareOperations,
+  hlcPhysicalMs,
   isGraphOperation,
   namesIn,
   type Operation,
@@ -353,18 +354,12 @@ export async function revertEntity(
   }
   const ops = visibleOperations(await graph.readOperations()).visible
   let targetOps: Operation[]
-  let targetCut: number
   if (to.iso !== undefined) {
     const parsedCut = parseIsoTimestamp(to.iso)
     if (parsedCut === undefined) {
       throw new Error(`invalid ISO timestamp ${JSON.stringify(to.iso)}`)
     }
-    targetCut = parsedCut
-    targetOps = ops.filter((op) => {
-      const hlc = op.hlc ?? op.ts
-      const physical = Number(hlc.split(":")[0])
-      return !Number.isNaN(physical) ? physical <= targetCut : Date.parse(op.ts) <= targetCut
-    })
+    targetOps = ops.filter((op) => hlcPhysicalMs(op) <= parsedCut)
   } else {
     const matching = ops.find((op) => op.id === to.version)
     if (matching === undefined) {
@@ -375,15 +370,8 @@ export async function revertEntity(
         `version ${JSON.stringify(to.version)} is not a graph version of entity ${JSON.stringify(name)}`,
       )
     }
-    targetCut = Date.parse(matching.ts)
-    targetOps = ops.filter((op) => {
-      if (op.id === matching.id) {
-        return true
-      }
-      return compareOperations(op, matching) <= 0
-    })
+    targetOps = ops.filter((op) => op.id === matching.id || compareOperations(op, matching) <= 0)
   }
-  void targetCut
   const targetState = foldState(targetOps)
   const targetGraph = targetState.graph()
   const currentState = foldState(ops)

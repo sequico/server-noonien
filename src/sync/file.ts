@@ -28,17 +28,16 @@ import {
 import { scopeDirectory } from "../paths.js"
 import {
   assertObjectKey,
+  assertObjectPrefix,
   assertShardName,
   CONTENTION_BUDGET_MS,
   delay,
-  isSafeNodeId,
+  isShardName,
   NO_SHARD,
-  nodeOfShard,
   type ObjectInfo,
   type ObjectRead,
   type ObjectStat,
   objectChanged,
-  SHARD_EXTENSION,
   type ShardStat,
   type SyncBackend,
   shardChanged,
@@ -98,9 +97,8 @@ export class FileBackend implements SyncBackend {
       return []
     }
     return entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith(SHARD_EXTENSION))
+      .filter((entry) => entry.isFile() && isShardName(entry.name))
       .map((entry) => entry.name)
-      .filter((name) => isSafeNodeId(nodeOfShard(name)))
       .sort()
   }
 
@@ -267,14 +265,7 @@ export class FileBackend implements SyncBackend {
   }
 
   async listObjects(prefix: string): Promise<ObjectInfo[]> {
-    if (
-      prefix.includes("\u0000") ||
-      prefix.includes("\\") ||
-      prefix.startsWith("/") ||
-      prefix.split("/").some((segment) => segment === ".." || segment === ".")
-    ) {
-      throw new Error(`unsafe object prefix: ${JSON.stringify(prefix)}`)
-    }
+    assertObjectPrefix(prefix)
     const objects: ObjectInfo[] = []
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: recursive walk skips internal files and follows symlink policy
     const walk = async (directory: string, relative: string): Promise<void> => {

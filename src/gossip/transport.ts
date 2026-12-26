@@ -11,7 +11,12 @@ import { createGunzip } from "node:zlib"
 import { describe } from "../errors.js"
 import { createOperationStreamDecoder, decodeOperations, encodeOperation } from "../graph/codec.js"
 import { maxGeneration, type Operation } from "../graph/operations.js"
-import { BoundedBodyError, readBoundedBody } from "../http-util.js"
+import {
+  BoundedBodyError,
+  type BoundedBodyOptions,
+  type BoundedBodyResult,
+  readBoundedBody,
+} from "../http-util.js"
 import type { Metrics } from "../metrics.js"
 import { shardName } from "../sync/backend.js"
 import {
@@ -531,18 +536,15 @@ export class HttpTransport implements PeerTransport {
   }
 }
 
-async function readBuffer(
+async function readBoundedResponse(
   response: IncomingMessage,
   metrics: Metrics | undefined,
-  limit: number,
-): Promise<Buffer> {
+  options: BoundedBodyOptions,
+): Promise<BoundedBodyResult> {
   try {
-    const { bytes } = await readBoundedBody(response, {
-      maxBytes: limit,
-      tooLargeMessage: `peer response exceeds ${limit} bytes`,
-    })
-    metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", bytes.byteLength)
-    return bytes
+    const result = await readBoundedBody(response, options)
+    metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", result.bytes.byteLength)
+    return result
   } catch (error) {
     if (error instanceof BoundedBodyError) {
       throw new Error(error.message)
@@ -551,13 +553,24 @@ async function readBuffer(
   }
 }
 
+async function readBuffer(
+  response: IncomingMessage,
+  metrics: Metrics | undefined,
+  limit: number,
+): Promise<Buffer> {
+  const { bytes } = await readBoundedResponse(response, metrics, {
+    maxBytes: limit,
+    tooLargeMessage: `peer response exceeds ${limit} bytes`,
+  })
+  return bytes
+}
+
 async function readAll(
   response: IncomingMessage,
   metrics: Metrics | undefined,
   limit: number,
 ): Promise<string> {
-  const bytes = await readBuffer(response, metrics, limit)
-  return bytes.toString("utf8")
+  return (await readBuffer(response, metrics, limit)).toString("utf8")
 }
 
 /**
@@ -571,18 +584,10 @@ async function readPage(
   metrics: Metrics | undefined,
   limit: number,
 ): Promise<{ text: string; truncated: boolean }> {
-  try {
-    const { bytes, truncated } = await readBoundedBody(response, {
-      maxBytes: limit,
-      tooLargeMessage: `peer response exceeds ${limit} bytes`,
-      keepFirstChunk: true,
-    })
-    metrics?.counter(BYTES_RECEIVED_METRIC, "Bytes received from peers", bytes.byteLength)
-    return { text: bytes.toString("utf8"), truncated }
-  } catch (error) {
-    if (error instanceof BoundedBodyError) {
-      throw new Error(error.message)
-    }
-    throw new UnreachableError(describe(error))
-  }
+  const { bytes, truncated } = await readBoundedResponse(response, metrics, {
+    maxBytes: limit,
+    tooLargeMessage: `peer response exceeds ${limit} bytes`,
+    keepFirstChunk: true,
+  })
+  return { text: bytes.toString("utf8"), truncated }
 }

@@ -5,36 +5,47 @@ auth: the MCP client already runs the process under the local user account.
 
 ## At a glance
 
-| Need                            | Setting                                                                      |
-| ------------------------------- | ---------------------------------------------------------------------------- |
-| No auth on loopback (default)   | `NOONIEN_AUTH=off`, default bind `127.0.0.1:3001`                            |
-| One operator token              | `NOONIEN_AUTH=bearer NOONIEN_AUTH_TOKEN=<token>`                             |
-| Multiple tokens, scopes, expiry | `NOONIEN_AUTH=bearer NOONIEN_AUTH_TOKENS_FILE=~/.config/noonien/tokens.json` |
-| Read-only deployment            | `NOONIEN_PROFILE=read-only`                                                  |
-| Exact tool list                 | `NOONIEN_PROFILE=custom NOONIEN_TOOLS=read_graph,noonien_find`               |
-| Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                         |
+| Need                            | Setting                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| No auth on loopback (default)   | `auth.mode: "off"`, default bind `127.0.0.1:3001`                                            |
+| One operator token              | `auth.mode: "bearer"`, `auth.token: "<token>"`                                               |
+| Multiple tokens, scopes, expiry | `auth.mode: "bearer"`, `auth.tokensFile: "~/.config/noonien/tokens.json"`                    |
+| Read-only deployment            | `profile: "read-only"`                                                                       |
+| Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "noonien_find"]`                                 |
+| Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                                         |
 
-The v1 environment names in the table are migration inputs only: on the first v2
-start they are written to the JSON settings file (`auth.*`, `profile`, `tools`,
-`http.*`) and ignored afterwards. On an existing v2 install, set the matching
-JSON fields or use `server-noonien --profile/--tools`.
+These are fields of the single v2 JSON settings file (`config.json`; see
+[Configuration](configuration.md)). The v1 `NOONIEN_*` environment variables with
+the same meaning are migration inputs only: on the first v2 start they are written
+into the JSON settings file and ignored afterwards. On an existing v2 install, set
+the JSON fields or use `server-noonien --profile/--tools`.
 
 - **Scopes authorize, profiles expose.** Effective tools are
   `tools(profile) ∩ tools(token.scopes)`.
 - **Three scopes**: `memory:read` (read tools, resources, metrics), `memory:write`
   (write tools), `memory:admin` (admin routes).
 - **Non-loopback safety**: authenticated plain HTTP is refused off loopback
-  unless `NOONIEN_HTTP_BEHIND_PROXY=true`; `NOONIEN_HTTP_ALLOW_INSECURE=true` is
-  only an explicit opt-out for `auth=off`.
+  unless `http.behindProxy: true`; `http.allowInsecure: true` is only an explicit
+  opt-out for `auth.mode: "off"`.
+
+```json
+{
+  "version": 2,
+  "auth": { "mode": "bearer", "token": "<ADMIN_TOKEN>" },
+  "http": {
+    "host": "0.0.0.0",
+    "port": 3001,
+    "tls": { "cert": "/etc/noonien/http.crt", "key": "/etc/noonien/http.key" }
+  }
+}
+```
 
 ```sh
 # Minimal bearer-authenticated HTTPS server
-NOONIEN_AUTH=bearer NOONIEN_AUTH_TOKEN="$ADMIN_TOKEN" \
-NOONIEN_HTTP_TLS_CERT=/etc/noonien/http.crt NOONIEN_HTTP_TLS_KEY=/etc/noonien/http.key \
 server-noonien --transport streamable-http
 
 # Read-only MCP server over stdio
-NOONIEN_PROFILE=read-only server-noonien
+server-noonien --profile read-only
 ```
 
 ## Transports and auth
@@ -46,21 +57,22 @@ refused with `403`; no CORS headers are sent. Every request must carry a `Host` 
 host or an allowed-origin hostname (`403` otherwise), so a DNS-rebinding page cannot reach the port
 through a foreign name; request bodies larger than the configured payload limit are answered `413`.
 
-| `NOONIEN_AUTH`  | Behaviour                                                                                                                     |
+| `auth.mode`     | Behaviour                                                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `off` (default) | No authentication; non-loopback binds are refused unless `NOONIEN_HTTP_ALLOW_INSECURE=true`.                                  |
-| `bearer`        | Static bearer tokens from `NOONIEN_AUTH_TOKEN` and/or `NOONIEN_AUTH_TOKENS_FILE`; calls need `Authorization: Bearer <token>`. |
+| `off` (default) | No authentication; non-loopback binds are refused unless `http.allowInsecure: true`.                                          |
+| `bearer`        | Static bearer tokens from `auth.token` and/or `auth.tokensFile`; calls need `Authorization: Bearer <token>`.                  |
 
 An authenticated server (`bearer`) refuses a non-loopback bind over plain HTTP: configure TLS
-(`NOONIEN_HTTP_TLS_CERT`/`NOONIEN_HTTP_TLS_KEY`) or declare a trusted TLS-terminating proxy with
-`NOONIEN_HTTP_BEHIND_PROXY=true` while keeping the origin port private.
-`NOONIEN_HTTP_ALLOW_INSECURE=true` is the explicit opt-out only for `auth=off`.
+(`http.tls.cert`/`http.tls.key`, and optionally `http.tls.ca`, `http.tls.minVersion`,
+`http.tls.ciphers`) or declare a trusted TLS-terminating proxy with `http.behindProxy: true` while
+keeping the origin port private. `http.allowInsecure: true` is the explicit opt-out only for
+`auth.mode: "off"`.
 
 ### Static bearer tokens
 
-- `NOONIEN_AUTH_TOKEN` is one convenience token with subject `operator` and all three scopes. Put a
-  scoped token in `NOONIEN_AUTH_TOKENS_FILE` for anything beyond a single operator token.
-- `NOONIEN_AUTH_TOKENS_FILE` is a JSON array (or `{ "tokens": [...] }`) whose entries carry `id`,
+- `auth.token` is one convenience token with subject `operator` and all three scopes. Put a
+  scoped token in `auth.tokensFile` for anything beyond a single operator token.
+- `auth.tokensFile` points to a JSON array (or `{ "tokens": [...] }`) whose entries carry `id`,
   `tokenHash` (SHA-256 hex of the raw token), `subject`, `scopes` and optional `expiresAt`. The
   file must be mode `0600`. Its stat fingerprint is checked when a request authenticates, so
   editing it (adding or revoking a token) takes effect without a restart or explicit reload.
@@ -81,8 +93,8 @@ An authenticated server (`bearer`) refuses a non-loopback bind over plain HTTP: 
   ```
 
   Generate the hash with `printf '%s' "$TOKEN" | sha256sum` and keep the raw token in the client.
-- `auth.token` (`NOONIEN_AUTH_TOKEN`) and `keyring` values in `config.json` mark the file as
-  secret-bearing: it must also be mode `0600` or loading refuses it.
+- `auth.token` and `keyring` values in `config.json` mark the file as secret-bearing: it must also
+  be mode `0600` or loading refuses it.
 
 Token scopes: `memory:read` (tools that read, resources, metrics), `memory:write` (tools that
 write) and `memory:admin` (profile reload and admin routes). The actor recorded on operations is
@@ -110,7 +122,7 @@ A profile selects which tools the server exposes; scopes authorize. The effectiv
 ```
 
 The `profile` and `tools` JSON settings choose the deployment profile; `--profile` and `--tools`
-override them on `server-noonien`, and the v1 `NOONIEN_PROFILE`/`NOONIEN_TOOLS` variables are
+override them on `server-noonien`, and the v1 environment variables with the same meaning are
 migration inputs only. `POST /admin/reload` (`memory:admin`) or `SIGHUP` re-reads the
 configuration file and reapplies the reloadable subset — profile, limits and hygiene, HTTP
 auth/origin policy and runtime policy — emitting `notifications/tools/list_changed` to open

@@ -185,7 +185,7 @@ describe("filtered watch", () => {
 
   it("keeps modern HTTP listen streams distinct when clients reuse a request id", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-http" },
+      env: { NOONIEN_CONFIG_FILE: "", NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-http" },
       host: "127.0.0.1",
       port: 0,
     })
@@ -305,7 +305,11 @@ describe("filtered watch", () => {
 
   it("notifies a modern listener on a mutation from a legacy HTTP session", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-cross-era" },
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "watch-cross-era",
+      },
       host: "127.0.0.1",
       port: 0,
     })
@@ -429,7 +433,11 @@ describe("filtered watch", () => {
 
   it("honors the io.noonien/session meta hint on modern HTTP tool calls", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-modern-session" },
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "watch-modern-session",
+      },
       host: "127.0.0.1",
       port: 0,
     })
@@ -506,7 +514,11 @@ describe("filtered watch", () => {
 
   it("evicts the oldest legacy HTTP session past the explicit session ceiling", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-session-cap" },
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "watch-session-cap",
+      },
       host: "127.0.0.1",
       port: 0,
     })
@@ -558,7 +570,11 @@ describe("filtered watch", () => {
   it("cancels an in-flight legacy HTTP tool call when the client disconnects", async () => {
     const graph = newGraph()
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "watch-legacy-abort" },
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "watch-legacy-abort",
+      },
       graph,
       host: "127.0.0.1",
       port: 0,

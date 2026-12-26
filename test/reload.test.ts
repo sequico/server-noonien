@@ -106,6 +106,9 @@ describe("explicit configuration reload", () => {
         file,
         JSON.stringify({
           version: 2,
+          backend: "memory",
+          dir: directory,
+          nodeId: "reload-replay-node",
           profile,
           ...(tools === undefined ? {} : { tools }),
         }),
@@ -113,11 +116,7 @@ describe("explicit configuration reload", () => {
       )
     await writeConfig("custom", ["create_entities"])
     const handle = await startHttpServer({
-      env: {
-        NOONIEN_CONFIG_FILE: file,
-        NOONIEN_BACKEND: "memory",
-        NOONIEN_NODE_ID: "reload-replay-node",
-      },
+      env: { NOONIEN_CONFIG_FILE: file },
       host: "127.0.0.1",
       port: 0,
     })
@@ -179,33 +178,27 @@ describe("explicit configuration reload", () => {
     const directory = await createTempDirectory("noonien-reload-bind-")
     directories.push(directory)
     const file = join(directory, "config.json")
-    await writeFile(
-      file,
-      JSON.stringify({ version: 2, http: { host: "127.0.0.1", port: 0 } }),
-      "utf8",
-    )
+    const base = {
+      version: 2,
+      backend: "memory",
+      dir: directory,
+      nodeId: "reload-bind",
+    }
+    await writeFile(file, JSON.stringify({ ...base, http: { host: "127.0.0.1", port: 0 } }), "utf8")
     const handle = await startHttpServer({
-      env: {
-        NOONIEN_CONFIG_FILE: file,
-        NOONIEN_BACKEND: "memory",
-        NOONIEN_NODE_ID: "reload-bind",
-      },
+      env: { NOONIEN_CONFIG_FILE: file },
     })
     handles.push(handle)
     await writeFile(
       file,
       JSON.stringify({
-        version: 2,
+        ...base,
         http: { host: "127.0.0.1", port: 1, tls: { minVersion: "TLSv1.3" } },
       }),
       "utf8",
     )
     expect(() => handle.reload()).toThrow(/http\.port, http\.tls/)
-    await writeFile(
-      file,
-      JSON.stringify({ version: 2, http: { host: "0.0.0.0", port: 0 } }),
-      "utf8",
-    )
+    await writeFile(file, JSON.stringify({ ...base, http: { host: "0.0.0.0", port: 0 } }), "utf8")
     expect(() => handle.reload()).toThrow(/http\.host/)
   })
 

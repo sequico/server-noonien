@@ -28,7 +28,7 @@ afterEach(async () => {
 describe("F38 typed client SDK", () => {
   it("calls the remote HTTP surface with typed tools and resources", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk" },
+      env: { NOONIEN_CONFIG_FILE: "", NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk" },
       host: "127.0.0.1",
       port: 0,
     })
@@ -60,7 +60,7 @@ describe("F38 typed client SDK", () => {
 
   it("pages entity versions through the typed client", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk-versions" },
+      env: { NOONIEN_CONFIG_FILE: "", NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk-versions" },
       host: "127.0.0.1",
       port: 0,
     })
@@ -82,7 +82,7 @@ describe("F38 typed client SDK", () => {
 
   it("normalizes a trailing slash on an explicit /mcp client URL", async () => {
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk-slash" },
+      env: { NOONIEN_CONFIG_FILE: "", NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "sdk-slash" },
       host: "127.0.0.1",
       port: 0,
     })
@@ -112,7 +112,11 @@ describe("F38 typed client SDK", () => {
 
   it("runs export, verify, status and admin operations in-process", async () => {
     const out = await tempDirectory()
-    const client = await inProcessClient({ NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "inproc" })
+    const client = await inProcessClient({
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_BACKEND: "memory",
+      NOONIEN_NODE_ID: "inproc",
+    })
     const graph = client.graph as {
       createEntities(entities: readonly unknown[]): Promise<unknown>
     }

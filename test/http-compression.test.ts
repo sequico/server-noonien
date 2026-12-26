@@ -81,7 +81,7 @@ describe("Streamable HTTP response compression", () => {
       })),
     )
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "http-node" },
+      env: { NOONIEN_CONFIG_FILE: "", NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "http-node" },
       host: "127.0.0.1",
       port: 0,
       graph,
@@ -164,7 +164,11 @@ describe("Streamable HTTP response compression", () => {
       },
     ])
     const handle = await startHttpServer({
-      env: { NOONIEN_BACKEND: "memory", NOONIEN_NODE_ID: "http-stream-node" },
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "http-stream-node",
+      },
       host: "127.0.0.1",
       port: 0,
       graph,

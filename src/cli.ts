@@ -136,7 +136,7 @@ Commands:
                      (--session <id> [--node <id>]); dry-run unless --apply
   status [--entity <name>] [--json]  Show store, mesh and entity reachability status
   quota [--json]     Show per-scope quota usage
-  blob get|list|gc   Manage content-addressed blobs (--dry-run)
+  blob get|list|gc   Manage content-addressed blobs (gc --dry-run)
   help [command]     Show this help, or detailed help for one command
 
 Global options:
@@ -1117,11 +1117,17 @@ export async function runCli(
   if (values.apply === true && values["dry-run"] === true) {
     throw new Error("--apply and --dry-run are mutually exclusive")
   }
-  if (
-    values["dry-run"] === true &&
-    !["setup", "restore", "forget", "export", "alias", "revert", "blob", "blobs"].includes(command)
-  ) {
-    throw new Error(`--dry-run is not supported by ${command}`)
+  if (values["dry-run"] === true) {
+    const subcommand = rest[0]
+    const supported =
+      ["setup", "restore", "forget", "export", "revert"].includes(command) ||
+      (command === "alias" && (subcommand === "add" || subcommand === "remove")) ||
+      ((command === "blob" || command === "blobs") && subcommand === "gc")
+    if (!supported) {
+      throw new Error(
+        `--dry-run is not supported by ${command}${subcommand === undefined ? "" : ` ${subcommand}`}`,
+      )
+    }
   }
   migrateLegacySettings(process.env, {
     allowDefaultPath: options.allowDefaultPath === true,
@@ -1571,7 +1577,7 @@ export async function runCli(
             const referenced = new Set(await graph.referencedBlobs())
             if (config.backend === "file" && config.collect !== true) {
               throw new Error(
-                "blob gc refuses orphan collection on a daemon-less file store unless NOONIEN_GC=true declares this node the sole writer",
+                "blob gc refuses orphan collection on a daemon-less file store unless gc: true in the settings file declares this node the sole writer",
               )
             }
             const removed = await store.collect(referenced, { dryRun: values["dry-run"] === true })
@@ -1591,7 +1597,7 @@ export async function runCli(
         }
         const config = loadConfig(process.env)
         if (config.keyFile === undefined) {
-          throw new Error("reseal requires NOONIEN_KEY_FILE naming the current key")
+          throw new Error("reseal requires keyFile in the settings file naming the current key")
         }
         const lock =
           config.backend === "file"

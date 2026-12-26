@@ -236,6 +236,28 @@ describe("noonien write controls", () => {
     }
   })
 
+  it("refuses --dry-run on read-only blob and alias subcommands without writing", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("bytes"), "text/plain", "x.txt")
+    const out = join(directory, "out.bin")
+    for (const entry of [
+      {
+        args: ["blob", "get", blob.hash, "--out", out, "--dry-run"],
+        message: "--dry-run is not supported by blob get",
+      },
+      { args: ["blob", "list", "--dry-run"], message: "--dry-run is not supported by blob list" },
+      { args: ["alias", "list", "--dry-run"], message: "--dry-run is not supported by alias list" },
+    ]) {
+      await expect(runCliCaptured(entry.args, env(directory))).rejects.toThrow(entry.message)
+    }
+    await expect(readFile(out)).rejects.toThrow()
+  })
+
   it("refuses an incomplete daemon TLS pair when re-pulling replicas", async () => {
     const directory = await tempDirectory()
     await writeFile(join(directory, "peer.jsonl"), "corrupt line\n")
@@ -299,7 +321,7 @@ describe("noonien compact", () => {
     // The directory cannot prove it is written by this node alone, so the tombstone is
     // kept and the reason says how to declare it.
     expect(result).toEqual({ before: 2, after: 2, frozen: 0 })
-    expect(reason).toMatch(/NOONIEN_GC/)
+    expect(reason).toMatch(/gc: true/)
     expect(await shardTypes(directory, "n1")).toEqual(["entity.delete", "shard.compact"])
   })
 

@@ -135,6 +135,13 @@ export interface CollectionGuard {
   allows(ops: readonly Operation[]): boolean
 }
 
+/** The outcome of one shard repair: whether it was rewritten and what was found. */
+export interface ShardRepairReport {
+  readonly rewritten: boolean
+  readonly quarantined: number
+  readonly lines: readonly { readonly line: number; readonly excerpt: string }[]
+}
+
 /** The counts of a collection: the compaction, plus the elements it had to keep. */
 export interface CollectionResult extends CompactionResult {
   /** Elements whose tombstone was kept because a peer could still contest them. */
@@ -1099,11 +1106,7 @@ export class ShardLog implements OperationLog {
    * a fresh compaction generation and high-water sequence. Returns what was found.
    */
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: repair quarantines lines, rewrites the shard and reports every finding
-  async repair(quarantineKey: string): Promise<{
-    readonly rewritten: boolean
-    readonly quarantined: number
-    readonly lines: readonly { readonly line: number; readonly excerpt: string }[]
-  }> {
+  async repair(quarantineKey: string): Promise<ShardRepairReport> {
     for (let attempt = 0; attempt < COMPACT_ATTEMPTS; attempt += 1) {
       try {
         const text = await this.backend.read(this.shardName)

@@ -5,22 +5,25 @@
 import { createBackend, loadConfig } from "./config.js"
 import { isOwnShardNode, quarantineKey } from "./layout.js"
 import { acquireStoreLock } from "./store/lock.js"
-import { ShardLog } from "./store/log.js"
+import { ShardLog, type ShardRepairReport } from "./store/log.js"
 import { nodeOfShard } from "./sync/backend.js"
+
+/** One repaired shard: its name plus what the repair found. */
+export interface RepairedShard extends ShardRepairReport {
+  readonly shard: string
+}
+
+/** The outcome of a repair pass across this node's own shards. */
+export interface RepairReport {
+  readonly scope: string
+  readonly shards: readonly RepairedShard[]
+}
 
 /** F12 repair: quarantine bad lines in this node's own shards and rewrite them cleanly. */
 export async function repairShards(
   env: NodeJS.ProcessEnv = process.env,
   options: { readonly lock?: boolean } = {},
-): Promise<{
-  readonly scope: string
-  readonly shards: readonly {
-    readonly shard: string
-    readonly rewritten: boolean
-    readonly quarantined: number
-    readonly lines: readonly { readonly line: number; readonly excerpt: string }[]
-  }[]
-}> {
+): Promise<RepairReport> {
   const config = loadConfig(env)
   const backend = createBackend(config, env)
   if (config.backend === "file" && options.lock !== false) {
@@ -38,22 +41,9 @@ export async function repairShards(
 async function repairWithBackend(
   backend: ReturnType<typeof createBackend>,
   config: ReturnType<typeof loadConfig>,
-): Promise<{
-  readonly scope: string
-  readonly shards: readonly {
-    readonly shard: string
-    readonly rewritten: boolean
-    readonly quarantined: number
-    readonly lines: readonly { readonly line: number; readonly excerpt: string }[]
-  }[]
-}> {
+): Promise<RepairReport> {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
-  const result: {
-    shard: string
-    rewritten: boolean
-    quarantined: number
-    lines: readonly { line: number; excerpt: string }[]
-  }[] = []
+  const result: RepairedShard[] = []
   for (const shard of await backend.list()) {
     const stem = nodeOfShard(shard)
     if (!isOwnShardNode(config.nodeId, stem)) {

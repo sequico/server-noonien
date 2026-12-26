@@ -149,7 +149,7 @@ noonien restore ./graph-2026-01-01T00-00-00-000Z.json --dry-run
 noonien restore ./graph-2026-01-01T00-00-00-000Z.json
 ```
 
-### `noonien forget <target...> [--apply] [--status] [--json]`
+### `noonien forget <target...> [--apply] [--dry-run] [--status] [--json]`
 
 Plan or apply verified deletion (purge) of chosen elements across the scope.
 Targets:
@@ -164,14 +164,16 @@ Targets:
 
 A bare argument containing `": "` is a content target, a bare
 `<from>|<to>|<type>` is a relation target, and any other bare argument is an
-entity name. Without `--apply` the command only prints the plan.
-`--apply` writes a contentless `purge.marker`, scrubs the author's shards,
-records `purge.redacted` proofs and a `purge.ack`, and removes unreferenced
-blobs. `--status` lists marker statuses and pending peers.
+entity name. Without `--apply` the command only prints the plan and writes
+nothing; `--dry-run` is the explicit form of that plan. `--apply` writes a
+contentless `purge.marker`, scrubs the author's shards, records
+`purge.redacted` proofs and a `purge.ack`, and removes unreferenced blobs.
+`--status` lists marker statuses and pending peers.
 
 ```sh
 noonien forget entity:Ada observation:Ada:old --apply
 noonien forget entity:Ada
+noonien forget key:Ada:role --dry-run
 noonien forget --status --json
 ```
 

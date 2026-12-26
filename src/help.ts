@@ -16,8 +16,9 @@ The MCP client spawns it and speaks JSON-RPC over stdin/stdout; the process
 lives for the session.
 
 Options: none (use server-noonien --transport streamable-http for HTTP).
-Configuration: one versioned JSON settings file ($NOONIEN_CONFIG_FILE or
-$XDG_CONFIG_HOME/noonien/config.json) is the single runtime source.
+Configuration: one versioned JSON settings file ($NOONIEN_CONFIG_FILE,
+$XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json)
+is the single runtime source.
 Precedence: CLI operation flags > JSON settings > defaults. Recognised v1
 NOONIEN_*/NOONIEND_* environment variables are migration inputs only: on the
 first v2 start they migrate into the JSON file and are ignored afterwards.
@@ -85,7 +86,7 @@ Exit status: 0 on success; 1 on a malformed or unsupported snapshot.
 Example:
   noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --dry-run
 `,
-  forget: `Usage: noonien forget <target...> [--apply] [--status] [--json]
+  forget: `Usage: noonien forget <target...> [--apply] [--dry-run] [--status] [--json]
        noonien forget --status [--json]
 
 Plan or apply verified deletion of chosen elements across the scope. Targets:
@@ -96,15 +97,17 @@ Plan or apply verified deletion of chosen elements across the scope. Targets:
   relation:<from>|<to>|<type>
 A bare argument containing ": " is a content target, a bare <from>|<to>|<type>
 is a relation target, and any other bare argument is an entity name.
-Without --apply the command prints what it would purge and writes nothing.
+Without --apply the command prints what it would purge and writes nothing;
+--dry-run is the explicit form of that no-write plan.
 --apply writes a contentless purge.marker, scrubs the author's shards, records
 redaction proofs and a purge.ack, and removes referenced blobs no longer used.
 --status lists markers and per-peer acknowledgement status.
-Options: --apply, --status, --json.
+Options: --apply, --dry-run, --status, --json.
 Exit status: 0 on success; 1 on a malformed target or failed purge.
 
 Examples:
   noonien forget entity:Ada observation:Ada:old
+  noonien forget key:Ada:role --dry-run
   noonien forget key:Ada:role --apply
   noonien forget --status --json
 `,

@@ -373,7 +373,8 @@ or `daemon.peers` (a static seed; one is enough, membership then self-propagates
 A `node@host:port` static seed names its node id explicitly and enters membership directly on the
 first discovery; a bare address or a Tailscale/DNS-SRV candidate joins only once it answers
 `/info`, so a machine on the network that does not run `nooniend` is never adopted.
-`daemon.advertise` is optional and defaults to the listen host.
+`daemon.advertise` is optional and defaults to the listen host, or the hostname when listening on a
+wildcard address.
 
 How it behaves:
 

@@ -2,7 +2,8 @@
 
 ## At a glance
 
-- **One structured JSON file is the single runtime settings source** (`$NOONIEN_CONFIG_FILE` or
+- **One structured JSON file is the single runtime settings source** (`$NOONIEN_CONFIG_FILE`,
+  otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
   `~/.config/noonien/config.json`). It carries the `version: 2` format marker and groups every
   setting into core identity/storage/profile fields and the `limits`, `blobs`, `auth`, `http`,
   `keyring`, `s3` and `daemon` sections.

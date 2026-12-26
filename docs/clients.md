@@ -154,7 +154,7 @@ Streamable HTTP. Authentication, scopes and tool profiles are described in
 
 Ask the client to read `memory://guide` for the in-band field guide, and try a
 drop-in call such as `read_graph` or `open_nodes`. To share the same memory
-across machines, keep the same `NOONIEN_DIR` (default `~/.noonien`) for the MCP
+across machines, keep the same `dir` setting (default `~/.noonien`) for the MCP
 server and `nooniend` on that machine, and run one daemon per machine or point
 every node at a shared `file`/`s3` area — see
 [Getting started](getting-started.md#sharing-one-memory-across-machines).

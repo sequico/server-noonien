@@ -368,7 +368,7 @@ in window, limits, remaining capacity, over-quota entries and warnings.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                       |
 | `blob list [--json]`             | list blob metadata                                                                                            |
-| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on daemon-less `file` requires `"gc": true` in config |
+| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on a `file` store requires `"gc": true` in config   |
 
 Attachments are created by the MCP tool `noonien_edit` action `attach_blob`.
 

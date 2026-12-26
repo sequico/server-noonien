@@ -21,9 +21,9 @@ and [Configuration](configuration.md).
 ## 2. Attachments and content-addressed blobs
 
 Agents can store real artifacts, not only text. Attachments are **content-addressed blobs** via
-`noonien_edit` action `attach_blob`, the `memory://blobs` resource and `noonien blob` commands. Blobs
-replicate between daemons and travel inside export/restore bundles. See [MCP tools and
-resources](mcp-tools.md) and [Operations](operations.md).
+`noonien_edit` action `attach_blob`, the `memory://blobs/{hash}` resource and `noonien blob`
+commands. Blobs replicate between daemons and travel inside export/restore bundles. See [MCP tools
+and resources](mcp-tools.md) and [Operations](operations.md).
 
 ## 3. History and temporal memory
 

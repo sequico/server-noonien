@@ -396,7 +396,7 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 Read metadata with `memory://knowledge-graph?attachments=1`, bytes with
 `memory://blobs/<hash>` or `GET /blobs/<hash>` on the daemon, and manage stored
 blobs with `noonien blob get|list|gc`. `blob gc` collects unreferenced blobs after
-the grace window; on a daemon-less `file` store it needs `"gc": true` in the settings file.
+the grace window; on a `file` store it needs `"gc": true` in the settings file.
 
 ## Audit and revert
 

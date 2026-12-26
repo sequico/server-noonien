@@ -17,9 +17,9 @@
 - **Unknown fields and wrong types fail at load** with the field path; a file
   holding `auth.token` or `keyring` must be mode `0600`.
 - **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile,
-  limits/hygiene, HTTP auth/origin policy and runtime policy from the JSON file. Bind/identity
-  settings, TLS, `keyFile` and `daemon.*` need a restart (`nooniend` has no
-  reload).
+  limits/hygiene, HTTP auth/origin policy and runtime policy from the JSON file. Storage,
+  identity, compaction/collection (`compactAfter`, `compactBytes`, `gc`), TLS, `keyFile` and
+  `daemon.*` need a restart (`nooniend` has no reload).
 - **Old environment names are migration inputs only** and are listed in
   [`configuration-env.md`](configuration-env.md).
 
@@ -61,10 +61,11 @@ reload re-reads the JSON file and applies the non-bind subset:
   environment on their next use.
 
 Bind and identity settings still require a restart: `dir`, `nodeId`, `scope`, `backend`, `s3`,
-`http.host`/`port`, TLS certificates and minimum/cipher policy, `keyFile` and
-every `daemon.*` field. A reload that changes one of these settings is refused with a validation
-error and keeps the previous settings in force. `nooniend` has no reload; restart it
-after changing its configuration. Any failed reload keeps the previous settings in force.
+`compactAfter`, `compactBytes`, `gc`, `http.host`/`port`, TLS certificates and minimum/cipher
+policy, `keyFile` and every `daemon.*` field. A reload that changes one of these settings is
+refused with a validation error naming the JSON field and keeps the previous settings in force.
+`nooniend` has no reload; restart it after changing its configuration. Any failed reload keeps the
+previous settings in force.
 
 ## Configuration file
 

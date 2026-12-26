@@ -101,8 +101,9 @@ Properties required and tested:
   each shard is decoded once and cached against a cheap fingerprint (mtime + inode, a version
   counter, or an object ETag), so a read re-parses only the shards that changed and the folded graph
   is memoized — an unchanged read costs one fingerprint poll per shard. A malformed shard line is
-  skipped and reported once per read with how many lines it covered and which lines they are, so a
-  concurrent append never fails a whole read and corruption is visible without flooding stderr: the
+  skipped and reported once per source and set of lines, with how many lines it covered and which
+  lines they are, so a concurrent append never fails a whole read and corruption is visible without
+  flooding stderr: the
   same corruption in the same shard is said once, not once a round for a peer that keeps pushing the
   same body, and a rewrite that would erase an unreadable line refuses and names it. A last line a
   crash cut short is closed before the next append — a fragment that is not JSON is dropped, a

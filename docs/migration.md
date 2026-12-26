@@ -35,7 +35,7 @@ noonien doctor
    on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
 2. **Your store needs no shard move.** The default scope still lives at the store root; run
    `noonien upgrade --check` to validate the layout, then `noonien upgrade` to create the `scopes/`
-   container when you use a non-default `NOONIEN_SCOPE`.
+   container when you use a non-default `scope` setting.
 3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
    v1 peers ignore the new metadata operations and continue converging graph content. Metadata
    (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is restored on v2
@@ -47,9 +47,10 @@ noonien doctor
    inside one entity, and `create_relations` returns skipped relations plus a notice. The nine tools
    keep their names, inputs and outputs otherwise.
 5. **New opt-in features**: Streamable HTTP (`--transport streamable-http`), tool profiles
-   (`NOONIEN_PROFILE`), encryption at rest (`NOONIEN_KEY_FILE` or `keyring:<name>`), active
-   retention (`NOONIEN_RETENTION=enforce`), quotas and the client SDK package. Nothing becomes
-   mandatory for a basic drop-in setup.
+   (`profile`), encryption at rest (`keyFile` or `keyring:<name>`), active retention
+   (`retention: "enforce"`), quotas and the client SDK package. Set them in the v2 JSON settings
+   file; the v1 environment names in this guide are migration inputs only before that file exists.
+   Nothing becomes mandatory for a basic drop-in setup.
 
 ## Extension tools: flat 1.x names → grouped 2.0 tools
 

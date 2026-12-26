@@ -2,12 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import type { FoldState } from "./graph/fold.js"
-import {
-  compareOperations,
-  type OperationDraft,
-  observationContentKey,
-} from "./graph/operations.js"
+import { type FoldState, survivingObservationSlots } from "./graph/fold.js"
+import type { OperationDraft } from "./graph/operations.js"
 import type { KnowledgeGraph } from "./graph/types.js"
 
 /** The graph element a F12 conflict resolution targets. */
@@ -24,23 +20,6 @@ export interface SettleResult {
   readonly present: boolean
   readonly value: string
   readonly reason?: string
-}
-
-function survivingSlot(state: FoldState, entityName: string, content: string): number {
-  const group = state.observations.get(observationContentKey(entityName, content))
-  if (group === undefined) {
-    return 0
-  }
-  let first: number | undefined
-  for (const [slot, add] of group.adds) {
-    if (
-      (group.lastDelete === undefined || compareOperations(add, group.lastDelete) > 0) &&
-      (first === undefined || slot < first)
-    ) {
-      first = slot
-    }
-  }
-  return first ?? 0
 }
 
 /**
@@ -100,7 +79,7 @@ export function refreshSettleDrafts(
               type: "observation.add",
               entityName: target.entityName,
               content: target.content,
-              slot: survivingSlot(state, target.entityName, target.content),
+              slot: survivingObservationSlots(state, target.entityName, target.content)[0] ?? 0,
             }
           : {
               type: "observation.delete",

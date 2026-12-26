@@ -3,7 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { compareStrings } from "./canonical.js"
-import { type FoldState, foldState, type ObservationMetadataView } from "./graph/fold.js"
+import {
+  type FoldState,
+  foldState,
+  type ObservationMetadataView,
+  survivingObservationSlots,
+} from "./graph/fold.js"
 import { type MemoryGraph, PreconditionFailedError, type PreconditionSpec } from "./graph/graph.js"
 import {
   compareOperations,
@@ -156,19 +161,6 @@ function emitMetadataDiff(
   }
 }
 
-function survivingSlots(state: FoldState, entityName: string, content: string): number[] {
-  const group = state.observations.get(observationContentKey(entityName, content))
-  if (group === undefined) {
-    return []
-  }
-  return [...group.adds.entries()]
-    .filter(
-      ([, add]) => group.lastDelete === undefined || compareOperations(add, group.lastDelete) > 0,
-    )
-    .map(([slot]) => slot)
-    .sort((left, right) => left - right)
-}
-
 /** The draft batch changing `current` to `target` for one entity and its relations. */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: inverse batch restores entities, observations, relations and metadata
 function graphInverseDrafts(
@@ -213,8 +205,8 @@ function graphInverseDrafts(
     for (const [content, targetCount] of targetCounts) {
       const currentCount = currentCounts.get(content) ?? 0
       if (targetCount > currentCount) {
-        const currentSlots = new Set(survivingSlots(currentState, name, content))
-        const targetSlots = survivingSlots(stateAtTarget, name, content)
+        const currentSlots = new Set(survivingObservationSlots(currentState, name, content))
+        const targetSlots = survivingObservationSlots(stateAtTarget, name, content)
         let remaining = targetCount - currentCount
         for (const slot of targetSlots) {
           if (remaining <= 0) {
@@ -238,7 +230,10 @@ function graphInverseDrafts(
         drafts.push({ type: "observation.delete", entityName: name, content })
         replacedContents.add(content)
         elements.push(`observation ${name}: ${content}`)
-        for (const slot of survivingSlots(stateAtTarget, name, content).slice(0, targetCount)) {
+        for (const slot of survivingObservationSlots(stateAtTarget, name, content).slice(
+          0,
+          targetCount,
+        )) {
           drafts.push({ type: "observation.add", entityName: name, content, slot })
           elements.push(`observation ${name}: ${content}`)
         }

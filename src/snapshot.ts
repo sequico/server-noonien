@@ -6,10 +6,14 @@ import { cliActor, withAuthoringContext } from "./actor.js"
 import { canonicalJson, compareStrings, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
 import type { FoldState } from "./graph/fold.js"
-import { observationAttachmentKey, observationClearKey, settleTargetKey } from "./graph/fold.js"
+import {
+  observationAttachmentKey,
+  observationClearKey,
+  settleTargetKey,
+  survivingObservationSlots,
+} from "./graph/fold.js"
 import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
 import {
-  compareOperations,
   compareStamps,
   isPurgeDigestKind,
   namesIn,
@@ -733,24 +737,6 @@ function liveMetadataVisible(
   }
   const clear = state.clears.get(observationClearKey(obsKey, field))
   return clear === undefined || compareStamps(clear.order, order) <= 0
-}
-
-/** The slots of one observation content whose adds survive the latest content delete. */
-function survivingObservationSlots(
-  state: FoldState,
-  entityName: string,
-  content: string,
-): number[] {
-  const group = state.observations.get(observationContentKey(entityName, content))
-  if (group === undefined) {
-    return []
-  }
-  return [...group.adds.entries()]
-    .filter(
-      ([, add]) => group.lastDelete === undefined || compareOperations(add, group.lastDelete) > 0,
-    )
-    .map(([slot]) => slot)
-    .sort((left, right) => left - right)
 }
 
 /** Plan the per-element restore drafts (F8) and replay metadata monotonically. */

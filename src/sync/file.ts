@@ -217,8 +217,7 @@ export class FileBackend implements SyncBackend {
       }
       return
     }
-    const lockName = `object-${sha256Hex(key).slice(0, 24)}`
-    await withLock(this.directory, lockName, async () => {
+    await withLock(this.directory, objectLockName(key), async () => {
       const current = await this.objectStat(path)
       if (current === undefined || current.token !== expected) {
         throw objectChanged(key)
@@ -247,8 +246,7 @@ export class FileBackend implements SyncBackend {
   async deleteObject(key: string, expected: string | undefined): Promise<void> {
     const path = this.objectPath(key)
     await mkdir(this.directory, { recursive: true })
-    const lockName = `object-${sha256Hex(key).slice(0, 24)}`
-    await withLock(this.directory, lockName, async () => {
+    await withLock(this.directory, objectLockName(key), async () => {
       const current = await this.objectStat(path)
       if (current === undefined || expected === undefined || current.token !== expected) {
         throw objectChanged(key)
@@ -336,6 +334,11 @@ export class FileBackend implements SyncBackend {
 /** The object metadata of one filesystem stat. */
 function objectStatOf(info: Stats): ObjectStat {
   return { token: fileStatToken(info), size: info.size, modifiedAt: info.mtimeMs }
+}
+
+/** The per-object lock name guarding conditional writes and deletes. */
+function objectLockName(key: string): string {
+  return `object-${sha256Hex(key).slice(0, 24)}`
 }
 
 /** Read a directory, or `undefined` when it does not exist yet. */

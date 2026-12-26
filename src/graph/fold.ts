@@ -596,6 +596,24 @@ export function findIdempotencyConflicts(
   return conflicts
 }
 
+/** The slots of one observation content whose adds survive the latest content delete. */
+export function survivingObservationSlots(
+  state: FoldState,
+  entityName: string,
+  content: string,
+): number[] {
+  const group = state.observations.get(observationContentKey(entityName, content))
+  if (group === undefined) {
+    return []
+  }
+  return [...group.adds.entries()]
+    .filter(
+      ([, add]) => group.lastDelete === undefined || compareOperations(add, group.lastDelete) > 0,
+    )
+    .map(([slot]) => slot)
+    .sort((left, right) => left - right)
+}
+
 /** Side-map keys of observation metadata, shared with checkpoint and snapshot code. */
 export function observationAttachmentKey(observationKey: string, hash: string): string {
   return `${observationKey}\u0000${hash}`

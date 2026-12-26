@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
 import { sha256Hex } from "./canonical.js"
 import { readKeyringSecret } from "./keyring.js"
 import { resolvePath } from "./paths.js"
@@ -35,12 +35,12 @@ function decodeKeyMaterial(raw: Buffer, source: string): Buffer {
   } else if (/^[A-Za-z0-9+/=]{43,}={0,2}$/.test(text)) {
     try {
       const decoded = Buffer.from(text, "base64")
-      key = decoded.length === 32 ? decoded : createHash("sha256").update(decoded).digest()
+      key = decoded.length === 32 ? decoded : Buffer.from(sha256Hex(decoded), "hex")
     } catch {
-      key = createHash("sha256").update(raw).digest()
+      key = Buffer.from(sha256Hex(raw), "hex")
     }
   } else {
-    key = raw.length === 32 ? raw : createHash("sha256").update(raw).digest()
+    key = raw.length === 32 ? raw : Buffer.from(sha256Hex(raw), "hex")
   }
   if (key.length !== 32) {
     throw new Error(`sealing key at ${source} must decode to 32 bytes`)

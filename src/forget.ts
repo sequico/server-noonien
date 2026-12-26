@@ -170,6 +170,14 @@ function shardFrontier(ops: readonly Operation[], nodeId: string): number {
   return ops.reduce((max, op) => (op.node === nodeId && op.seq > max ? op.seq : max), -1)
 }
 
+/** True when a shard belongs to this node's own authored set, optionally excluding the daemon shard. */
+function isPurgeOwnShard(nodeId: string, shard: string, skipDaemon: boolean): boolean {
+  return (
+    isOwnShardFile(nodeId, shard) &&
+    (!skipDaemon || nodeOfShard(shard) !== `${nodeId}${DAEMON_SHARD_SUFFIX}`)
+  )
+}
+
 /** Scrub every own authored shard, optionally keeping the daemon-owned one intact. */
 async function scrubOwnShards(
   backend: SyncBackend,
@@ -179,14 +187,10 @@ async function scrubOwnShards(
 ): Promise<number> {
   let scrubbed = 0
   for (const shard of await backend.list()) {
-    const stem = nodeOfShard(shard)
-    if (
-      !isOwnShardFile(nodeId, shard) ||
-      (skipDaemon && stem === `${nodeId}${DAEMON_SHARD_SUFFIX}`)
-    ) {
+    if (!isPurgeOwnShard(nodeId, shard, skipDaemon)) {
       continue
     }
-    scrubbed += await new ShardLog(backend, stem).scrub(drop)
+    scrubbed += await new ShardLog(backend, nodeOfShard(shard)).scrub(drop)
   }
   return scrubbed
 }
@@ -199,16 +203,32 @@ async function ownShardFrontiers(
 ): Promise<Record<string, number>> {
   const ownShards = shardSequences()
   for (const shard of await backend.list()) {
-    const stem = nodeOfShard(shard)
-    if (
-      !isOwnShardFile(nodeId, shard) ||
-      (skipDaemon && stem === `${nodeId}${DAEMON_SHARD_SUFFIX}`)
-    ) {
+    if (!isPurgeOwnShard(nodeId, shard, skipDaemon)) {
       continue
     }
+    const stem = nodeOfShard(shard)
     ownShards[stem] = shardFrontier(await new ShardLog(backend, stem).read(), stem)
   }
   return ownShards
+}
+
+/** Delete candidate blobs no longer referenced and report the hashes actually gone. */
+async function eraseUnreferencedBlobs(
+  blobStore: BlobStore,
+  candidates: Iterable<string>,
+  referenced: ReadonlySet<string>,
+): Promise<string[]> {
+  const erased: string[] = []
+  for (const hash of candidates) {
+    if (referenced.has(hash)) {
+      continue
+    }
+    await blobStore.delete(hash).catch(() => false)
+    if ((await blobStore.stat(hash).catch(() => undefined)) === undefined) {
+      erased.push(hash)
+    }
+  }
+  return erased.sort()
 }
 
 function opHasEntity(op: Operation, name: string): boolean {
@@ -420,9 +440,7 @@ export async function applyForget(
       redacted += 1
     }
     await daemonGraph.appendDrafts([markerDraft, ...redactionDrafts])
-    const markers = collectPurgeState(
-      await new ShardLog(backend, `${config.nodeId}${DAEMON_SHARD_SUFFIX}`).read(),
-    )
+    const markers = collectPurgeState(await daemonGraph.readOperations())
     const drop = (op: Operation): boolean =>
       !isPurgeOperation(op) && isOperationPurged(op, markers.markers, markers.acks)
     const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
@@ -549,13 +567,9 @@ export async function applyPendingPurgeMarkers(
     const stem = nodeOfShard(shard)
     const shardOps = await new ShardLog(backend, stem).read()
     remainingOps.push(...shardOps)
-    if (
-      !isOwnShardFile(config.nodeId, shard) ||
-      stem === `${config.nodeId}${DAEMON_SHARD_SUFFIX}`
-    ) {
-      continue
+    if (isPurgeOwnShard(config.nodeId, shard, true)) {
+      ownShards[stem] = shardFrontier(shardOps, stem)
     }
-    ownShards[stem] = shardFrontier(shardOps, stem)
   }
   const purgeAfter = collectPurgeState(remainingOps)
   const remainingFold = foldState(visibleOperations(remainingOps, purgeAfter).visible)
@@ -563,18 +577,14 @@ export async function applyPendingPurgeMarkers(
   const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
   const erasedByMarker = new Map<string, string[]>()
   for (const marker of pending) {
-    const erased: string[] = []
-    for (const hash of candidateBlobs.get(marker.markerId) ?? []) {
-      if (referenced.has(hash)) {
-        continue
-      }
-      await blobStore.delete(hash).catch(() => false)
-      const remaining = await blobStore.stat(hash).catch(() => undefined)
-      if (remaining === undefined) {
-        erased.push(hash)
-      }
-    }
-    erasedByMarker.set(marker.markerId, erased.sort())
+    erasedByMarker.set(
+      marker.markerId,
+      await eraseUnreferencedBlobs(
+        blobStore,
+        candidateBlobs.get(marker.markerId) ?? [],
+        referenced,
+      ),
+    )
   }
   const now = new Date().toISOString()
   const actor = cliActor()
@@ -818,20 +828,12 @@ export async function enforceRetentionForGraph(
       candidateBlobs.add(op.hash)
     }
   }
-  const erased: string[] = []
+  let erased: string[] = []
   if (candidateBlobs.size > 0) {
     const remainingFold = foldState(await graph.readOperations())
     const referenced = new Set(referencedBlobHashes(remainingFold))
     const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
-    for (const hash of candidateBlobs) {
-      if (referenced.has(hash)) {
-        continue
-      }
-      await blobStore.delete(hash).catch(() => false)
-      if ((await blobStore.stat(hash).catch(() => undefined)) === undefined) {
-        erased.push(hash)
-      }
-    }
+    erased = await eraseUnreferencedBlobs(blobStore, candidateBlobs, referenced)
   }
   await graph.appendDrafts([
     {
@@ -839,7 +841,7 @@ export async function enforceRetentionForGraph(
       markerId,
       ackingNode: graph.nodeId ?? by,
       shards: ownShards,
-      blobs: erased.sort(),
+      blobs: erased,
       at: nowIso,
       by,
     },

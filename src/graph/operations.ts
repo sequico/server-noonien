@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
-import { compareStrings } from "../canonical.js"
+import { compareStrings, isRecord } from "../canonical.js"
 import { shardSequences } from "../shard-map.js"
 import { COUNTER_DIGITS, decodeHlc, isHlc, legacyHlc, PHYSICAL_DIGITS } from "./hlc.js"
 
@@ -56,12 +56,12 @@ export const OperationActorSchema = z.object({
 })
 
 const ShardSequencesSchema = z.unknown().transform((value, ctx) => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     ctx.addIssue({ code: "custom", message: "must be an object of integer shard sequences" })
     return shardSequences()
   }
   const entries: [string, number][] = []
-  for (const [shard, sequence] of Object.entries(value as Record<string, unknown>)) {
+  for (const [shard, sequence] of Object.entries(value)) {
     if (typeof sequence !== "number" || !Number.isInteger(sequence)) {
       ctx.addIssue({
         code: "custom",

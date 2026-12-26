@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { cliActor, withAuthoringContext } from "./actor.js"
-import { canonicalJson, compareStrings, sha256Hex } from "./canonical.js"
+import { canonicalJson, compareStrings, isRecord, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
 import type { FoldState } from "./graph/fold.js"
 import {
@@ -351,10 +351,10 @@ export function buildSnapshot(
 /** Parse a snapshot file, accepting the untagged legacy graph shape as unversioned. */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: snapshot parsing validates graph, metadata, blobs and legacy shapes
 export function parseSnapshot(raw: unknown): Snapshot {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     throw new Error("snapshot must be a JSON object")
   }
-  const record = raw as Record<string, unknown>
+  const record = raw
   if (record["format"] === undefined && record["formatVersion"] === undefined) {
     const legacy = KnowledgeGraphSchema.parse(record)
     return {
@@ -390,15 +390,15 @@ export function parseSnapshot(raw: unknown): Snapshot {
   }
   const graph = KnowledgeGraphSchema.parse(record["graph"])
   const metadataRaw = record["metadata"]
-  if (typeof metadataRaw !== "object" || metadataRaw === null || Array.isArray(metadataRaw)) {
+  if (!isRecord(metadataRaw)) {
     throw new Error("snapshot metadata must be an object")
   }
-  const metadata = metadataRaw as Record<string, unknown>
+  const metadata = metadataRaw
   const objectField = (value: unknown, path: string): Record<string, unknown> => {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
       throw new Error(`${path} must be an object`)
     }
-    return value as Record<string, unknown>
+    return value
   }
   const list = (key: string): readonly Record<string, unknown>[] => {
     const value = metadata[key]

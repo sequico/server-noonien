@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { isRecord } from "./canonical.js"
 import { isIsoTimestamp } from "./iso.js"
 import { readJsonObject, stateKey, writeJsonObject } from "./layout.js"
 import type { SyncBackend } from "./sync/backend.js"
@@ -49,17 +50,17 @@ export async function writeExportMarker(
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: marker parsing validates every export field and timestamp
 function parseMarker(raw: unknown): ExportMarker | undefined {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     return undefined
   }
-  const record = raw as Record<string, unknown>
+  const record = raw
   let lastExport: ExportMarker["lastExport"]
   if (record["lastExport"] !== undefined) {
     const value = record["lastExport"]
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
       return undefined
     }
-    const entry = value as Record<string, unknown>
+    const entry = value
     if (
       typeof entry["time"] !== "string" ||
       !isIsoTimestamp(entry["time"]) ||
@@ -81,10 +82,10 @@ function parseMarker(raw: unknown): ExportMarker | undefined {
   let lastVerified: ExportMarker["lastVerified"]
   if (record["lastVerified"] !== undefined) {
     const value = record["lastVerified"]
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
       return undefined
     }
-    const entry = value as Record<string, unknown>
+    const entry = value
     if (
       typeof entry["time"] !== "string" ||
       !isIsoTimestamp(entry["time"]) ||

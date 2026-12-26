@@ -10,7 +10,7 @@ import {
   OAuthErrorCode,
   type OAuthTokenVerifier,
 } from "@modelcontextprotocol/server"
-import { sha256Hex } from "./canonical.js"
+import { isRecord, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
 import { isIsoTimestamp } from "./iso.js"
@@ -98,20 +98,18 @@ function parseBearerFile(path: string): BearerEntry[] {
   }
   const list = Array.isArray(parsed)
     ? parsed
-    : typeof parsed === "object" &&
-        parsed !== null &&
-        Array.isArray((parsed as { tokens?: unknown }).tokens)
-      ? (parsed as { tokens: unknown[] }).tokens
+    : isRecord(parsed) && Array.isArray(parsed["tokens"])
+      ? parsed["tokens"]
       : undefined
   if (list === undefined) {
     throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path} must contain an array of token entries`)
   }
   const entries: BearerEntry[] = []
   for (const value of list) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
       throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path}: each token entry must be an object`)
     }
-    const entry = value as Record<string, unknown>
+    const entry = value
     const id = entry["id"]
     const tokenHash = entry["tokenHash"]
     const subject = entry["subject"]

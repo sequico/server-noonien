@@ -14,6 +14,7 @@ import {
   genericSnippet,
   SERVER_ENTRY_NAME,
 } from "./clients.js"
+import { isRecord } from "./canonical.js"
 import { describe, isNotFound } from "./errors.js"
 
 /** Options of `noonien setup`. */
@@ -107,10 +108,10 @@ export async function runSetup(
   let parsed: Record<string, unknown>
   try {
     const raw: unknown = original.trim() === "" ? {} : JSON.parse(original)
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    if (!isRecord(raw)) {
       throw new Error("expected a JSON object")
     }
-    parsed = raw as Record<string, unknown>
+    parsed = raw
   } catch (error) {
     throw new Error(
       `cannot parse ${path}: ${describe(error)}; ` +

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { join } from "node:path"
+import { isRecord } from "./canonical.js"
 import { homeDirectory } from "./paths.js"
 
 /** The server entry name setup writes into a client configuration. */
@@ -205,8 +206,8 @@ function ensureObject(
     parent[key] = created
     return created
   }
-  if (typeof current !== "object" || current === null || Array.isArray(current)) {
+  if (!isRecord(current)) {
     throw new Error(`client configuration field "${path}" must be a JSON object`)
   }
-  return current as Record<string, unknown>
+  return current
 }

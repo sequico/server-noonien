@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
+import { isRecord } from "./canonical.js"
 
 /** A fresh prototype-free record, safe for arbitrary keys like `__proto__`. */
 export function nullProtoRecord<T>(): Record<string, T> {
@@ -27,12 +28,12 @@ export function copyStringMap(source: Readonly<Record<string, string>>): Record<
 
 /** Zod schema for a JSON object of string values, preserving prototype-named keys. */
 export const StringMapSchema = z.unknown().transform((value, ctx) => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     ctx.addIssue({ code: "custom", message: "must be an object of string values" })
     return stringMap()
   }
   const entries: [string, string][] = []
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, entry] of Object.entries(value)) {
     if (typeof entry !== "string") {
       ctx.addIssue({
         code: "custom",

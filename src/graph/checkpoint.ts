@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { isRecord } from "../canonical.js"
 import { shardSequences } from "../shard-map.js"
 import type {
   AnnotationRecord,
@@ -113,17 +114,13 @@ export function serializeFold(state: FoldState): SerializedFold {
   }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 function parseOperation(value: unknown): Operation {
   return OperationSchema.parse(value)
 }
 
 function parseStamp(value: unknown): Stamp {
   if (
-    !isObject(value) ||
+    !isRecord(value) ||
     typeof value["hlc"] !== "string" ||
     typeof value["node"] !== "string" ||
     typeof value["seq"] !== "number"
@@ -177,7 +174,7 @@ function parseConflictSettleTarget(record: Record<string, unknown>): {
   readonly relationType?: string | undefined
 } {
   const raw = record["target"]
-  if (!isObject(raw)) {
+  if (!isRecord(raw)) {
     throw new Error("corrupt checkpoint: invalid conflict settle")
   }
   const target: {
@@ -203,7 +200,7 @@ function parsePurgeTargets(value: unknown): {
   readonly opIds: readonly string[]
   readonly digests: readonly PurgeDigestTarget[]
 } {
-  if (!isObject(value)) {
+  if (!isRecord(value)) {
     throw new Error("corrupt checkpoint: invalid purge marker")
   }
   const opIds = parseStrings(value["opIds"], "purge marker opIds")
@@ -213,7 +210,7 @@ function parsePurgeTargets(value: unknown): {
   }
   const digests: PurgeDigestTarget[] = []
   for (const rawDigest of rawDigests) {
-    if (!isObject(rawDigest)) {
+    if (!isRecord(rawDigest)) {
       throw new Error("corrupt checkpoint: invalid purge marker digests")
     }
     const kind = optionalString(rawDigest, "kind")
@@ -246,7 +243,7 @@ function optionalString(record: Record<string, unknown>, field: string): string 
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: checkpoint validation covers every folded record type
 export function deserializeFold(raw: unknown): FoldState {
-  if (!isObject(raw)) {
+  if (!isRecord(raw)) {
     throw new Error("corrupt checkpoint: fold is not an object")
   }
   const state = new FoldStateClass()
@@ -261,7 +258,7 @@ export function deserializeFold(raw: unknown): FoldState {
   for (const pair of parsePairs(raw["observations"], "observations")) {
     const [key, value] = pair
     if (
-      !isObject(value) ||
+      !isRecord(value) ||
       typeof value["entityName"] !== "string" ||
       typeof value["content"] !== "string"
     ) {
@@ -289,7 +286,7 @@ export function deserializeFold(raw: unknown): FoldState {
     throw new Error("corrupt checkpoint: missing annotations")
   }
   for (const record of raw["annotations"]) {
-    if (!isObject(record)) {
+    if (!isRecord(record)) {
       throw new Error("corrupt checkpoint: invalid annotation")
     }
     const base = parseObservationRecordBase(record)
@@ -315,7 +312,7 @@ export function deserializeFold(raw: unknown): FoldState {
       throw new Error(`corrupt checkpoint: missing ${field}`)
     }
     for (const record of list) {
-      if (!isObject(record)) {
+      if (!isRecord(record)) {
         throw new Error(`corrupt checkpoint: invalid ${field}`)
       }
       const base = parseObservationRecordBase(record)
@@ -435,7 +432,7 @@ export function deserializeFold(raw: unknown): FoldState {
       markerId === "" ||
       ackingNode === undefined ||
       ackingNode === "" ||
-      !isObject(record["shards"])
+      !isRecord(record["shards"])
     ) {
       throw new Error("corrupt checkpoint: invalid purge ack")
     }
@@ -466,7 +463,7 @@ function parseRecords(value: unknown, field: string): readonly Record<string, un
     throw new Error(`corrupt checkpoint: missing ${field}`)
   }
   for (const entry of value) {
-    if (!isObject(entry)) {
+    if (!isRecord(entry)) {
       throw new Error(`corrupt checkpoint: invalid ${field}`)
     }
   }
@@ -488,7 +485,7 @@ function parsePairs(value: unknown, field: string): readonly (readonly [string, 
 }
 
 function parseWinner(value: unknown): WinnerData {
-  if (!isObject(value) || typeof value["present"] !== "boolean") {
+  if (!isRecord(value) || typeof value["present"] !== "boolean") {
     throw new Error("corrupt checkpoint: invalid element winner")
   }
   return { op: parseOperation(value["op"]), present: value["present"] }
@@ -496,7 +493,7 @@ function parseWinner(value: unknown): WinnerData {
 
 /** Parse and validate a checkpoint payload against its schema version. */
 export function parseCheckpoint(raw: unknown): CheckpointData {
-  if (!isObject(raw)) {
+  if (!isRecord(raw)) {
     throw new Error("corrupt checkpoint: not an object")
   }
   if (raw["schemaVersion"] !== CHECKPOINT_SCHEMA_VERSION) {
@@ -510,7 +507,7 @@ export function parseCheckpoint(raw: unknown): CheckpointData {
   const shards: ShardCheckpoint[] = []
   for (const entry of raw["shards"]) {
     if (
-      !isObject(entry) ||
+      !isRecord(entry) ||
       typeof entry["name"] !== "string" ||
       typeof entry["token"] !== "string" ||
       typeof entry["size"] !== "number" ||

@@ -5,6 +5,7 @@
 import { access, readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { writeFileAtomic } from "../atomic-file.js"
+import { isRecord } from "../canonical.js"
 import { isNotFound } from "../errors.js"
 import { scopeDirectory } from "../paths.js"
 import {
@@ -143,19 +144,14 @@ interface StoredPeer {
 
 /** True when a parsed entry has the shape of a stored peer record. */
 function isStoredPeer(value: unknown): value is StoredPeer {
-  if (typeof value !== "object" || value === null) {
+  if (!isRecord(value)) {
     return false
   }
-  const { lastSeen, shards, capabilities, scopes } = value as {
-    lastSeen?: unknown
-    shards?: unknown
-    capabilities?: unknown
-    scopes?: unknown
-  }
+  const { lastSeen, shards, capabilities, scopes } = value
   if (typeof lastSeen !== "number" || !Number.isFinite(lastSeen)) {
     return false
   }
-  if (typeof shards !== "object" || shards === null || Array.isArray(shards)) {
+  if (!isRecord(shards)) {
     return false
   }
   // The author keys are validated here, though they are only labels in a frontier, because
@@ -191,10 +187,10 @@ function parseRetired(value: unknown, path: string): Map<string, number> {
   if (value === undefined) {
     return retired
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error(`corrupt peer knowledge file ${path}: ${RETIRED_KEY} is not an object`)
   }
-  for (const [author, seq] of Object.entries(value as Record<string, unknown>)) {
+  for (const [author, seq] of Object.entries(value)) {
     if (!isSafeNodeId(author) || typeof seq !== "number" || !Number.isFinite(seq)) {
       throw new Error(`corrupt peer knowledge file ${path}: ${RETIRED_KEY} has an invalid entry`)
     }
@@ -289,10 +285,10 @@ export class PeerKnowledge {
       // could let collection drop a tombstone a peer still needs. Fail loudly.
       throw new Error(`corrupt peer knowledge file ${path}: not valid JSON`)
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       throw new Error(`corrupt peer knowledge file ${path}: not a JSON object`)
     }
-    const record = parsed as Record<string, unknown>
+    const record = parsed
     // The reserved keys first: a malformed peer record below adds a blanket, and
     // replacing the set afterwards would drop it.
     knowledge.retired = parseRetired(record[RETIRED_KEY], path)

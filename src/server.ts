@@ -7,6 +7,7 @@ import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotoc
 import { z } from "zod"
 import { type OperationActor, stdioActor, withAuthoringContext } from "./actor.js"
 import { type BlobMeta, blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
+import { isRecord } from "./canonical.js"
 import { logStructured, setNoticeSink } from "./diagnostics.js"
 import { describe } from "./errors.js"
 import {
@@ -1232,10 +1233,10 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
           }
           const results: { action: string; output: unknown }[] = []
           for (const entry of batch) {
-            if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+            if (!isRecord(entry)) {
               throw new Error(`${group.name} batch entries must be objects with an action`)
             }
-            const entryRecord = entry as Record<string, unknown>
+            const entryRecord = entry
             const entryAction = entryRecord["action"]
             if (typeof entryAction !== "string" || !WRITE_ACTIONS.has(entryAction)) {
               throw new Error(

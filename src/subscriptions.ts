@@ -4,6 +4,7 @@
 
 import type { Transport } from "@modelcontextprotocol/server"
 import { isJSONRPCNotification, isJSONRPCRequest } from "@modelcontextprotocol/server"
+import { isRecord } from "./canonical.js"
 import { describe } from "./errors.js"
 
 /** A JSON-RPC response or notification shape moved by the stdio wire. */
@@ -133,14 +134,14 @@ function uniqueUris(groups: Iterable<Iterable<string>>): string[] {
 /** Extract the validated resourceSubscriptions array from a listen request. */
 function listenSubscriptions(message: WireMessage): string[] | undefined {
   const params = message["params"]
-  if (typeof params !== "object" || params === null) {
+  if (!isRecord(params)) {
     return undefined
   }
-  const notifications = (params as { notifications?: unknown }).notifications
-  if (typeof notifications !== "object" || notifications === null) {
+  const notifications = params["notifications"]
+  if (!isRecord(notifications)) {
     return undefined
   }
-  const list = (notifications as { resourceSubscriptions?: unknown }).resourceSubscriptions
+  const list = notifications["resourceSubscriptions"]
   if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
     return undefined
   }

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { isRecord } from "./canonical.js"
 import { parseInteger } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
@@ -138,7 +139,7 @@ function walkStrings(value: unknown, visit: (text: string) => void): void {
     }
     return
   }
-  if (typeof value === "object" && value !== null) {
+  if (isRecord(value)) {
     for (const [key, entry] of Object.entries(value)) {
       visit(key)
       walkStrings(entry, visit)
@@ -164,7 +165,7 @@ function countInputElements(value: unknown): number {
     }
     return count
   }
-  if (typeof value === "object" && value !== null) {
+  if (isRecord(value)) {
     let count = 0
     for (const entry of Object.values(value)) {
       count += 1 + countInputElements(entry)
@@ -292,7 +293,7 @@ export function checkToolCallLimits(
   if (tool === "create_entities" && Array.isArray(args["entities"])) {
     const seenEntities = new Set<string>()
     for (const [index, entity] of (args["entities"] as unknown[]).entries()) {
-      if (typeof entity === "object" && entity !== null) {
+      if (isRecord(entity)) {
         const record = entity as { name?: unknown; entityType?: unknown; observations?: unknown }
         const name = record.name
         const createsEntity =
@@ -322,7 +323,7 @@ export function checkToolCallLimits(
   }
   if (Array.isArray(args["observations"])) {
     for (const [index, observation] of (args["observations"] as unknown[]).entries()) {
-      if (typeof observation === "object" && observation !== null) {
+      if (isRecord(observation)) {
         const record = observation as { entityName?: unknown; contents?: unknown }
         if (Array.isArray(record.contents)) {
           if (record.contents.length > limits.maxBatchEntries) {
@@ -341,7 +342,7 @@ export function checkToolCallLimits(
   }
   if (Array.isArray(args["deletions"])) {
     for (const [index, deletion] of (args["deletions"] as unknown[]).entries()) {
-      if (typeof deletion === "object" && deletion !== null) {
+      if (isRecord(deletion)) {
         const record = deletion as { observations?: unknown }
         if (Array.isArray(record.observations)) {
           if (record.observations.length > limits.maxBatchEntries) {
@@ -359,7 +360,7 @@ export function checkToolCallLimits(
   }
   if (Array.isArray(args["updates"])) {
     for (const [index, update] of (args["updates"] as unknown[]).entries()) {
-      if (typeof update === "object" && update !== null) {
+      if (isRecord(update)) {
         const record = update as { oldContent?: unknown; newContent?: unknown }
         checkObservation(record.oldContent, `updates[${index}].oldContent`)
         checkObservation(record.newContent, `updates[${index}].newContent`)
@@ -371,7 +372,7 @@ export function checkToolCallLimits(
     (tool === "noonien_decide" && args["action"] === "resolve_conflict")
   if (resolvesConflicts && Array.isArray(args["elements"])) {
     for (const [index, element] of (args["elements"] as unknown[]).entries()) {
-      if (typeof element !== "object" || element === null) {
+      if (!isRecord(element)) {
         continue
       }
       const record = element as { entityName?: unknown; content?: unknown; keep?: unknown }
@@ -389,7 +390,7 @@ export function checkToolCallLimits(
       tool === "set_observations" ||
       (tool === "noonien_edit" && args["action"] === "set_observations")
     for (const [index, entry] of (args["entries"] as unknown[]).entries()) {
-      if (typeof entry === "object" && entry !== null) {
+      if (isRecord(entry)) {
         const record = entry as { entityName?: unknown; value?: unknown; key?: unknown }
         checkObservation(record.key, `entries[${index}].key`)
         checkObservation(record.value, `entries[${index}].value`)

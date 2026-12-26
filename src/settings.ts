@@ -5,6 +5,7 @@
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
+import { isRecord } from "./canonical.js"
 import { parseBooleanToken } from "./env.js"
 import { describe } from "./errors.js"
 import { fileStatToken } from "./file-stat.js"
@@ -629,10 +630,10 @@ for (const field of CONFIG_FIELDS) {
 const dynamicPaths = new Set(["keyring"])
 
 function parseConfigObject(raw: unknown): ParsedConfig {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     throw new Error("configuration file must be a JSON object")
   }
-  const root = raw as Record<string, unknown>
+  const root = raw
   let version: number | undefined
   if (Object.hasOwn(root, "version")) {
     if (root["version"] !== SETTINGS_VERSION) {
@@ -646,10 +647,10 @@ function parseConfigObject(raw: unknown): ParsedConfig {
   const dynamicValues = new Map<string, string>()
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: validates known leaves, nested sections and dynamic maps with named errors
   const visit = (node: unknown, prefix: string): void => {
-    if (typeof node !== "object" || node === null || Array.isArray(node)) {
+    if (!isRecord(node)) {
       throw new Error(`configuration field ${prefix || "<root>"} must be an object`)
     }
-    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(node)) {
       if (prefix === "" && key === "version") {
         continue
       }
@@ -660,10 +661,10 @@ function parseConfigObject(raw: unknown): ParsedConfig {
         continue
       }
       if (dynamicPaths.has(path)) {
-        if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        if (!isRecord(value)) {
           throw new Error(`configuration field ${path} must be an object of strings`)
         }
-        for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
+        for (const [name, entry] of Object.entries(value)) {
           if (typeof entry !== "string") {
             throw new Error(`configuration field ${path}.${name} must be a string`)
           }
@@ -714,23 +715,18 @@ function statConfigFile(path: string, explicit: boolean): CachedStat {
 }
 
 function configContainsSecrets(raw: unknown): boolean {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     return false
   }
-  const record = raw as Record<string, unknown>
-  const auth = record["auth"]
-  if (typeof auth === "object" && auth !== null && !Array.isArray(auth)) {
-    const authRecord = auth as Record<string, unknown>
-    const token = authRecord["token"]
+  const auth = raw["auth"]
+  if (isRecord(auth)) {
+    const token = auth["token"]
     if (typeof token === "string" && token.trim() !== "") {
       return true
     }
   }
-  const keyring = record["keyring"]
-  if (typeof keyring === "object" && keyring !== null && Object.keys(keyring).length > 0) {
-    return true
-  }
-  return false
+  const keyring = raw["keyring"]
+  return isRecord(keyring) && Object.keys(keyring).length > 0
 }
 
 function readConfigFile(path: string, status: CachedStat): ParsedConfig {
@@ -793,12 +789,12 @@ function setNestedPath(target: Record<string, unknown>, path: string, value: unk
       current[part] = value
     } else {
       const next = current[part]
-      if (typeof next !== "object" || next === null || Array.isArray(next)) {
+      if (!isRecord(next)) {
         const created: Record<string, unknown> = {}
         current[part] = created
         current = created
       } else {
-        current = next as Record<string, unknown>
+        current = next
       }
     }
   }

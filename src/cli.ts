@@ -9,6 +9,7 @@ import { parseArgs } from "node:util"
 import { type AuthoringContext, cliActor, withAuthoringContext } from "./actor.js"
 import { auditTrail } from "./audit.js"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
+import { isRecord } from "./canonical.js"
 import {
   collectionDecision,
   createBackend,
@@ -245,14 +246,12 @@ export async function importFile(
         try {
           const parsed: unknown = JSON.parse(trimmed)
           if (
-            typeof parsed === "object" &&
-            parsed !== null &&
-            !Array.isArray(parsed) &&
-            ((parsed as { format?: unknown }).format !== undefined ||
-              (parsed as { graph?: unknown }).graph !== undefined ||
-              ((parsed as { entities?: unknown }).entities !== undefined &&
-                (parsed as { relations?: unknown }).relations !== undefined &&
-                (parsed as { type?: unknown }).type === undefined))
+            isRecord(parsed) &&
+            (parsed["format"] !== undefined ||
+              parsed["graph"] !== undefined ||
+              (parsed["entities"] !== undefined &&
+                parsed["relations"] !== undefined &&
+                parsed["type"] === undefined))
           ) {
             snapshot = parseSnapshot(parsed)
           }
@@ -551,7 +550,7 @@ async function scrubSnapshotPurged(
     (entities.find((entity) => entity.name === entityName)?.observations.includes(content) ?? false)
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: purge scrubbing matches every snapshot section and target shape
   const targetPurged = (target: unknown): boolean => {
-    if (typeof target !== "object" || target === null) {
+    if (!isRecord(target)) {
       return false
     }
     const value = target as {

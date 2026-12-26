@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { isRecord } from "./canonical.js"
 import { warn } from "./diagnostics.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
 import { EntitySchema, RelationSchema } from "./graph/types.js"
@@ -30,10 +31,10 @@ function parseRecord(line: string, skips: Skips): ParsedRecord | undefined {
   } catch {
     return skip(skips, "malformed line(s)")
   }
-  if (typeof parsed !== "object" || parsed === null) {
+  if (!isRecord(parsed)) {
     return skip(skips, "non-object line(s)")
   }
-  const type = (parsed as { type?: unknown }).type
+  const type = parsed["type"]
   if (type === "entity") {
     const result = EntitySchema.safeParse(parsed)
     if (result.success) {

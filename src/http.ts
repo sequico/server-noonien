@@ -35,6 +35,7 @@ import {
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server"
 import { httpActor } from "./actor.js"
+import { isRecord } from "./canonical.js"
 import {
   type AuthConfig,
   anonymousAuthInfo,
@@ -664,7 +665,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       const message = (await web.clone().json()) as unknown
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: decorates each JSON-RPC call with the write headers
       const decorate = (entry: unknown): unknown => {
-        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        if (!isRecord(entry)) {
           return entry
         }
         const record = entry as {

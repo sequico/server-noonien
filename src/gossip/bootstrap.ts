@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process"
 import { resolveSrv } from "node:dns/promises"
 import { promisify } from "node:util"
+import { isRecord } from "../canonical.js"
 import { withPort } from "./address.js"
 import { MAX_PEERS } from "./membership.js"
 import type { Seed } from "./types.js"
@@ -238,9 +239,7 @@ function dedupeByAddress(seeds: readonly Seed[]): Seed[] {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined
+  return isRecord(value) ? value : undefined
 }
 
 function asStringArray(value: unknown): string[] | undefined {

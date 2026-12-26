@@ -185,6 +185,16 @@ function textResult(text: string): { type: "text"; text: string } {
   return { type: "text", text }
 }
 
+function successResult(message: string): {
+  content: { type: "text"; text: string }[]
+  structuredContent: { success: true; message: string }
+} {
+  return {
+    content: [textResult(message)],
+    structuredContent: { success: true, message },
+  }
+}
+
 function jsonToolResult<T>(
   payload: T,
   structuredContent: Record<string, unknown> = payload as Record<string, unknown>,
@@ -588,10 +598,7 @@ function registerMemoryToolDefinitions(
         notFound.length === 0
           ? "Entities deleted successfully"
           : `Deleted ${deleted.length} of ${deleted.length + notFound.length} entities. Not found: ${notFound.join(", ")}`
-      return {
-        content: [textResult(message)],
-        structuredContent: { success: true, message },
-      }
+      return successResult(message)
     },
   )
 
@@ -615,10 +622,7 @@ function registerMemoryToolDefinitions(
           ? "Observations deleted successfully"
           : `Deleted ${deletedCount} of ${requested} observations.` +
             (missingEntities.length > 0 ? ` Entities not found: ${missingEntities.join(", ")}` : "")
-      return {
-        content: [textResult(message)],
-        structuredContent: { success: true, message },
-      }
+      return successResult(message)
     },
   )
 
@@ -644,10 +648,7 @@ function registerMemoryToolDefinitions(
         deletedCount === requested
           ? "Relations deleted successfully"
           : `Deleted ${deletedCount} of ${requested} relations. The rest matched nothing.`
-      return {
-        content: [textResult(message)],
-        structuredContent: { success: true, message },
-      }
+      return successResult(message)
     },
   )
 

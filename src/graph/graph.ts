@@ -1308,6 +1308,16 @@ export class MemoryGraph {
     return result
   }
 
+  /** Record one full fold's count and duration in the shared metrics. */
+  private recordFoldMetric(startedAt: number): void {
+    this.metrics?.counter("noonien_mcp_folds_total", "Folds performed")
+    this.metrics?.gauge(
+      "noonien_mcp_fold_seconds",
+      "Duration of the last fold",
+      (performance.now() - startedAt) / 1000,
+    )
+  }
+
   /**
    * The folded graph, incrementally updated from the per-shard snapshots (F4)
    * and backed by `state/<node>/checkpoint.json`. A shard-set change, a
@@ -1329,12 +1339,7 @@ export class MemoryGraph {
       }
       const start = performance.now()
       const graph = foldOperations(ops)
-      this.metrics?.counter("noonien_mcp_folds_total", "Folds performed")
-      this.metrics?.gauge(
-        "noonien_mcp_fold_seconds",
-        "Duration of the last fold",
-        (performance.now() - start) / 1000,
-      )
+      this.recordFoldMetric(start)
       this.cached = { ops, graph }
       return graph
     }
@@ -1382,12 +1387,7 @@ export class MemoryGraph {
     const start = performance.now()
     const state = foldState(ops)
     const graph = state.graph()
-    this.metrics?.counter("noonien_mcp_folds_total", "Folds performed")
-    this.metrics?.gauge(
-      "noonien_mcp_fold_seconds",
-      "Duration of the last fold",
-      (performance.now() - start) / 1000,
-    )
+    this.recordFoldMetric(start)
     const shards = new Map<string, ShardFoldState>()
     const shardOps = new Map<string, readonly Operation[]>()
     for (const snapshot of snapshots) {

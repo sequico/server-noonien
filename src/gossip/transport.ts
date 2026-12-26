@@ -94,6 +94,16 @@ export interface Announce {
   readonly version: number
 }
 
+/** A verified exact snapshot of a shard fetched from a peer. */
+export interface FetchedSnapshot {
+  readonly generation: number
+  readonly maxSeq: number
+  readonly sha256: string
+  readonly length: number
+  readonly manifest?: ShardSnapshotManifest | undefined
+  readonly ops: readonly Operation[]
+}
+
 /** The operations the sync algorithm needs from one peer. */
 export interface PeerTransport {
   readonly address: string
@@ -109,17 +119,7 @@ export interface PeerTransport {
   /** F32: fetch one content-addressed blob; bytes are verified by the caller. */
   blob?(hash: string, scope?: string): Promise<Uint8Array>
   /** F36: a verified exact snapshot of a shard, when the peer serves one. */
-  snapshot?(
-    node: string,
-    scope?: string,
-  ): Promise<{
-    readonly generation: number
-    readonly maxSeq: number
-    readonly sha256: string
-    readonly length: number
-    readonly manifest?: ShardSnapshotManifest | undefined
-    readonly ops: readonly Operation[]
-  }>
+  snapshot?(node: string, scope?: string): Promise<FetchedSnapshot>
 }
 
 /** Append the optional F5 `?scope=` query parameter to a route path. */
@@ -244,17 +244,7 @@ export class HttpTransport implements PeerTransport {
   }
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: snapshot fetch handles resume, validation and fallback state
-  async snapshot(
-    node: string,
-    scope?: string,
-  ): Promise<{
-    readonly generation: number
-    readonly maxSeq: number
-    readonly sha256: string
-    readonly length: number
-    readonly manifest?: ShardSnapshotManifest | undefined
-    readonly ops: readonly Operation[]
-  }> {
+  async snapshot(node: string, scope?: string): Promise<FetchedSnapshot> {
     const path = scopedPath(`/shards/${encodeURIComponent(node)}/snapshot`, scope)
     const key = `${this.address}|${scope ?? "default"}|${node}`
     for (let attempt = 0; attempt < 3; attempt += 1) {

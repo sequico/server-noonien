@@ -562,7 +562,6 @@ export class ShardLog implements OperationLog {
    * whose endpoint is gone, and a shard nobody has touched in a week. Read-only: a repair
    * is a different decision, and a doctor that rewrites is a doctor that can destroy.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: doctor inspects shards, corruptions, transactions, idempotency and checkpoints
   async inspect(): Promise<DoctorReport> {
     const names = await this.backend.list()
     const ops: Operation[] = []

@@ -32,7 +32,7 @@ import {
   purgeRedactionKey,
   visibleOperations,
 } from "./graph/purge.js"
-import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
+import type { KnowledgeGraph } from "./graph/types.js"
 import {
   compareEntity,
   compareRelation,
@@ -970,7 +970,10 @@ export function planRestoreDrafts(
     drafts.push({
       type: "purge.marker",
       markerId: entry.markerId,
-      targets: entry.targets,
+      targets: {
+        opIds: [...entry.targets.opIds],
+        digests: [...entry.targets.digests],
+      },
       createdAt: entry.createdAt,
       at: entry.at,
       by: entry.by,

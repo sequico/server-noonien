@@ -9,8 +9,8 @@ import type { MemoryGraph } from "./graph/graph.js"
 import {
   compareOperations,
   hlcPhysicalMs,
-  observationContentKey,
   type Operation,
+  observationContentKey,
 } from "./graph/operations.js"
 import { visibleOperations } from "./graph/purge.js"
 import { GUIDE_MARKDOWN } from "./guide.js"

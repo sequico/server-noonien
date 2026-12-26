@@ -17,7 +17,6 @@ import {
 import { dirname, join } from "node:path"
 import { compareStrings, sha256Hex } from "../canonical.js"
 import { isNotFound } from "../errors.js"
-import { fileStatToken } from "../file-stat.js"
 import {
   createHolderFile,
   holderToken,
@@ -25,6 +24,7 @@ import {
   startHolderHeartbeat,
   stealStaleHolderFile,
 } from "../file-lock.js"
+import { fileStatToken } from "../file-stat.js"
 import { scopeDirectory } from "../paths.js"
 import {
   assertObjectKey,

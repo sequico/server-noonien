@@ -55,8 +55,8 @@ import {
   buildSyncView,
   type GossipServer,
   type GossipServerOptions,
-  scopeDataFor,
   type ServerTls,
+  scopeDataFor,
   startGossipServer,
 } from "./server.js"
 import {
@@ -869,7 +869,6 @@ async function startLocalSyncServer(
   }
   const listen = parseLocalListen(env["NOONIEND_LOCAL_LISTEN"])
   const token = randomBytes(24).toString("hex")
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: local listener routes each operational endpoint
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://localhost")
     if (url.pathname !== "/sync") {

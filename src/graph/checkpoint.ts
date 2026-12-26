@@ -18,8 +18,8 @@ import {
   settleTargetKey,
 } from "./fold.js"
 import type { Operation, Stamp } from "./operations.js"
-import { isPurgeDigestKind, observationContentKey, OperationSchema } from "./operations.js"
-import { purgeAckKey, type PurgeDigestTarget, purgeRedactionKey } from "./purge.js"
+import { isPurgeDigestKind, OperationSchema, observationContentKey } from "./operations.js"
+import { type PurgeDigestTarget, purgeAckKey, purgeRedactionKey } from "./purge.js"
 
 /**
  * Version of the checkpoint payload. Bump whenever a phase adds or changes a

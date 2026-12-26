@@ -35,7 +35,6 @@ import {
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server"
 import { httpActor } from "./actor.js"
-import { isRecord } from "./canonical.js"
 import {
   type AuthConfig,
   anonymousAuthInfo,
@@ -44,6 +43,7 @@ import {
   loadAuthConfig,
   subjectOf,
 } from "./auth.js"
+import { isRecord } from "./canonical.js"
 import { describe, logStructured, warn } from "./diagnostics.js"
 import { diagnosticsFor } from "./diagnostics-view.js"
 import { nonEmptyTrimmed, parseCommaList, parseFlag } from "./env.js"
@@ -284,7 +284,6 @@ function acceptEncodingOf(request: IncomingMessage): string | undefined {
   return Array.isArray(header) ? header.join(",") : header
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response send negotiates JSON compression, streaming and plain bodies
 function copyWebHeaders(
   response: ServerResponse,
   web: Response,
@@ -303,6 +302,7 @@ function copyWebHeaders(
   }
 }
 
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response send negotiates JSON compression, streaming and plain bodies
 async function sendWebResponse(
   response: ServerResponse,
   web: Response,
@@ -534,7 +534,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   }
 
   const resolveModernSession = async (request: Request | undefined): Promise<string> => {
-    const header = nonEmptyTrimmed(request?.headers.get("x-noonien-session"))
+    const header = nonEmptyTrimmed(request?.headers.get("x-noonien-session") ?? undefined)
     if (header !== undefined) {
       return header
     }

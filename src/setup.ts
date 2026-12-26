@@ -4,6 +4,7 @@
 
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
+import { isRecord } from "./canonical.js"
 import {
   CLIENTS,
   type ClientDefinition,
@@ -14,7 +15,6 @@ import {
   genericSnippet,
   SERVER_ENTRY_NAME,
 } from "./clients.js"
-import { isRecord } from "./canonical.js"
 import { describe, isNotFound } from "./errors.js"
 
 /** Options of `noonien setup`. */

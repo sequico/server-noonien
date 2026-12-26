@@ -1385,7 +1385,6 @@ export async function runCli(argv: string[]): Promise<void> {
         const apply = values.apply === true
         let report: RevertReport | undefined
         await withSharedStoreLock(process.env, () =>
-          // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: revert selects entity or session target and formats the report
           withAuthoringContext(cliAuthoring(), async () => {
             const key = nonEmptyTrimmed(values["idempotency-key"])
             const runRevert = <T>(request: unknown, action: () => Promise<T>): Promise<T> =>

@@ -54,7 +54,6 @@ export type ForgetTarget =
     }
 
 /** Parse one CLI target: prefixed form or `from|to|relationType`. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: parser branches over every target prefix and form
 export function parseForgetTarget(raw: string): ForgetTarget {
   if (raw.startsWith("entity:")) {
     return { kind: "entity", name: raw.slice("entity:".length) }

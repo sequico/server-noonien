@@ -282,7 +282,7 @@ describe("F16/F21/F22 metadata and health surfaces", () => {
       NOONIEN_NODE_ID: "n1",
       NOONIEN_CONFIG_FILE: "",
     })
-    const health = await healthFor(graph, { readOnly: true })
+    const health = await healthFor(graph)
     expect(health.lastVerified).toBeUndefined()
   })
 
@@ -310,7 +310,7 @@ describe("F16/F21/F22 metadata and health surfaces", () => {
       NOONIEN_NODE_ID: "n1",
       NOONIEN_CONFIG_FILE: "",
     })
-    const health = await healthFor(graph, { readOnly: true })
+    const health = await healthFor(graph)
     expect(health.lastVerified).toMatchObject({ node: "n2", file: "later.json" })
   })
 

@@ -14,6 +14,7 @@ import { assertQuotaForDrafts } from "../quota.js"
 import { buildSnapshot, planRestoreDrafts, type RestoreReport, type Snapshot } from "../snapshot.js"
 import type { CheckpointStore } from "../store/checkpoint.js"
 import type { CollectionGuard, OperationLog, PruneResult, ShardSnapshot } from "../store/log.js"
+import { nullProtoRecord } from "../string-map.js"
 import type { SyncBackend } from "../sync/backend.js"
 import {
   CHECKPOINT_SCHEMA_VERSION,
@@ -55,7 +56,6 @@ import {
   observationMatches,
   observationSnippet,
 } from "./search.js"
-import { nullProtoRecord } from "../string-map.js"
 import { idempotencyRecordKey } from "./transactions.js"
 import { compareRelation, type Entity, type KnowledgeGraph, type Relation } from "./types.js"
 
@@ -653,10 +653,10 @@ function planEntityCreations(
 }
 
 /** Whether a cached shard still holds every operation it previously applied. */
-function retainsApplied(saved: ShardFoldState, snapshot: ShardSnapshot): boolean {
-  if (saved.appliedIds.size === 0) {
-    return true
-  }
+function retainsApplied(
+  saved: { readonly appliedIds: Iterable<string> },
+  snapshot: ShardSnapshot,
+): boolean {
   const currentIds = new Set(snapshot.ops.map((op) => op.id))
   for (const id of saved.appliedIds) {
     if (!currentIds.has(id)) {
@@ -917,7 +917,6 @@ function planObservationUpdate(
 }
 
 /** Plan one merge: union the observations, repoint the relations, tombstone the source. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: merge plans observations, relations and metadata moves together
 function planMerge(
   input: MergeEntitiesInput,
   relations: Relation[],
@@ -2854,6 +2853,7 @@ export class MemoryGraph {
    * visits neighbours in name order, so the cap drops the far frontier rather than a
    * close one, and `truncated` says it did.
    */
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: expansion walks bounded neighbourhoods with type, depth and limit filters
   async expandNodes(names: readonly string[], options: ExpandOptions = {}): Promise<ExpandResult> {
     const view = await this.readView()
     const graph = view.graph

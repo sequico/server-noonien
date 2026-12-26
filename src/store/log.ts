@@ -1132,22 +1132,16 @@ export class ShardLog implements OperationLog {
           }
           bad.push({ line: index + 1, raw })
         }
-        const { ops: decoded, corruptedLines } = decodeShard(text, this.shardName)
         const incomplete = incompleteTransactionGroups(valid)
         const discardedIds = new Set(incomplete.flatMap((group) => group.ops.map((op) => op.id)))
         const discarded = [...discardedIds]
           .map((id) => lineByOpId.get(id))
           .filter((entry): entry is { line: number; raw: string } => entry !== undefined)
           .sort((left, right) => left.line - right.line)
-        const corruptCount = Math.max(bad.length, corruptedLines.length)
-        if (corruptCount === 0 && discarded.length === 0) {
+        if (bad.length === 0 && discarded.length === 0) {
           return { rewritten: false, quarantined: 0, lines: [] }
         }
-        const badLines =
-          bad.length > 0
-            ? bad
-            : corruptedLines.map((line) => ({ line, raw: lines[line - 1] ?? "" }))
-        const quarantineLines = [...badLines, ...discarded].sort((a, b) => a.line - b.line)
+        const quarantineLines = [...bad, ...discarded].sort((a, b) => a.line - b.line)
         const quarantineContent = `${quarantineLines
           .map((entry) => `${entry.line}\t${entry.raw}`)
           .join("\n")}\n`
@@ -1156,10 +1150,7 @@ export class ShardLog implements OperationLog {
           quarantineKey,
           new TextEncoder().encode(quarantineContent),
         )
-        const keptValid = valid.filter((op) => !discardedIds.has(op.id))
-        const kept = reconcileTransactionTags(
-          keptValid.length > 0 ? keptValid : decoded.filter((op) => !discardedIds.has(op.id)),
-        )
+        const kept = reconcileTransactionTags(valid.filter((op) => !discardedIds.has(op.id)))
         const seq = this.nextSequenceFor(valid)
         const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(kept) + 1 }, seq)
         const rewritten = [...kept, meta].sort(compareOperations)

@@ -71,17 +71,19 @@ export function effectiveTools(input: {
   })
 }
 
+function parseProfileName(profile: string, label: string): ProfileName {
+  if (profile !== "full" && profile !== "read-only" && profile !== "custom") {
+    throw new Error(`unknown ${label}; expected full, read-only or custom`)
+  }
+  return profile
+}
+
 function resolveProfileName(
   profile: string | undefined,
   scopes: readonly string[] | undefined,
 ): ProfileName | "empty" {
   if (profile !== undefined && profile !== "") {
-    if (profile !== "full" && profile !== "read-only" && profile !== "custom") {
-      throw new Error(
-        `unknown profile ${JSON.stringify(profile)}; expected full, read-only or custom`,
-      )
-    }
-    return profile
+    return parseProfileName(profile, `profile ${JSON.stringify(profile)}`)
   }
   if (scopes === undefined) {
     return "full"
@@ -111,12 +113,8 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
   if (rawProfile === undefined || rawProfile === "") {
     return { profile: undefined, customTools: undefined }
   }
-  if (rawProfile !== "full" && rawProfile !== "read-only" && rawProfile !== "custom") {
-    throw new Error(
-      `unknown NOONIEN_PROFILE ${JSON.stringify(rawProfile)}; expected full, read-only or custom`,
-    )
-  }
-  if (rawProfile === "custom") {
+  const profile = parseProfileName(rawProfile, `NOONIEN_PROFILE ${JSON.stringify(rawProfile)}`)
+  if (profile === "custom") {
     const rawTools = env["NOONIEN_TOOLS"]?.trim()
     if (rawTools === undefined || rawTools === "") {
       throw new Error("NOONIEN_PROFILE=custom requires NOONIEN_TOOLS as a comma-separated list")
@@ -130,9 +128,9 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
         throw new Error(`unknown tool ${JSON.stringify(tool)} in NOONIEN_TOOLS`)
       }
     }
-    return { profile: rawProfile, customTools: tools }
+    return { profile, customTools: tools }
   }
-  return { profile: rawProfile, customTools: undefined }
+  return { profile, customTools: undefined }
 }
 
 /** Validate `--profile`/`--tools` CLI options against the same table. */

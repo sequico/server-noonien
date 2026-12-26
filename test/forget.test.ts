@@ -431,6 +431,138 @@ describe("F18 verified deletion and retention", () => {
     expect((await healthFor(graph)).pendingPurges).toBe(0)
   })
 
+  it("keeps unreferenced blobs on a daemon-less file store without gc", async () => {
+    const directory = await tempDirectory()
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["secret: x"] }])
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("gated blob"), "text/plain", "x.txt")
+    await graph.attachBlob({
+      entityName: "Ada",
+      content: "secret: x",
+      hash: blob.hash,
+      mime: blob.mime,
+    })
+    const report = await applyForget(env, [{ kind: "content", content: "secret: x" }])
+    expect(report.status).toBe("complete")
+    expect(await store.get(blob.hash)).toBeDefined()
+    const ack = collectPurgeState(
+      await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
+    ).acks.get(purgeAckKey(report.markerId, "n1"))
+    expect(ack?.blobs).toEqual([])
+  })
+
+  it("defers unreferenced blob collection to the daemon when it owns the directory", async () => {
+    const directory = await tempDirectory()
+    const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["secret: y"] }])
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("daemon blob"), "text/plain", "y.txt")
+    await graph.attachBlob({
+      entityName: "Ada",
+      content: "secret: y",
+      hash: blob.hash,
+      mime: blob.mime,
+    })
+    await writeFile(
+      join(directory, ".nooniend-peers.json"),
+      JSON.stringify({ nb: { lastSeen: Date.now(), shards: {} } }),
+    )
+    const report = await applyForget(env, [{ kind: "content", content: "secret: y" }])
+    expect(await store.get(blob.hash)).toBeDefined()
+    const ack = collectPurgeState(
+      await new ShardLog(new FileBackend(directory), "n1-daemon").read(),
+    ).acks.get(purgeAckKey(report.markerId, "n1"))
+    expect(ack?.blobs).toEqual([])
+  })
+
+  it("erases a purge-covered attachment blob when a peer applies the marker", async () => {
+    const directory = await tempDirectory()
+    const envA = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "na" }
+    const envB = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "nb" }
+    const graphA = createMemoryGraph(envA)
+    await graphA.createEntities([
+      { name: "Ada", entityType: "person", observations: ["secret: x"] },
+    ])
+    const graphB = createMemoryGraph(envB)
+    await graphB.createEntities([
+      { name: "Ada", entityType: "person", observations: ["secret: x"] },
+    ])
+    const store = graphB.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(new TextEncoder().encode("covered blob"), "text/plain", "x.txt")
+    await graphB.attachBlob({
+      entityName: "Ada",
+      content: "secret: x",
+      hash: blob.hash,
+      mime: blob.mime,
+    })
+    const report = await applyForget(envA, [{ kind: "content", content: "secret: x" }])
+    expect(await store.get(blob.hash)).toBeDefined()
+    await applyPendingPurgeMarkers(envB)
+    expect(await store.get(blob.hash)).toBeUndefined()
+    const ack = collectPurgeState(
+      await new ShardLog(new FileBackend(directory), "nb-daemon").read(),
+    ).acks.get(purgeAckKey(report.markerId, "nb"))
+    expect(ack?.blobs).toContain(blob.hash)
+  })
+
+  it("enforces retention on a daemon-less file store without gc and erases its attachment blob", async () => {
+    const directory = await tempDirectory()
+    const env = {
+      NOONIEN_DIR: directory,
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_RETENTION: "enforce",
+    }
+    const graph = createMemoryGraph(env)
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }])
+    await graph.setObservations([
+      {
+        entityName: "Ada",
+        key: "ttl",
+        value: "old",
+        expiresAt: "2020-01-01T00:00:00.000Z",
+      },
+    ])
+    const store = graph.blobStore()
+    if (store === undefined) {
+      throw new Error("expected a blob store")
+    }
+    const blob = await store.put(
+      new TextEncoder().encode("expired file blob"),
+      "text/plain",
+      "old.txt",
+    )
+    await graph.attachBlob({
+      entityName: "Ada",
+      content: "ttl: old",
+      hash: blob.hash,
+      mime: blob.mime,
+    })
+    const applied = await enforceRetentionForGraph(graph, env)
+    expect(applied.markers).toBe(1)
+    expect(await store.get(blob.hash)).toBeUndefined()
+    const daemonOps = await new ShardLog(new FileBackend(directory), "n1-daemon").read()
+    expect(daemonOps.some((operation) => operation.type === "purge.marker")).toBe(true)
+    expect(daemonOps.some((operation) => operation.type === "purge.ack")).toBe(true)
+    const baseOps = await new ShardLog(new FileBackend(directory), "n1").read()
+    expect(
+      baseOps.some(
+        (operation) => operation.type === "purge.marker" || operation.type === "purge.ack",
+      ),
+    ).toBe(false)
+  })
+
   it("keeps purge status pending when the daemon knowledge file is unreadable", async () => {
     const directory = await tempDirectory()
     const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }

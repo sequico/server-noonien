@@ -380,7 +380,6 @@ export interface ForgetReport {
   readonly warnings: readonly string[]
 }
 
-/** Apply a forget marker locally: marker + redactions + scrub + ack + checkpoint delete. */
 /** The graph over this node's daemon-owned purge shard. */
 function daemonGraphFor(backend: SyncBackend, nodeId: string): MemoryGraph {
   return new MemoryGraph(new ShardLog(backend, `${nodeId}${DAEMON_SHARD_SUFFIX}`))
@@ -801,7 +800,13 @@ export async function enforceRetentionForGraph(
   const markerId = randomUUID()
   const nowIso = now.toISOString()
   const by = cliActor().subject ?? graph.nodeId ?? "retention"
-  await graph.appendDrafts([
+  const nodeId = graph.nodeId ?? by
+  const backend = graph.storeBackend
+  if (backend === undefined) {
+    return { markers: 0, facts: 0 }
+  }
+  const daemonGraph = daemonGraphFor(backend, nodeId)
+  await daemonGraph.appendDrafts([
     {
       type: "purge.marker",
       markerId,
@@ -811,16 +816,12 @@ export async function enforceRetentionForGraph(
       by,
     },
   ])
-  const backend = graph.storeBackend
-  if (backend === undefined) {
-    return { markers: 0, facts: 0 }
-  }
   const after = await graph.readOperations()
   const purge = collectPurgeState(after)
   const drop = (op: Operation): boolean =>
     !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
-  await scrubOwnShards(backend, graph.nodeId ?? "", drop, false)
-  const ownShards = await ownShardFrontiers(backend, graph.nodeId ?? "", false)
+  await scrubOwnShards(backend, nodeId, drop, true)
+  const ownShards = await ownShardFrontiers(backend, nodeId, true)
   const targetOpIds = new Set(planned.opIds)
   const candidateBlobs = new Set<string>()
   for (const op of ops) {
@@ -838,18 +839,18 @@ export async function enforceRetentionForGraph(
     const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
     erased = await eraseUnreferencedBlobs(blobStore, candidateBlobs, referenced)
   }
-  await graph.appendDrafts([
+  await daemonGraph.appendDrafts([
     {
       type: "purge.ack",
       markerId,
-      ackingNode: graph.nodeId ?? by,
+      ackingNode: nodeId,
       shards: ownShards,
       blobs: erased,
       at: nowIso,
       by,
     },
   ])
-  await clearDerivedPurgeState(backend, graph.nodeId ?? by)
+  await clearDerivedPurgeState(backend, nodeId)
   return { markers: 1, facts: targets.length }
 }
 

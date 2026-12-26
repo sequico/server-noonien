@@ -26,7 +26,7 @@ import { Metrics } from "../metrics.js"
 import { scopeDirectory } from "../paths.js"
 import { quotaUsage } from "../quota.js"
 import { loadSealingKey, SealedBackend } from "../sealing.js"
-import { effectiveEnv, migrateLegacySettings } from "../settings.js"
+import { effectiveEnv, markCliOverrides, migrateLegacySettings } from "../settings.js"
 import { acquireStoreLock } from "../store/lock.js"
 import { ShardLog } from "../store/log.js"
 import type { SyncBackend } from "../sync/backend.js"
@@ -328,12 +328,16 @@ export async function startGossip(
     await storeLock.release()
     throw error
   }
-  const environmentForScope = (scope: string): NodeJS.ProcessEnv => ({
-    ...env,
-    ["NOONIEN_DIR"]: config.directory,
-    ["NOONIEN_SCOPE"]: scope,
-    ["NOONIEN_NODE_ID"]: config.nodeId,
-  })
+  const environmentForScope = (scope: string): NodeJS.ProcessEnv =>
+    markCliOverrides(
+      {
+        ...env,
+        ["NOONIEN_DIR"]: config.directory,
+        ["NOONIEN_SCOPE"]: scope,
+        ["NOONIEN_NODE_ID"]: config.nodeId,
+      },
+      ["NOONIEN_DIR", "NOONIEN_SCOPE", "NOONIEN_NODE_ID"],
+    )
   // One graph per scope reused across rounds and metric scrapes: its ShardLog and
   // checkpoint caches stay warm instead of re-reading and re-checkpointing every time.
   const graphForScope = (runtime: ScopeRuntime): MemoryGraph => {

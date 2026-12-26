@@ -7,6 +7,8 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { foldOperations, foldOperationsAt } from "../src/graph/fold.js"
 import { IdempotencyConflictError, MemoryGraph } from "../src/graph/graph.js"
+import type { Operation } from "../src/graph/operations.js"
+import { transactionGroups } from "../src/graph/transactions.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
 import { op } from "./support/operations.js"
@@ -158,6 +160,25 @@ describe("v2 transactions", () => {
     release()
     await write
     expect((await graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+  })
+
+  it("refuses complete-looking groups with duplicate or extra indexes", () => {
+    const tagged = (seq: number, index: number, count: number, name: string): Operation => ({
+      ...op(
+        { type: "entity.create", name, entityType: "t" },
+        { ts: "2026-01-01T00:00:00.000Z", seq },
+      ),
+      tx: { id: "tx-1", index, count },
+    })
+    const complete = [tagged(0, 0, 2, "Ada"), tagged(1, 1, 2, "Bob")]
+    expect(transactionGroups(complete)[0]?.complete).toBe(true)
+    const duplicateIndex = [tagged(0, 0, 2, "Ada"), tagged(1, 0, 2, "Bob")]
+    expect(transactionGroups(duplicateIndex)[0]).toMatchObject({
+      complete: false,
+      missing: [1],
+    })
+    const extraOperation = [tagged(0, 0, 2, "Ada"), tagged(1, 1, 2, "Bob"), tagged(2, 1, 2, "Cyd")]
+    expect(transactionGroups(extraOperation)[0]?.complete).toBe(false)
   })
 
   it("never folds part of a transaction at a historical cut", () => {

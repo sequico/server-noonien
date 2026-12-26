@@ -380,6 +380,7 @@ function graphInverseDrafts(
   stateAtTarget: FoldState,
   drafts: OperationDraft[],
   seenRelations: Set<string> = new Set(),
+  handledMetadata?: Set<string>,
 ): string[] {
   const elements: string[] = []
   const replacedContents = new Set<string>()
@@ -474,6 +475,7 @@ function graphInverseDrafts(
   const metadataTarget = stateAtTarget.metadataView()
   const contents = new Set([...(now?.observations ?? []), ...(wanted?.observations ?? [])])
   for (const content of contents) {
+    handledMetadata?.add(observationContentKey(name, content))
     const currentEntry = replacedContents.has(content)
       ? undefined
       : metadataCurrent.observations.get(name)?.get(content)
@@ -705,6 +707,7 @@ export async function revertSession(
   const elements: string[] = []
   const touchedEntities = new Set<string>()
   const seenRelations = new Set<string>()
+  const handledMetadata = new Set<string>()
   for (const op of revertable) {
     switch (op.type) {
       case "entity.create":
@@ -745,6 +748,7 @@ export async function revertSession(
         targetState,
         drafts,
         seenRelations,
+        handledMetadata,
       ),
     )
   }
@@ -765,6 +769,9 @@ export async function revertSession(
     }
   }
   for (const { entityName, content } of metadataContents.values()) {
+    if (handledMetadata.has(observationContentKey(entityName, content))) {
+      continue
+    }
     const currentEntry = metadataCurrent.observations.get(entityName)?.get(content)
     const targetEntry = metadataTarget.observations.get(entityName)?.get(content)
     if (

@@ -506,7 +506,7 @@ function makeGraphView(rawOps: readonly Operation[]): GraphView {
   const state = foldState(complete, { purge })
   const graph = state.graph()
   return {
-    ops: complete,
+    ops: visible,
     state,
     graph,
     visibleOps: visible,
@@ -2623,7 +2623,7 @@ export class MemoryGraph {
     const cutMs = options.asOf === undefined ? undefined : Date.parse(options.asOf)
     const view =
       cutMs === undefined && options.includeDeleted !== true ? await this.readView() : undefined
-    const rawOps = view?.ops ?? (await this.log.read())
+    const rawOps = view?.rawOps ?? (await this.log.read())
     let ops: readonly Operation[]
     ops = view !== undefined ? view.visibleOps : visibleOperations(rawOps).visible
     assertNotCancelled()

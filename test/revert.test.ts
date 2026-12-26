@@ -201,6 +201,31 @@ describe("F34 revert, undo and operation sessions", () => {
     expect(revertOps.length).toBeGreaterThan(0)
   })
 
+  it("reports a reverted metadata change once when the session also touched the entity", async () => {
+    const graph = newGraph()
+    await inSession("base", async () => {
+      await graph.createEntities([
+        { name: "Ada", entityType: "person", observations: ["role: analyst"] },
+      ])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "seed" },
+      ])
+    })
+    await inSession("change", async () => {
+      await graph.addObservations([{ entityName: "Ada", contents: ["temp: remove"] }])
+      await graph.setObservations([
+        { entityName: "Ada", key: "role", value: "analyst", source: "changed" },
+      ])
+    })
+    const dry = await revertSession(graph, "change", { apply: false })
+    expect(
+      dry.elements.filter((element) => element === "metadata Ada: role: analyst"),
+    ).toHaveLength(1)
+    expect(
+      dry.elements.filter((element) => element === "observation Ada: temp: remove"),
+    ).toHaveLength(1)
+  })
+
   it("restores logical confirmation stamps and is idempotent on repeat", async () => {
     const graph = newGraph()
     await inSession("base", async () => {

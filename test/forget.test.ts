@@ -98,6 +98,30 @@ describe("F18 verified deletion and retention", () => {
     expect(ops.some((op) => op.type === "purge.redacted")).toBe(true)
   })
 
+  it("keeps purged operations out of GraphView.ops while raw operations stay available", async () => {
+    const directory = await tempDirectory()
+    const graph = new MemoryGraph(new ShardLog(new FileBackend(directory), "n1"))
+    await graph.createEntities([{ name: "Ada", entityType: "person", observations: ["secret: x"] }])
+    const observation = (await graph.readOperations()).find(
+      (entry) => entry.type === "observation.add",
+    )
+    expect(observation).toBeDefined()
+    await graph.appendDrafts([
+      {
+        type: "purge.marker",
+        markerId: "m1",
+        targets: { opIds: [observation?.id ?? ""], digests: [] },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ])
+    const view = await graph.readView()
+    expect(view.ops).toEqual(view.visibleOps)
+    expect(view.ops.some((entry) => entry.id === observation?.id)).toBe(false)
+    expect(view.rawOps.some((entry) => entry.id === observation?.id)).toBe(true)
+    const health = await healthFor(graph, { view })
+    expect(health.cost.operationCount).toBe(view.ops.length)
+  })
+
   it("matches entity names exactly rather than by substring", async () => {
     const directory = await tempDirectory()
     const env = { NOONIEN_DIR: directory, NOONIEN_NODE_ID: "n1" }

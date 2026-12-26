@@ -19,6 +19,16 @@ describe("sanitizeNodeId", () => {
     // Two labels that normalize the same must not collapse onto one shard.
     expect(sanitizeNodeId("a b")).not.toBe(sanitizeNodeId("a-b"))
     expect(sanitizeNodeId("a b")).not.toBe(sanitizeNodeId("a_b"))
+    // Padding is part of the original label, so a padded safe id cannot collapse
+    // onto the unpadded one.
+    expect(sanitizeNodeId(" a ")).not.toBe(sanitizeNodeId("a"))
+    expect(sanitizeNodeId("a ")).not.toBe(sanitizeNodeId("a"))
+    // A safe label cannot forge one of the base node's one-off shard stems.
+    for (const suffix of ["-import", "-restore", "-daemon"]) {
+      expect(sanitizeNodeId(`foo${suffix}`)).not.toBe(`foo${suffix}`)
+      expect(sanitizeNodeId(`foo${suffix}`)).toMatch(/-[0-9a-f]{8}$/)
+      expect(sanitizeNodeId(`foo${suffix}`)).not.toBe(sanitizeNodeId("foo"))
+    }
   })
 
   it("falls back to a distinct safe default when only specials remain", () => {

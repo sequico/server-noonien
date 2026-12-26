@@ -5,6 +5,7 @@
 import { hostname } from "node:os"
 import { sha256Hex } from "./canonical.js"
 import { nonEmptyTrimmed } from "./env.js"
+import { DAEMON_SHARD_SUFFIX, IMPORT_SHARD_SUFFIX, RESTORE_SHARD_SUFFIX } from "./layout.js"
 import { effectiveEnv } from "./settings.js"
 
 /** Resolve the node id that names this machine's shard. */
@@ -20,6 +21,8 @@ const MAX_STEM = 64
  * normalized one is itself normalized, so the two output sets stay disjoint.
  */
 const NORMALIZED_SUFFIX = /-[0-9a-f]{8}$/
+/** Suffixes owned by the base node's one-off shards; a label may not forge one. */
+const OWN_SHARD_SUFFIXES = [IMPORT_SHARD_SUFFIX, RESTORE_SHARD_SUFFIX, DAEMON_SHARD_SUFFIX] as const
 
 /**
  * Reduce an arbitrary label to a safe, bounded shard-file stem, injectively. A
@@ -34,19 +37,20 @@ export function sanitizeNodeId(value: string): string {
   const trimmed = value.trim()
   const cleaned = trimmed.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "")
   if (
-    trimmed !== "" &&
-    cleaned === trimmed &&
+    value !== "" &&
+    cleaned === value &&
     cleaned.length <= MAX_STEM &&
     !NORMALIZED_SUFFIX.test(cleaned) &&
+    !OWN_SHARD_SUFFIXES.some((suffix) => cleaned.endsWith(suffix)) &&
     !cleaned.includes("..")
   ) {
     return cleaned
   }
   // A label that was normalized, is over-long, already looks normalized, carries a
-  // `..` (which no shard stem may), or is empty gains a digest of the original
-  // appended to its (bounded) stem — so the empty label can never collide with the
-  // literal id "node".
-  const digest = sha256Hex(trimmed).slice(0, 8)
+  // `..` (which no shard stem may), forges an own-shard suffix, or is empty gains a
+  // digest of the original appended to its (bounded) stem — so the empty label can
+  // never collide with the literal id "node".
+  const digest = sha256Hex(value).slice(0, 8)
   const stem = cleaned === "" ? "node" : cleaned.slice(0, MAX_STEM).replace(/\.{2,}/g, ".")
   return `${stem}-${digest}`
 }

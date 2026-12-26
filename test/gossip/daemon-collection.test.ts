@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { access, readFile, rm, writeFile } from "node:fs/promises"
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -172,6 +172,42 @@ describe("daemon collection", () => {
     handles.splice(handles.indexOf(handle), 1)
     const knowledge = await readKnowledge(directory)
     expect(knowledge["peer"]).toMatchObject({ shards: { peer: 0 } })
+  })
+
+  it("keeps each daemon scope bound to its own graph when a config file exists", async () => {
+    const directory = await tempDirectory()
+    const port = await freePort()
+    const configFile = join(directory, "config.json")
+    await writeFile(
+      configFile,
+      JSON.stringify(
+        {
+          nodeId: "scoped",
+          dir: directory,
+          backend: "file",
+          scope: "default",
+          daemon: {
+            listen: `127.0.0.1:${port}`,
+            advertise: `127.0.0.1:${port}`,
+            interval: 3600,
+            push: false,
+            scopes: ["alpha"],
+          },
+        },
+        null,
+        2,
+      ),
+      { encoding: "utf8", mode: 0o600 },
+    )
+    const alphaDirectory = join(directory, "scopes", "alpha")
+    await mkdir(alphaDirectory, { recursive: true })
+    await new ShardLog(new FileBackend(alphaDirectory), "scoped").append([
+      { type: "entity.create", name: "Alpha", entityType: "t" },
+    ])
+    const handle = await startGossip({ NOONIEN_CONFIG_FILE: configFile }, { quiet: true })
+    handles.push(handle)
+    const metrics = await fetch(`${handle.url}/metrics`).then((response) => response.text())
+    expect(metrics).toContain('noonien_scope_entities{scope="alpha"} 1')
   })
 
   it("discards every shard variant of a departed node", async () => {

@@ -666,9 +666,14 @@ export async function restoreFile(
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: restore handles blobs, verification and dry-run reporting
     withAuthoringContext(cliAuthoring(), async () => {
       const snapshot = parseSnapshot(JSON.parse(await readFile(file, "utf8")))
-      const config = loadConfig(env)
+      const effective = effectiveEnv(env)
+      const config = loadConfig(effective)
       const backend = createBackend(config, env)
-      const graph = new MemoryGraph(new ShardLog(backend, `${config.nodeId}-restore`))
+      const graph = new MemoryGraph(new ShardLog(backend, `${config.nodeId}-restore`), undefined, {
+        env: effective,
+        sourceEnv: env,
+        scope: config.scope,
+      })
       const scrubbed = await scrubSnapshotPurged(graph, snapshot)
       const effectiveSnapshot = scrubbed.snapshot
       if (options.dryRun === true) {

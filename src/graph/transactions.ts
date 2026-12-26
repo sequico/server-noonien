@@ -83,7 +83,11 @@ export function transactionGroups(ops: Iterable<Operation>): TransactionGroup[] 
         count: group.count,
         indexes: group.indexes,
         ops: group.ops,
-        complete: missing.length === 0 && !group.indexes.has(-1),
+        complete:
+          missing.length === 0 &&
+          !group.indexes.has(-1) &&
+          group.ops.length === group.count &&
+          group.indexes.size === group.count,
         missing,
       }
     })

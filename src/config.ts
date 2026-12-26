@@ -239,10 +239,13 @@ export async function collectionDecision(
  * a distinct author never collides on the node id and convergence merges the two
  * shards. Re-importing the same file is idempotent.
  */
-export function createImportGraph(env: NodeJS.ProcessEnv = process.env): MemoryGraph {
+export function createImportGraph(source: NodeJS.ProcessEnv = process.env): MemoryGraph {
+  const env = effectiveEnv(source)
   const config = loadConfig(env)
   return new MemoryGraph(
-    new ShardLog(createBackend(config, env), `${config.nodeId}${IMPORT_SHARD_SUFFIX}`),
+    new ShardLog(createBackend(config, source), `${config.nodeId}${IMPORT_SHARD_SUFFIX}`),
+    undefined,
+    { env, sourceEnv: source, scope: config.scope },
   )
 }
 

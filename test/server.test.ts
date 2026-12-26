@@ -592,7 +592,7 @@ describe("memory MCP server", () => {
       expect(listedNames.has(legacy)).toBe(false)
     }
     await client.callTool("create_entities", {
-      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+      entities: [{ name: "Ada", entityType: "person", observations: ["doc: report"] }],
     })
     const legacyCreated = await client.callTool("update_entities", {
       entities: [{ name: "Ada", newName: "Ada Lovelace" }],
@@ -614,6 +614,20 @@ describe("memory MCP server", () => {
     expect(emitted.structuredContent.action).toBeUndefined()
     const grouped = await client.callTool("noonien_find", { action: "find_nodes", query: "Ada" })
     expect(grouped.structuredContent).toMatchObject({ action: "find_nodes" })
+    const legacyBlob = await client.callTool("attach_blob", {
+      entityName: "Ada Lovelace",
+      content: "doc: report",
+      data: Buffer.from("hi").toString("base64"),
+      mime: "text/plain",
+      name: "hi.txt",
+    })
+    expect(legacyBlob.isError).toBeUndefined()
+    expect(legacyBlob.structuredContent).toMatchObject({
+      mime: "text/plain",
+      size: 2,
+      name: "hi.txt",
+    })
+    expect(legacyBlob.structuredContent).not.toHaveProperty("action")
   })
 
   it("lists exactly the registered tools in the README", async () => {

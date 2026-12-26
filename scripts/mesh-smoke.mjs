@@ -24,7 +24,8 @@ const seed = Number(process.env.MESH_SEED ?? "20261224")
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(
-    ([key]) => !key.startsWith("NOONIEN_") && !key.startsWith("NOONIEND_"),
+    ([key]) =>
+      !key.startsWith("NOONIEN_") && !key.startsWith("NOONIEND_") && key !== "MEMORY_FILE_PATH",
   ),
 )
 

@@ -69,7 +69,10 @@ function registeredTools() {
   ].join("\n")}\n`
   let output
   const isolatedEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith("NOONIEN_")),
+    Object.entries(process.env).filter(
+      ([key]) =>
+        !key.startsWith("NOONIEN_") && !key.startsWith("NOONIEND_") && key !== "MEMORY_FILE_PATH",
+    ),
   )
   try {
     output = execFileSync("node", [bin], {

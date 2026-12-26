@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { withAuthoringContext } from "../src/actor.js"
@@ -604,7 +604,49 @@ describe("noonien compact", () => {
   })
 })
 
+describe("noonien upgrade", () => {
+  it("migrates legacy settings on upgrade --check without creating the scope layout", async () => {
+    const configHome = await tempDirectory()
+    const directory = await tempDirectory()
+    await runCliCaptured(["upgrade", "--check"], {
+      XDG_CONFIG_HOME: configHome,
+      NOONIEN_CONFIG_FILE: undefined,
+      NOONIEN_DIR: directory,
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_SCOPE: "team",
+    })
+    const configPath = join(configHome, "noonien", "config.json")
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
+      version: 2,
+      dir: directory,
+      nodeId: "n1",
+      scope: "team",
+    })
+    await expect(stat(join(directory, "scopes", "team"))).rejects.toMatchObject({ code: "ENOENT" })
+  })
+})
+
 describe("noonien reseal", () => {
+  it("seals a plaintext store using the configured key path", async () => {
+    const directory = await tempDirectory()
+    const keyDirectory = await tempDirectory()
+    const keyPath = join(keyDirectory, "key")
+    await writeFile(keyPath, `${"c".repeat(64)}\n`)
+    const log = new ShardLog(new FileBackend(directory), "n1")
+    await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
+    const output = await runCliCaptured(["reseal", "--new-key-file", keyPath], {
+      NOONIEN_DIR: directory,
+      NOONIEN_CONFIG_FILE: "",
+      NOONIEN_NODE_ID: "n1",
+      NOONIEN_BACKEND: "file",
+      NOONIEN_KEY_FILE: keyPath,
+    })
+    expect(output).toContain("resealed 1 shard(s)")
+    const key = loadSealingKey(keyPath)
+    const sealedLog = new ShardLog(new SealedBackend(new FileBackend(directory), key), "n1")
+    expect((await sealedLog.read()).map((entry) => entry.type)).toEqual(["entity.create"])
+  })
+
   it("reseals every scope together under the new key", async () => {
     const directory = await tempDirectory()
     const oldKeyPath = join(directory, "old.key")

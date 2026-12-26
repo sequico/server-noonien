@@ -417,9 +417,10 @@ Available MCP tools (12 listed):
     noonien_decide: resolve_conflict
   Deprecated flat names (1.x names and attach_blob) remain callable as unlisted aliases.
 Resources include memory://guide (self-contained in-band field guide with
-workflows and examples), memory://knowledge-graph, memory://changes,
-memory://health, memory://diff{?from,to},
-memory://entity/{name}/versions (limit/offset), memory://alias/{name},
+workflows and examples), memory://knowledge-graph (asOf, meta=1, attachments=1),
+memory://changes, memory://changes{?since,until,entity,entityType,relation,node,limit,offset},
+memory://health (days), memory://diff{?from,to},
+memory://entity/{name}/versions (limit, offset), memory://alias/{name},
 memory://quota and memory://blobs/{hash}.
 Inspect the live surface and read memory://guide from any MCP client; tool
 descriptions and input/output schemas carry the full contract.

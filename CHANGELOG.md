@@ -8,6 +8,10 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **Agent-facing embedded help**: complete resource templates with query forms in the server help and field guide, a refusals and troubleshooting section in `memory://guide`, an explicit statement that live tool schemas are the per-field contract, and parity tests over CLI commands, tools/actions, resources and settings.
+
 ## 2.0.0 (2026-12-26)
 
 - **Structured JSON settings and migration**: one `version: 2` JSON settings file (`$NOONIEN_CONFIG_FILE`, `$XDG_CONFIG_HOME/noonien/config.json` or `~/.config/noonien/config.json`) is the single runtime source; v1 config and `NOONIEN_*`/`NOONIEND_*`/`MEMORY_FILE_PATH` environment settings migrate automatically on first start with mode `0600` (an existing v1 config file is backed up as `.v1.bak`; an environment-only migration has no config backup), then v1 variables are ignored and reported by `status`/`doctor`. `SIGHUP` or `POST /admin/reload` reapplies the reloadable profile, limits/hygiene, HTTP policy and runtime policy, while storage, identity, compaction/collection, HTTP bind/TLS, `keyFile` and daemon settings need a restart (and `nooniend` has no reload).

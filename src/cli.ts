@@ -1981,6 +1981,9 @@ const CLI_HANDLERS: Readonly<Record<string, CliHandler>> = {
   reseal: handleResealCommand,
 }
 
+/** Every command name routed by runCli, including the documented `blobs` alias. */
+export const CLI_COMMAND_NAMES: readonly string[] = Object.keys(CLI_HANDLERS)
+
 export async function runCli(
   argv: string[],
   options: { readonly allowDefaultPath?: boolean } = {},

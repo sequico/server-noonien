@@ -11,8 +11,10 @@
 export const GUIDE_MARKDOWN = `# server-noonien field guide
 
 Self-contained guide to this MCP memory server. Prefer this resource, the tool
-descriptions and the live state resources over guessing. Nothing here requires
-an external document.
+descriptions and the live state resources over guessing. The live tools/list
+descriptions and input/output schemas are the exact per-field contract; this
+guide explains how to choose and combine them. Nothing here requires an
+external document.
 
 ## 1. In short
 
@@ -322,8 +324,9 @@ endpoints. Returns { results: [{ element, keep, changed }] }.
 - memory://knowledge-graph — folded graph. Query: asOf=<ISO> (graph at cut),
   meta=1 (per-observation metadata, versions and actors), attachments=1
   (attachment metadata).
-- memory://changes — last five minutes; memory://changes?since=&until=&entity=&entityType=&relation=&node=&limit=&offset=
-  — same body as read_changes; subscribable with filters.
+- memory://changes — last five minutes; the window template
+  memory://changes{?since,until,entity,entityType,relation,node,limit,offset}
+  takes the same body as read_changes and is subscribable with filters.
 - memory://diff{?from,to} — compare the graph at two ISO cuts (from required, to
   defaults to now): entities and relations added, removed, or changed.
 - memory://health[?days=<n>] — stale, conflicts, expired, unconfirmed, pending
@@ -341,13 +344,48 @@ and notifications/resources/updated; on the modern 2026-07-28 era open a
 subscriptions/listen stream. Metadata-only changes notify the changes resources
 but not the knowledge-graph resource. A mutation that writes nothing is silent.
 
-## 9. MCP features
+## 9. Refusals and troubleshooting
+
+- **Structured refusals** return isError: true with structuredContent.refused:
+  - refused: 'limit' — inspect limit and message; page reads with limit/offset,
+    reduce batch entries/payload/observation length, wait for rate limits or lower
+    concurrency, or adjust limits, blobs and hygiene in the settings file.
+  - refused: 'precondition' — re-read the current version from
+    memory://knowledge-graph?meta=1 or find_nodes/expand_nodes and retry with it;
+    expected, actual and current are included.
+  - refused: 'idempotency' — the key was used with a different payload; retry the
+    exact payload or use a new key. Concurrent same-key winners/losers appear in
+    read_conflicts and doctor; revert can undo the losing transaction.
+- **Ordinary tool errors** set isError: true with a text message: missing entity or
+  observation, invalid arguments, a disabled tool from the profile, strict hygiene,
+  blob limits or a missing blob hash. Re-read the live schema and the current graph
+  before retrying; a refused write writes nothing.
+- **HTTP and sessions**: 401/403 means the bearer token or its memory:read,
+  memory:write or memory:admin scope is missing, or the profile removed the tool;
+  memory:read is also required for resource reads and subscriptions. Authenticated
+  non-loopback HTTP requires TLS or an explicit trusted proxy, an allowed Host and
+  an allowed Origin. After a server restart a stale mcp-session-id receives 404:
+  initialize again, drop the old session id and re-subscribe. 413 means the body
+  exceeded the payload limit; 405 means the route/method is not allowed.
+- **Sealing and settings**: a wrong key or unsealed data while keyFile is set fails
+  loudly and never falls back to plaintext; distribute the new key to every node
+  before resuming writers after noonien reseal. Once the v2 JSON file exists, v1
+  setting environment variables are ignored; status/doctor report the migration
+  hint, and doctor/status also show incomplete transactions, conflicts and parse or
+  torn-line problems.
+- **Resources and subscriptions**: unknown, duplicate or malformed query parameters
+  and missing memory:read fail explicitly. Subscribe to memory://knowledge-graph or
+  a concrete memory://changes URI only after validating its filters; metadata-only
+  mutations notify changes resources but not knowledge-graph, and a mutation that
+  writes nothing is silent.
+
+## 10. MCP features
 
 - Progress: requests carrying a progressToken receive ordered notifications/progress
   events for read_graph, search_nodes, read_changes and find_nodes.
 - Logging: protocol-era logging messages when the server reports notices.
 
-## 10. HTTP server, auth, profiles, scopes and security (when served with --transport streamable-http)
+## 11. HTTP server, auth, profiles, scopes and security (when served with --transport streamable-http)
 
 Routes: /mcp (POST JSON-RPC, GET/DELETE for Streamable HTTP sessions), /metrics
 (memory:read), POST /admin/reload (memory:admin).
@@ -382,7 +420,7 @@ noonien export --verify --with-blobs, noonien verify-backup and noonien restore;
 erase with noonien forget (purge markers and acks propagate across the mesh). The CLI
 (noonien help) documents every command.
 
-## 11. Worked workflows
+## 12. Worked workflows
 
 ### Remember a fact and keep it current
 1. create_entities [{ name: 'Ada', entityType: 'person', observations: [] }]

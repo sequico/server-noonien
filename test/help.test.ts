@@ -4,9 +4,16 @@
 
 import { describe, expect, it } from "vitest"
 import { parseDaemonArgs, parseServerArgs } from "../src/args.js"
-import { runCli } from "../src/cli.js"
+import { CLI_COMMAND_NAMES, runCli } from "../src/cli.js"
 import { GUIDE_MARKDOWN } from "../src/guide.js"
 import { cliCommandHelp, DAEMON_HELP, SERVER_HELP } from "../src/help.js"
+import { ALL_TOOLS } from "../src/profile.js"
+import { createResourceDispatcher } from "../src/resources.js"
+import { INSTRUCTIONS } from "../src/server.js"
+import { CONFIG_FIELDS } from "../src/settings.js"
+import { TOOL_SCHEMAS } from "../src/tool-schemas.js"
+import { EXTENSION_GROUP_ACTIONS } from "../src/tool-surface.js"
+import { newGraph } from "./support/rpc.js"
 
 async function capture(args: string[]): Promise<string> {
   const chunks: string[] = []
@@ -28,29 +35,7 @@ describe("self-documenting commands", () => {
     const top = await capture(["help"])
     expect(top).toContain("noonien help <command>")
     expect(top).toContain("server-noonien --transport streamable-http")
-    for (const command of [
-      "serve",
-      "import",
-      "setup",
-      "restore",
-      "forget",
-      "verify-backup",
-      "export",
-      "compact",
-      "stats",
-      "review",
-      "doctor",
-      "upgrade",
-      "reseal",
-      "repair",
-      "alias",
-      "audit",
-      "revert",
-      "status",
-      "quota",
-      "blob",
-      "help",
-    ]) {
+    for (const command of [...new Set([...CLI_COMMAND_NAMES, "help"])]) {
       expect(cliCommandHelp(command), command).toBeDefined()
       expect(cliCommandHelp(command), command).toContain("Example")
     }
@@ -107,86 +92,41 @@ describe("self-documenting commands", () => {
     expect(() => parseDaemonArgs(["--bogus"])).toThrow(/unknown argument/)
     expect(() => parseDaemonArgs(["--help", "--bogus"])).toThrow(/unexpected extra argument/)
     expect(() => parseDaemonArgs(["version", "extra"])).toThrow(/unexpected extra argument/)
-    for (const name of [
-      "dir",
-      "nodeId",
-      "scope",
-      "backend",
-      "keyFile",
-      "daemon.listen",
-      "daemon.advertise",
-      "daemon.peers",
-      "daemon.dnsSrv",
-      "daemon.tailscale",
-      "daemon.discoverInterval",
-      "daemon.interval",
-      "daemon.push",
-      "daemon.fanout",
-      "daemon.digestMinShards",
-      "daemon.channels",
-      "daemon.relay",
-      "daemon.suspectAfter",
-      "daemon.deadAfter",
-      "daemon.deadRetry",
-      "daemon.membershipTtl",
-      "daemon.gc",
-      "daemon.forgetAfter",
-      "daemon.revoked",
-      "daemon.departed",
-      "daemon.hookUrl",
-      "daemon.local.listen",
-      "daemon.local.status",
-      "daemon.local.stateFile",
-      "daemon.local.stateDir",
-      "daemon.tls.cert",
-      "daemon.tls.key",
-      "daemon.tls.ca",
-      "daemon.tls.requireClient",
-      "daemon.tls.minVersion",
-      "daemon.tls.ciphers",
-      "daemon.scopes",
-    ]) {
+    const daemonSettings = CONFIG_FIELDS.filter((field) => field.config.startsWith("daemon.")).map(
+      (field) => field.config,
+    )
+    for (const name of ["dir", "nodeId", "scope", "backend", "keyFile", ...daemonSettings]) {
       expect(DAEMON_HELP, name).toContain(name)
     }
   })
 
-  it("describes the MCP surface in the server help and field guide", () => {
+  it("describes the MCP surface and resources consistently in the embedded help", () => {
     expect(SERVER_HELP).toContain("--transport streamable-http")
-    expect(SERVER_HELP).toContain("memory://guide")
-    for (const tool of [
-      "create_entities",
-      "create_relations",
-      "add_observations",
-      "delete_entities",
-      "delete_observations",
-      "delete_relations",
-      "read_graph",
-      "search_nodes",
-      "open_nodes",
-      "noonien_find",
-      "noonien_edit",
-      "noonien_decide",
-    ]) {
-      expect(SERVER_HELP, tool).toContain(tool)
-      expect(GUIDE_MARKDOWN, tool).toContain(tool)
-    }
-    for (const action of [
-      "find_nodes",
-      "expand_nodes",
-      "read_conflicts",
-      "read_history",
-      "read_changes",
-      "update_entities",
-      "update_observations",
-      "update_relations",
-      "set_observations",
-      "merge_entities",
-      "attach_blob",
-      "resolve_conflict",
-    ]) {
-      expect(GUIDE_MARKDOWN, action).toContain(action)
-    }
-    expect(GUIDE_MARKDOWN).toContain("memory://guide")
     expect(GUIDE_MARKDOWN).toContain("~~~json")
+    expect(GUIDE_MARKDOWN).toContain("## 9. Refusals and troubleshooting")
+    expect(GUIDE_MARKDOWN).toContain("refused: 'precondition'")
+    const surfaces = {
+      SERVER_HELP,
+      GUIDE_MARKDOWN,
+      INSTRUCTIONS,
+    }
+    const tools = new Set([
+      ...ALL_TOOLS,
+      ...Object.keys(TOOL_SCHEMAS),
+      ...Object.keys(EXTENSION_GROUP_ACTIONS),
+    ])
+    for (const tool of tools) {
+      for (const [source, text] of Object.entries(surfaces)) {
+        expect(text, `${source} is missing tool/action ${tool}`).toContain(tool)
+      }
+    }
+    const resourceTemplates = createResourceDispatcher(newGraph())
+      .list()
+      .map((route) => route.uriTemplate)
+    for (const template of resourceTemplates) {
+      for (const [source, text] of Object.entries(surfaces)) {
+        expect(text, `${source} is missing resource ${template}`).toContain(template)
+      }
+    }
   })
 })

@@ -361,7 +361,7 @@ only and are ignored once the JSON file exists. Scopes and encryption: scope in 
 settings file selects the partition (default keeps the store root; named scopes live
 under scopes/<name>/); non-default scopes require mTLS with a certificate URI SAN
 grant (urn:noonien:scope:<name> or noonien://scope/<name>), and daemon.scopes lists
-the scopes a daemon serves. keyFile seals shards, checkpoints, state, config, blobs
+the scopes a daemon serves (a non-default daemon scope refuses startup without mTLS). keyFile seals shards, checkpoints, state, config, blobs
 and daemon peer knowledge with AES-256-GCM; a wrong key fails loudly and
 noonien reseal rotates it. Per-scope quotas live in
 config/quotas.json and report in memory://quota. Back up and restore with

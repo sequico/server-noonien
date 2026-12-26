@@ -9,7 +9,9 @@
   daemon knowledge.
 - **Non-default scopes require mTLS** and a certificate URI SAN grant
   (`urn:noonien:scope:<name>` or `noonien://scope/<name>`); no grant means
-  `default` only. Plain HTTP serves only `default`.
+  `default` only. Plain HTTP serves only `default`, and a daemon configured with
+  a non-default scope refuses to start unless mTLS is enabled on both ends
+  (`daemon.tls.cert`/`key` and `requireClient` true, the default).
 - A daemon serves the scopes listed in `daemon.scopes`; every route except
   `/info` accepts `?scope=<name>` (malformed `400`, ungranted/unserved `403`).
 - `keyFile` seals the whole store at rest with AES-256-GCM; sealed data
@@ -23,9 +25,11 @@ for the matching `config.json` field (`scope`, `dir`, `nodeId`, `keyFile`,
 instead (see [Configuration](configuration.md)).
 
 ```sh
-# Client/server in the "team" scope, daemon serving both scopes
+# Client/server in the "team" scope, daemon serving both scopes over mTLS
 NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien server-noonien
-NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team nooniend
+NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team \
+NOONIEND_TLS_CERT=/etc/noonien/daemon.crt NOONIEND_TLS_KEY=/etc/noonien/daemon.key \
+NOONIEND_TLS_CA=/etc/noonien/ca.crt nooniend
 
 # Validate and prepare the store layout
 NOONIEN_SCOPE=team noonien upgrade --check
@@ -41,7 +45,8 @@ parameter. The default scope keeps the v1 store layout at the root; a non-defaul
 - Each scope has its own shards, one-off shards (`<node>-import`, `<node>-restore`, `<node>-daemon`),
   daemon knowledge, digest, watermark and collection gate.
 - Scopes require mTLS for replication: a certificate's URI SAN grants (`urn:noonien:scope:<name>`
-  or `noonien://scope/<name>`); no grant means `default` only. Plain HTTP serves only `default`.
+  or `noonien://scope/<name>`); no grant means `default` only. Plain HTTP serves only `default`, and
+  configuring a non-default daemon scope without mTLS fails at startup.
 - `daemon.scopes` lists the scopes a daemon serves and replicates. The daemon advertises the
   additive capabilities `digest`, `v2`, `scopes`, `coverage`, `sync-view`, `snapshots` and `blobs`;
   every route except `/info` takes an optional `?scope=<name>` parameter (malformed `400`, ungranted

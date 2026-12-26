@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { execFileSync } from "node:child_process"
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { request as httpsRequest } from "node:https"
 import { createServer } from "node:net"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -177,6 +179,63 @@ describe("daemon collection", () => {
   it("keeps each daemon scope bound to its own graph when a config file exists", async () => {
     const directory = await tempDirectory()
     const port = await freePort()
+    const openssl = (args: string[]): void => {
+      execFileSync("openssl", args, { cwd: directory, stdio: "ignore" })
+    }
+    await writeFile(join(directory, "server.ext"), "subjectAltName=IP:127.0.0.1\n")
+    await writeFile(join(directory, "client.ext"), "subjectAltName=URI:urn:noonien:scope:alpha\n")
+    openssl(["genrsa", "-out", "ca.key", "2048"])
+    openssl([
+      "req",
+      "-x509",
+      "-new",
+      "-key",
+      "ca.key",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=noonien-test-ca",
+      "-addext",
+      "basicConstraints=critical,CA:TRUE",
+      "-out",
+      "ca.crt",
+    ])
+    for (const [name, commonName] of [
+      ["server", "scoped"],
+      ["client", "reader"],
+    ] as const) {
+      openssl(["genrsa", "-out", `${name}.key`, "2048"])
+      openssl([
+        "req",
+        "-new",
+        "-key",
+        `${name}.key`,
+        "-subj",
+        `/CN=${commonName}`,
+        "-out",
+        `${name}.csr`,
+      ])
+      openssl([
+        "x509",
+        "-req",
+        "-in",
+        `${name}.csr`,
+        "-CA",
+        "ca.crt",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-days",
+        "1",
+        "-extfile",
+        `${name}.ext`,
+        "-out",
+        `${name}.crt`,
+      ])
+    }
+    const certPath = join(directory, "server.crt")
+    const keyPath = join(directory, "server.key")
+    const caPath = join(directory, "ca.crt")
     const configFile = join(directory, "config.json")
     await writeFile(
       configFile,
@@ -193,6 +252,12 @@ describe("daemon collection", () => {
             interval: 3600,
             push: false,
             scopes: ["alpha"],
+            tls: {
+              cert: certPath,
+              key: keyPath,
+              ca: caPath,
+              requireClient: true,
+            },
           },
         },
         null,
@@ -207,7 +272,20 @@ describe("daemon collection", () => {
     ])
     const handle = await startGossip({ NOONIEN_CONFIG_FILE: configFile }, { quiet: true })
     handles.push(handle)
-    const metrics = await fetch(`${handle.url}/metrics`).then((response) => response.text())
+    const credentials = {
+      ca: await readFile(caPath),
+      cert: await readFile(join(directory, "client.crt")),
+      key: await readFile(join(directory, "client.key")),
+    }
+    const metrics = await new Promise<string>((resolve, reject) => {
+      const req = httpsRequest(`${handle.url}/metrics?scope=alpha`, credentials, (response) => {
+        const chunks: Buffer[] = []
+        response.on("data", (chunk: Buffer) => chunks.push(chunk))
+        response.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+      })
+      req.on("error", reject)
+      req.end()
+    })
     expect(metrics).toContain('noonien_scope_entities{scope="alpha"} 1')
   })
 

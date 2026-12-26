@@ -132,9 +132,27 @@ describe("loadGossipConfig", () => {
   })
 
   it("parses the daemon scope list without turning empty entries into default", () => {
-    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha, beta" }).scopes).toEqual(["alpha", "beta"])
-    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha," }).scopes).toEqual(["alpha"])
+    const tls = { NOONIEND_TLS_CERT: "/tmp/cert.pem", NOONIEND_TLS_KEY: "/tmp/key.pem" }
+    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha, beta", ...tls }).scopes).toEqual([
+      "alpha",
+      "beta",
+    ])
+    expect(loadGossipConfig({ NOONIEND_SCOPES: "alpha,", ...tls }).scopes).toEqual(["alpha"])
     expect(() => loadGossipConfig({ NOONIEND_SCOPES: "," })).toThrow(/at least one scope/)
+  })
+
+  it("requires mTLS for non-default daemon scopes", () => {
+    expect(() => loadGossipConfig({ NOONIEND_SCOPES: "alpha" })).toThrow(/requires mTLS/)
+    expect(() => loadGossipConfig({ NOONIEN_SCOPE: "alpha" })).toThrow(/requires mTLS/)
+    expect(() =>
+      loadGossipConfig({
+        NOONIEND_SCOPES: "default, alpha",
+        NOONIEND_TLS_CERT: "/tmp/cert.pem",
+        NOONIEND_TLS_KEY: "/tmp/key.pem",
+        NOONIEND_TLS_REQUIRE_CLIENT: "false",
+      }),
+    ).toThrow(/requires mTLS/)
+    expect(loadGossipConfig({ NOONIEND_SCOPES: "default" }).scopes).toEqual(["default"])
   })
 
   it("parses the departed node list", () => {

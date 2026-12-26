@@ -101,7 +101,7 @@ server-noonien
 | `NOONIEND_HOOK_URL`                      | —                        | Watermark callback URL.                                                     |
 | `NOONIEND_REVOKED`                       | —                        | Revoked node ids.                                                           |
 | `NOONIEND_DEPARTED`                      | —                        | Departed node ids.                                                          |
-| `NOONIEND_SCOPES`                        | current scope            | Scopes this daemon serves and replicates.                                   |
+| `NOONIEND_SCOPES`                        | current scope            | Scopes this daemon serves and replicates (non-default requires mTLS).       |
 | `NOONIEND_TLS_CERT` / `NOONIEND_TLS_KEY` | —                        | Daemon TLS certificate and key.                                             |
 | `NOONIEND_TLS_CA`                        | —                        | Daemon CA bundle.                                                           |
 | `NOONIEND_TLS_REQUIRE_CLIENT`            | on                       | Require client certificates (mTLS).                                         |

@@ -481,7 +481,8 @@ TLS and mTLS:
   NOONIEND_TLS_CIPHERS                colon-separated cipher list
 Scopes and replication routes (HTTP/JSON):
   NOONIEND_SCOPES          scopes this daemon serves and replicates
-                           (comma-separated; default: NOONIEN_SCOPE only)
+                           (comma-separated; default: NOONIEN_SCOPE only;
+                           non-default scopes require mTLS)
   GET /health /info /sync /peers /membership /status /graph /shards
       /shards/digest /shards/coverage /shards/{node}/snapshot
       /shards/{node}/ops?after=N /blobs/{hash} /metrics /watermark

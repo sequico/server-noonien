@@ -255,8 +255,9 @@ cannot know whether an absent peer holds unsynced writes. See
 
 The `scope` setting selects an isolated partition (`default` keeps the legacy root
 layout; other scopes live under `scopes/<name>/`). The daemon serves
-`daemon.scopes` and non-default scopes require mTLS certificate URI SAN
-grants. Use scopes to isolate projects or teams without running separate meshes.
+`daemon.scopes`; non-default scopes require mTLS certificate URI SAN grants and
+refuse startup without daemon mTLS. Use scopes to isolate projects or teams
+without running separate meshes.
 See [Scopes and deployment](scopes.md).
 
 ## Migrating from the official memory server or 1.x

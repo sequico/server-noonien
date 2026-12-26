@@ -209,6 +209,8 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     )
   }
   const scopes = parseDaemonScopes(env["NOONIEND_SCOPES"], base.scope)
+  const tls = parseTls(env)
+  assertScopesUseMtls(scopes, tls)
   const revoked = parseNodeList(env["NOONIEND_REVOKED"])
   const departed = parseNodeList(env["NOONIEND_DEPARTED"])
   if (revoked.has(base.nodeId)) {
@@ -252,8 +254,18 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     forgetAfterMs: parseWindow(env["NOONIEND_FORGET_AFTER"]),
     departed,
     hookUrl,
-    tls: parseTls(env),
+    tls,
     tlsPolicy: tlsPolicyFromEnv(env, "NOONIEND_TLS"),
+  }
+}
+
+/** Refuse a non-default scope unless mTLS is configured at startup. */
+function assertScopesUseMtls(scopes: readonly string[], tls: GossipTlsConfig | undefined): void {
+  if (scopes.some((scope) => scope !== "default") && tls?.requireClient !== true) {
+    throw new Error(
+      "a non-default daemon scope requires mTLS " +
+        "(NOONIEND_TLS_CERT, NOONIEND_TLS_KEY and NOONIEND_TLS_REQUIRE_CLIENT=true)",
+    )
   }
 }
 

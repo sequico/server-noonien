@@ -196,7 +196,8 @@ S3 credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRE
 - `membershipTtl` (`604800`) — seconds before forgetting a dead peer.
 - `hookUrl` — watermark callback URL.
 - `revoked` / `departed` — revoked and departed node ids (string arrays).
-- `scopes` (current scope) — scopes this daemon serves and replicates (string array).
+- `scopes` (current scope) — scopes this daemon serves and replicates (string array); any
+  non-default scope requires mTLS (`tls.cert`/`key` with `tls.requireClient` true) at startup.
 - `tls.cert` / `tls.key` / `tls.ca` — daemon TLS certificate, key and CA bundle.
 - `tls.requireClient` (`true`) — require client certificates (mTLS).
 - `tls.minVersion` (`TLSv1.2`) / `tls.ciphers` — TLS policy, validated at load.

@@ -58,7 +58,11 @@ describe("structured configuration file", () => {
         gc: false,
         scopes: ["team", "default"],
         local: { status: false },
-        tls: { minVersion: "TLSv1.3" },
+        tls: {
+          cert: "/etc/noonien/daemon.crt",
+          key: "/etc/noonien/daemon.key",
+          minVersion: "TLSv1.3",
+        },
       },
     })
     const env = effectiveEnv({ NOONIEN_CONFIG_FILE: file, NOONIEN_NODE_ID: "from-env" })

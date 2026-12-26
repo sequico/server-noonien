@@ -305,7 +305,9 @@ facts are flagged only.
 # On every node that needs the "team" scope (mTLS required; node1 is this
 # node — use each node's own unique id):
 NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien server-noonien
-NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team nooniend
+NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1 NOONIEND_SCOPES=default,team \
+NOONIEND_TLS_CERT=/etc/noonien/daemon.crt NOONIEND_TLS_KEY=/etc/noonien/daemon.key \
+NOONIEND_TLS_CA=/etc/noonien/ca.crt nooniend
 ```
 
 Certificate grant for scope `team`:

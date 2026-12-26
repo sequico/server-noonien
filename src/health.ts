@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "./canonical.js"
 import { type ExportMarker, readAllExportMarkers } from "./export-store.js"
 import { purgeMarkerStatuses } from "./forget.js"
 import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.js"
@@ -29,7 +30,7 @@ function latestVerifiedMarker(
     )
     .sort(
       (left, right) =>
-        Date.parse(right.time) - Date.parse(left.time) || left.node.localeCompare(right.node),
+        Date.parse(right.time) - Date.parse(left.time) || compareStrings(left.node, right.node),
     )[0]
 }
 

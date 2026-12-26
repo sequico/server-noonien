@@ -9,11 +9,10 @@ import type {
   ClearRecord,
   ConfirmationRecord,
   FoldState,
-  Stamp,
 } from "./fold.js"
 import { FoldState as FoldStateClass, settleTargetKey } from "./fold.js"
-import type { Operation } from "./operations.js"
-import { OperationSchema } from "./operations.js"
+import type { Operation, Stamp } from "./operations.js"
+import { observationContentKey, OperationSchema } from "./operations.js"
 
 /**
  * Version of the checkpoint payload. Bump whenever a phase adds or changes a
@@ -309,7 +308,7 @@ export function deserializeFold(raw: unknown): FoldState {
         ? {}
         : { expiresAt: optionalString(record, "expiresAt") }),
     }
-    const key = `${JSON.stringify(["observation-content", base.entityName, base.content])}`
+    const key = observationContentKey(base.entityName, base.content)
     state.annotations.set(key, value)
   }
   for (const [field, mapName] of [
@@ -326,7 +325,7 @@ export function deserializeFold(raw: unknown): FoldState {
         throw new Error(`corrupt checkpoint: invalid ${field}`)
       }
       const base = parseObservationRecordBase(record)
-      const obsKey = JSON.stringify(["observation-content", base.entityName, base.content])
+      const obsKey = observationContentKey(base.entityName, base.content)
       if (mapName === "confirmations") {
         state.confirmations.set(obsKey, base)
       } else if (mapName === "attachments") {

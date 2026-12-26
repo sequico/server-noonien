@@ -5,13 +5,26 @@
 import { cliActor, withAuthoringContext } from "./actor.js"
 import { canonicalJson, compareStrings, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
-import type { FoldState, Stamp } from "./graph/fold.js"
+import type { FoldState } from "./graph/fold.js"
 import { settleTargetKey } from "./graph/fold.js"
-import type { Operation, OperationDraft } from "./graph/operations.js"
-import { compareOperations, hlcOf, observationContentKey } from "./graph/operations.js"
+import type { Operation, OperationDraft, Stamp } from "./graph/operations.js"
+import {
+  compareOperations,
+  compareStamps,
+  namesIn,
+  observationContentKey,
+  relationKey,
+  stampOf,
+} from "./graph/operations.js"
 import { collectPurgeState, visibleOperations } from "./graph/purge.js"
 import type { Entity, KnowledgeGraph, Relation } from "./graph/types.js"
-import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
+import {
+  compareEntity,
+  compareRelation,
+  EntitySchema,
+  KnowledgeGraphSchema,
+  RelationSchema,
+} from "./graph/types.js"
 import { isIsoTimestamp, parseIsoTimestamp } from "./iso.js"
 import { copyShardSequences, mergeShardSequences, shardSequences } from "./shard-map.js"
 
@@ -130,18 +143,6 @@ export interface Snapshot {
   readonly foldDigest?: string
 }
 
-function compareEntity(a: Entity, b: Entity): number {
-  return compareStrings(a.name, b.name)
-}
-
-function compareRelation(a: Relation, b: Relation): number {
-  return (
-    compareStrings(a.from, b.from) ||
-    compareStrings(a.to, b.to) ||
-    compareStrings(a.relationType, b.relationType)
-  )
-}
-
 function sortRecords<T>(records: readonly T[]): T[] {
   return [...records].sort((left, right) =>
     compareStrings(JSON.stringify(left), JSON.stringify(right)),
@@ -168,13 +169,7 @@ export function snapshotMetadataFromState(state: FoldState): SnapshotMetadata {
     if (lastDelete === undefined) {
       return true
     }
-    return (
-      compareOrders(order, {
-        hlc: hlcOf(lastDelete),
-        node: lastDelete.node,
-        seq: lastDelete.seq,
-      }) > 0
-    )
+    return compareStamps(order, stampOf(lastDelete)) > 0
   }
   const annotations: SnapshotAnnotation[] = [...state.annotations.values()]
     .filter((record) => observationVisible(record.entityName, record.content, record.order))
@@ -723,16 +718,6 @@ function latestClear(
   return record === undefined ? undefined : { at: record.at, by: record.by }
 }
 
-function compareOrders(left: Stamp, right: Stamp): number {
-  if (left.hlc !== right.hlc) {
-    return left.hlc < right.hlc ? -1 : 1
-  }
-  if (left.node !== right.node) {
-    return left.node < right.node ? -1 : 1
-  }
-  return left.seq - right.seq
-}
-
 /** Whether a live metadata record is visible under the fold's delete/clear rules. */
 function liveMetadataVisible(
   state: FoldState,
@@ -741,18 +726,11 @@ function liveMetadataVisible(
   field: SnapshotClear["field"],
 ): boolean {
   const group = state.observations.get(obsKey)
-  if (group?.lastDelete !== undefined) {
-    const deleteOrder: Stamp = {
-      hlc: hlcOf(group.lastDelete),
-      node: group.lastDelete.node,
-      seq: group.lastDelete.seq,
-    }
-    if (compareOrders(order, deleteOrder) <= 0) {
-      return false
-    }
+  if (group?.lastDelete !== undefined && compareStamps(order, stampOf(group.lastDelete)) <= 0) {
+    return false
   }
   const clear = state.clears.get(`${obsKey}\u0000${field}`)
-  return clear === undefined || compareOrders(clear.order, order) <= 0
+  return clear === undefined || compareStamps(clear.order, order) <= 0
 }
 
 /** The slots of one observation content whose adds survive the latest content delete. */
@@ -824,16 +802,12 @@ export function planRestoreDrafts(
       }
     }
   }
-  const currentRelations = new Set(
-    current.relations.map((relation) =>
-      JSON.stringify([relation.from, relation.to, relation.relationType]),
-    ),
-  )
+  const currentRelations = new Set(current.relations.map(relationKey))
   for (const relation of snapshot.graph.relations) {
     if (!present.has(relation.from) || !present.has(relation.to)) {
       continue
     }
-    const key = JSON.stringify([relation.from, relation.to, relation.relationType])
+    const key = relationKey(relation)
     if (currentRelations.has(key)) {
       continue
     }
@@ -1159,32 +1133,13 @@ export function escapeJsonForExport(text: string): string {
   return result
 }
 
-function markdownEntitiesOf(op: Operation): string[] {
-  switch (op.type) {
-    case "entity.create":
-    case "entity.delete":
-      return [op.name]
-    case "observation.add":
-    case "observation.delete":
-    case "observation.annotate":
-    case "observation.confirm":
-    case "observation.metadata.clear":
-    case "observation.attachment":
-      return [op.entityName]
-    case "relation.add":
-    case "relation.delete":
-      return [op.from, op.to]
-    case "entity.alias":
-      return [op.alias, op.target]
-    case "entity.alias.remove":
-      return [op.alias]
-    case "conflict.settle":
-      return [op.target.entityName, op.target.from, op.target.to].filter(
-        (name): name is string => name !== undefined,
-      )
-    default:
-      return []
-  }
+function markdownOperationLine(op: Operation, indent: string): string {
+  return (
+    `${indent}${visibleText(op.ts)} ${visibleText(op.node)} ${visibleText(op.type)} ` +
+    `${visibleText(markdownOpDetail(op))}` +
+    (op.actor === undefined ? "" : ` actor=${visibleText(JSON.stringify(op.actor))}`) +
+    (op.session === undefined ? "" : ` session=${visibleText(op.session)}`)
+  )
 }
 
 function markdownOpDetail(op: Operation): string {
@@ -1318,14 +1273,10 @@ export function renderSnapshotMarkdown(
     }
     if (options.operations !== undefined) {
       const timeline = operations
-        .filter((op) => markdownEntitiesOf(op).includes(entity.name))
+        .filter((op) => namesIn(op).includes(entity.name))
         .sort(compareHistoryOperation)
       for (const op of timeline) {
-        lines.push(
-          `  - history ${visibleText(op.ts)} ${visibleText(op.node)} ${visibleText(op.type)} ${visibleText(markdownOpDetail(op))}` +
-            (op.actor === undefined ? "" : ` actor=${visibleText(JSON.stringify(op.actor))}`) +
-            (op.session === undefined ? "" : ` session=${visibleText(op.session)}`),
-        )
+        lines.push(`  - history ${markdownOperationLine(op, "")}`)
       }
     }
     lines.push("")
@@ -1383,11 +1334,7 @@ export function renderSnapshotMarkdown(
   if (options.operations !== undefined) {
     const ops = [...operations].sort(compareHistoryOperation)
     for (const op of ops) {
-      lines.push(
-        `- ${visibleText(op.ts)} ${visibleText(op.node)} ${visibleText(op.type)} ${visibleText(markdownOpDetail(op))}` +
-          (op.actor === undefined ? "" : ` actor=${visibleText(JSON.stringify(op.actor))}`) +
-          (op.session === undefined ? "" : ` session=${visibleText(op.session)}`),
-      )
+      lines.push(`- ${markdownOperationLine(op, "")}`)
     }
   }
   lines.push("")

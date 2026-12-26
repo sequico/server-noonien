@@ -34,7 +34,7 @@ import { resealPeerKnowledgeFiles } from "./gossip/knowledge.js"
 import { ReplicaStore } from "./gossip/replica.js"
 import { type ClientTls, HttpTransport } from "./gossip/transport.js"
 import { MemoryGraph } from "./graph/graph.js"
-import { compareOperations, type Operation } from "./graph/operations.js"
+import { compareOperations, namesIn, type Operation } from "./graph/operations.js"
 import {
   collectPurgeState,
   observationKeyToken,
@@ -1036,31 +1036,9 @@ function pruneLine({ shard, result }: PrunedImport): string {
     : `Pruned ${shard}: dropped ${result.dropped} shadowed operation(s).`
 }
 
-/** The maintenance CLI, run by the `noonien` entry point. */
+/** Whether an operation names the entity, for status --entity reachability. */
 function opTouchesEntity(op: Operation, name: string): boolean {
-  switch (op.type) {
-    case "entity.create":
-    case "entity.delete":
-      return op.name === name
-    case "observation.add":
-    case "observation.delete":
-    case "observation.annotate":
-    case "observation.confirm":
-    case "observation.metadata.clear":
-    case "observation.attachment":
-      return op.entityName === name
-    case "relation.add":
-    case "relation.delete":
-      return op.from === name || op.to === name
-    case "entity.alias":
-      return op.alias === name || op.target === name
-    case "entity.alias.remove":
-      return op.alias === name
-    case "conflict.settle":
-      return op.target.entityName === name || op.target.from === name || op.target.to === name
-    default:
-      return false
-  }
+  return namesIn(op).includes(name)
 }
 
 let activeCliSession: string | undefined

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "../canonical.js"
 import {
   assertObjectKey,
   assertShardName,
@@ -208,7 +209,7 @@ export class S3Backend implements SyncBackend {
         })
       }
     }
-    objects.sort((left, right) => left.key.localeCompare(right.key))
+    objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects
   }
 
@@ -247,7 +248,7 @@ export class S3Backend implements SyncBackend {
       }
       shards.push({ name, stat: { token: entry.version, size: entry.size } })
     }
-    return shards.sort((left, right) => left.name.localeCompare(right.name))
+    return shards.sort((left, right) => compareStrings(left.name, right.name))
   }
 
   async list(): Promise<string[]> {

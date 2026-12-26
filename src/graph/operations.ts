@@ -606,17 +606,64 @@ export function maxGeneration(ops: Iterable<Operation>): number {
   return generation
 }
 
+/** The envelope order of an operation or folded record, compared by (HLC, node, seq). */
+export interface Stamp {
+  readonly hlc: string
+  readonly node: string
+  readonly seq: number
+}
+
+/** The ordering stamp of an operation, or of an operation-shaped payload. */
+export function stampOf(op: Pick<Operation, "hlc" | "ts" | "node" | "seq">): Stamp {
+  return { hlc: hlcOf(op), node: op.node, seq: op.seq }
+}
+
+/** Compare two stamps in the same total order the fold uses. */
+export function compareStamps(left: Stamp, right: Stamp): number {
+  if (left.hlc !== right.hlc) {
+    return left.hlc < right.hlc ? -1 : 1
+  }
+  if (left.node !== right.node) {
+    return left.node < right.node ? -1 : 1
+  }
+  return left.seq - right.seq
+}
+
 /** Total last-writer-wins order: HLC (or the legacy timestamp), then node, then sequence. */
 export function compareOperations(a: Operation, b: Operation): number {
-  const aHlc = hlcOf(a)
-  const bHlc = hlcOf(b)
-  if (aHlc !== bHlc) {
-    return aHlc < bHlc ? -1 : 1
+  return compareStamps(stampOf(a), stampOf(b))
+}
+
+/** Every entity name an operation names: an entity, a content's owner, or both endpoints. */
+export function namesIn(op: Operation): string[] {
+  switch (op.type) {
+    case "entity.create":
+    case "entity.delete":
+      return [op.name]
+    case "observation.add":
+    case "observation.delete":
+    case "observation.annotate":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return [op.entityName]
+    case "relation.add":
+    case "relation.delete":
+      return [op.from, op.to]
+    case "conflict.settle":
+      return [op.target.entityName, op.target.from, op.target.to].filter(
+        (name): name is string => name !== undefined,
+      )
+    case "entity.alias":
+      return [op.alias, op.target]
+    case "entity.alias.remove":
+      return [op.alias]
+    case "purge.marker":
+    case "purge.redacted":
+    case "purge.ack":
+    case "shard.compact":
+      return []
   }
-  if (a.node !== b.node) {
-    return a.node < b.node ? -1 : 1
-  }
-  return a.seq - b.seq
 }
 
 /** The stamp an operation is ordered by: its HLC, or its ts for a legacy op. */

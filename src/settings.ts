@@ -5,6 +5,7 @@
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
+import { parseBooleanToken } from "./env.js"
 import { describe } from "./errors.js"
 import { expandPath, homeDirectory } from "./paths.js"
 
@@ -757,14 +758,11 @@ function readConfigFile(path: string, status: CachedStat): ParsedConfig {
 }
 
 function parseBoolValue(path: string, raw: string): boolean {
-  const trimmed = raw.trim().toLowerCase()
-  if (trimmed === "true" || trimmed === "1" || trimmed === "yes" || trimmed === "on") {
-    return true
+  const parsed = parseBooleanToken(raw)
+  if (parsed === undefined) {
+    throw new Error(`configuration field ${path} must be a boolean, got ${JSON.stringify(raw)}`)
   }
-  if (trimmed === "false" || trimmed === "0" || trimmed === "no" || trimmed === "off") {
-    return false
-  }
-  throw new Error(`configuration field ${path} must be a boolean, got ${JSON.stringify(raw)}`)
+  return parsed
 }
 
 function parseScalarValue(path: string, kind: ConfigKind, raw: string): unknown {

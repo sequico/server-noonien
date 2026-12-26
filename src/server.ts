@@ -14,6 +14,7 @@ import {
   type MemoryGraph,
   PreconditionFailedError,
 } from "./graph/graph.js"
+import { relationKey } from "./graph/operations.js"
 import type { Entity, KnowledgeGraph } from "./graph/types.js"
 import {
   CallRateLimiter,
@@ -280,15 +281,6 @@ function skippedEntitiesNotice(skipped: readonly string[]): string {
   )
 }
 
-/** Collision-free key of one relation, matching the graph's own relation key. */
-function relationKeyOf(relation: {
-  readonly from: string
-  readonly to: string
-  readonly relationType: string
-}): string {
-  return JSON.stringify([relation.from, relation.to, relation.relationType])
-}
-
 /** Distinct relations a delete_relations request names, like upstream 2.2.4. */
 function countDistinctRelations(
   relations: readonly {
@@ -297,7 +289,7 @@ function countDistinctRelations(
     readonly relationType: string
   }[],
 ): number {
-  return new Set(relations.map(relationKeyOf)).size
+  return new Set(relations.map(relationKey)).size
 }
 
 /** Distinct (entityName, observation) pairs a delete_observations request names. */
@@ -326,12 +318,12 @@ function skippedRelations(
 ): { from: string; to: string; relationType: string }[] {
   const remaining = new Map<string, number>()
   for (const relation of created) {
-    const key = JSON.stringify([relation.from, relation.to, relation.relationType])
+    const key = relationKey(relation)
     remaining.set(key, (remaining.get(key) ?? 0) + 1)
   }
   const skipped: { from: string; to: string; relationType: string }[] = []
   for (const relation of requested) {
-    const key = JSON.stringify([relation.from, relation.to, relation.relationType])
+    const key = relationKey(relation)
     const count = remaining.get(key) ?? 0
     if (count > 0) {
       remaining.set(key, count - 1)

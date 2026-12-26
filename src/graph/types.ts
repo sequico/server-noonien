@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { z } from "zod"
+import { compareStrings } from "../canonical.js"
 
 /**
  * The knowledge-graph data model. It is byte-for-byte the model of the official
@@ -30,3 +31,17 @@ export const KnowledgeGraphSchema = z.object({
 export type Entity = z.infer<typeof EntitySchema>
 export type Relation = z.infer<typeof RelationSchema>
 export type KnowledgeGraph = z.infer<typeof KnowledgeGraphSchema>
+
+/** Deterministic entity order by name. */
+export function compareEntity(left: Entity, right: Entity): number {
+  return compareStrings(left.name, right.name)
+}
+
+/** Deterministic relation order by endpoints, then type. */
+export function compareRelation(left: Relation, right: Relation): number {
+  return (
+    compareStrings(left.from, right.from) ||
+    compareStrings(left.to, right.to) ||
+    compareStrings(left.relationType, right.relationType)
+  )
+}

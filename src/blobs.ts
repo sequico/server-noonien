@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { sha256Hex } from "./canonical.js"
+import { compareStrings, sha256Hex } from "./canonical.js"
 import { parseCommaList } from "./env.js"
 import type { FoldState } from "./graph/fold.js"
 import { blobKey, blobMetaKey, writeJsonObject } from "./layout.js"
@@ -187,7 +187,7 @@ export class BlobStore {
         result.push(meta)
       }
     }
-    return result.sort((left, right) => left.hash.localeCompare(right.hash))
+    return result.sort((left, right) => compareStrings(left.hash, right.hash))
   }
 
   /**

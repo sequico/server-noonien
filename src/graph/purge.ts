@@ -4,23 +4,9 @@
 
 import { sha256Hex } from "../canonical.js"
 import { copyShardSequences, mergeShardSequences } from "../shard-map.js"
-import type { PurgeAckRecord, PurgeMarkerRecord, Stamp } from "./fold.js"
-import { compareOperations, hlcOf, type Operation } from "./operations.js"
+import type { PurgeAckRecord, PurgeMarkerRecord } from "./fold.js"
+import { compareOperations, compareStamps, type Operation, stampOf } from "./operations.js"
 import { completeTransactionOperations, reconcileTransactionTags } from "./transactions.js"
-
-function stampOfOperation(op: Operation): Stamp {
-  return { hlc: hlcOf(op), node: op.node, seq: op.seq }
-}
-
-function compareStamps(left: Stamp, right: Stamp): number {
-  if (left.hlc !== right.hlc) {
-    return left.hlc < right.hlc ? -1 : 1
-  }
-  if (left.node !== right.node) {
-    return left.node < right.node ? -1 : 1
-  }
-  return left.seq - right.seq
-}
 
 export type PurgeDigestKind = "entityName" | "observation" | "content" | "key" | "relationKey"
 
@@ -263,7 +249,7 @@ export function collectPurgeState(ops: readonly Operation[]): PurgeState {
   const acks = new Map<string, PurgeAckRecord>()
   for (const op of ops) {
     if (op.type === "purge.marker") {
-      const order = stampOfOperation(op)
+      const order = stampOf(op)
       const existing = markers.get(op.markerId)
       if (existing === undefined || compareStamps(order, existing.order) > 0) {
         markers.set(op.markerId, {
@@ -280,7 +266,7 @@ export function collectPurgeState(ops: readonly Operation[]): PurgeState {
       const existing = acks.get(key)
       if (existing === undefined) {
         acks.set(key, {
-          order: stampOfOperation(op),
+          order: stampOf(op),
           at: op.at ?? op.ts,
           by: op.by ?? op.node,
           markerId: op.markerId,
@@ -291,14 +277,12 @@ export function collectPurgeState(ops: readonly Operation[]): PurgeState {
       } else {
         const shards = mergeShardSequences(existing.shards, op.shards)
         const blobs = [...new Set([...existing.blobs, ...(op.blobs ?? [])])].sort()
-        const newer = compareStamps(stampOfOperation(op), existing.order) > 0
+        const newer = compareStamps(stampOf(op), existing.order) > 0
         acks.set(key, {
           ...existing,
           shards,
           blobs,
-          ...(newer
-            ? { order: stampOfOperation(op), at: op.at ?? op.ts, by: op.by ?? op.node }
-            : {}),
+          ...(newer ? { order: stampOf(op), at: op.at ?? op.ts, by: op.by ?? op.node } : {}),
         })
       }
     }

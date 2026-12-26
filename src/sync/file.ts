@@ -15,7 +15,7 @@ import {
   unlink,
 } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { sha256Hex } from "../canonical.js"
+import { compareStrings, sha256Hex } from "../canonical.js"
 import { isNotFound } from "../errors.js"
 import {
   createHolderFile,
@@ -318,7 +318,7 @@ export class FileBackend implements SyncBackend {
       }
     }
     await walk(this.directory, "")
-    objects.sort((left, right) => left.key.localeCompare(right.key))
+    objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects
   }
 

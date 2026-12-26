@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto"
 import { currentAuthoringContext, type OperationActor } from "../actor.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
-import { canonicalDigest } from "../canonical.js"
+import { canonicalDigest, compareStrings } from "../canonical.js"
 import { describe, warn } from "../diagnostics.js"
 import { isIsoTimestamp, parseIsoTimestamp } from "../iso.js"
 import type { Metrics } from "../metrics.js"
@@ -24,16 +24,18 @@ import {
 import { encodeOperation } from "./codec.js"
 import type { FoldState, MetadataView, ObservationMetadataView } from "./fold.js"
 import { foldOperations, foldOperationsAt, foldState } from "./fold.js"
-import type { IdempotencyRecord, Operation, OperationDraft } from "./operations.js"
+import type { IdempotencyRecord, Operation, OperationDraft, Stamp } from "./operations.js"
 import {
   compareOperations,
+  compareStamps,
   describeElement,
   elementGroup,
-  hlcOf,
   hlcPhysicalMs,
   isGraphOperation,
+  namesIn,
   observationContentKey,
   relationKey,
+  stampOf,
 } from "./operations.js"
 import { observationKeyToken, visibleOperations } from "./purge.js"
 import {
@@ -45,7 +47,7 @@ import {
   observationSnippet,
 } from "./search.js"
 import { idempotencyCarriers, idempotencyRecordKey } from "./transactions.js"
-import type { Entity, KnowledgeGraph, Relation } from "./types.js"
+import { compareRelation, type Entity, type KnowledgeGraph, type Relation } from "./types.js"
 
 export interface ObservationInput {
   readonly entityName: string
@@ -2119,7 +2121,7 @@ export class MemoryGraph {
             newestOp = op
           }
         }
-        if (newestOp !== undefined && compareStamps(settle.order, stampOfGraphOp(newestOp)) <= 0) {
+        if (newestOp !== undefined && compareStamps(settle.order, stampOf(newestOp)) <= 0) {
           return true
         }
         // The settled value must still match the fold to keep the element quiet.
@@ -2412,7 +2414,7 @@ export class MemoryGraph {
         })
       }
     }
-    return result.sort((left, right) => left.alias.localeCompare(right.alias))
+    return result.sort((left, right) => compareStrings(left.alias, right.alias))
   }
 
   /** Build the versioned snapshot of the current folded graph and metadata (F15). */
@@ -2669,10 +2671,7 @@ export class MemoryGraph {
       }
       const relationByKey = new Map<string, Relation>()
       for (const relation of [...graph.relations, ...historical.relations]) {
-        relationByKey.set(
-          JSON.stringify([relation.from, relation.to, relation.relationType]),
-          relation,
-        )
+        relationByKey.set(relationKey(relation), relation)
       }
       graph = { entities: mergedEntities, relations: [...relationByKey.values()] }
     }
@@ -2890,12 +2889,7 @@ export class MemoryGraph {
       }
     }
     const relationMap = (relations: readonly Relation[]): Map<string, Relation> =>
-      new Map(
-        relations.map((relation) => [
-          JSON.stringify([relation.from, relation.to, relation.relationType]),
-          relation,
-        ]),
-      )
+      new Map(relations.map((relation) => [relationKey(relation), relation]))
     const beforeRelations = relationMap(before.relations)
     const afterRelations = relationMap(after.relations)
     const addedRelations = [...afterRelations.entries()]
@@ -2914,8 +2908,8 @@ export class MemoryGraph {
         changed: changed.sort((left, right) => byName(left.after, right.after)),
       },
       relations: {
-        added: addedRelations.sort(compareRelations),
-        removed: removedRelations.sort(compareRelations),
+        added: addedRelations.sort(compareRelation),
+        removed: removedRelations.sort(compareRelation),
       },
     }
   }
@@ -3149,10 +3143,10 @@ export class MemoryGraph {
     }
     items.sort(
       (left, right) =>
-        left.kind.localeCompare(right.kind) ||
-        (left.entityName ?? "").localeCompare(right.entityName ?? "") ||
-        (left.content ?? "").localeCompare(right.content ?? "") ||
-        (left.element ?? "").localeCompare(right.element ?? ""),
+        compareStrings(left.kind, right.kind) ||
+        compareStrings(left.entityName ?? "", right.entityName ?? "") ||
+        compareStrings(left.content ?? "", right.content ?? "") ||
+        compareStrings(left.element ?? "", right.element ?? ""),
     )
     return { days, items }
   }
@@ -3176,7 +3170,7 @@ export class MemoryGraph {
       .filter((entity) => (newest.get(entity.name) ?? "") < cutoff)
       .sort(
         (left, right) =>
-          (newest.get(left.name) ?? "").localeCompare(newest.get(right.name) ?? "") ||
+          compareStrings(newest.get(left.name) ?? "", newest.get(right.name) ?? "") ||
           compareNames(left, right),
       )
       .map((entity) => entity.name)
@@ -3191,7 +3185,7 @@ export class MemoryGraph {
         .map(([entityType, entities]) => ({ entityType, entities }))
         .sort(
           (left, right) =>
-            right.entities - left.entities || left.entityType.localeCompare(right.entityType),
+            right.entities - left.entities || compareStrings(left.entityType, right.entityType),
         ),
       largest: [...graph.entities]
         .sort(
@@ -3320,23 +3314,6 @@ export class MemoryGraph {
   }
 }
 
-function stampOfGraphOp(op: Operation): { hlc: string; node: string; seq: number } {
-  return { hlc: hlcOf(op), node: op.node, seq: op.seq }
-}
-
-function compareStamps(
-  left: { hlc: string; node: string; seq: number },
-  right: { hlc: string; node: string; seq: number },
-): number {
-  if (left.hlc !== right.hlc) {
-    return left.hlc < right.hlc ? -1 : 1
-  }
-  if (left.node !== right.node) {
-    return left.node < right.node ? -1 : 1
-  }
-  return left.seq - right.seq
-}
-
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: alias chain walks with cycle, dangling and tombstone checks
 function aliasInfoFrom(
   ops: readonly Operation[],
@@ -3350,12 +3327,12 @@ function aliasInfoFrom(
   readonly present: boolean
 } {
   const present = new Set(state.graph().entities.map((entity) => entity.name))
-  const latestEntityOp = new Map<string, ReturnType<typeof stampOfGraphOp>>()
+  const latestEntityOp = new Map<string, Stamp>()
   for (const op of ops) {
     if (op.type !== "entity.create" && op.type !== "entity.delete") {
       continue
     }
-    const stamp = stampOfGraphOp(op)
+    const stamp = stampOf(op)
     const current = latestEntityOp.get(op.name)
     if (current === undefined || compareStamps(stamp, current) > 0) {
       latestEntityOp.set(op.name, stamp)
@@ -3367,7 +3344,7 @@ function aliasInfoFrom(
     | {
         readonly target?: string | undefined
         readonly removed: boolean
-        readonly order: ReturnType<typeof stampOfGraphOp>
+        readonly order: Stamp
       }
     | undefined => {
     const record = state.aliases.get(alias)
@@ -3794,55 +3771,10 @@ function compareNames(
   left: string | { readonly name: string },
   right: string | { readonly name: string },
 ): number {
-  const a = typeof left === "string" ? left : left.name
-  const b = typeof right === "string" ? right : right.name
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-/** Deterministic relation order by endpoints, then type. */
-function compareRelations(left: Relation, right: Relation): number {
-  if (left.from !== right.from) {
-    return left.from < right.from ? -1 : 1
-  }
-  if (left.to !== right.to) {
-    return left.to < right.to ? -1 : 1
-  }
-  if (left.relationType !== right.relationType) {
-    return left.relationType < right.relationType ? -1 : 1
-  }
-  return 0
-}
-
-/** Every entity name an operation names: an entity, a content's owner, or both endpoints. */
-function namesIn(op: Operation): string[] {
-  switch (op.type) {
-    case "entity.create":
-    case "entity.delete":
-      return [op.name]
-    case "observation.add":
-    case "observation.delete":
-    case "observation.annotate":
-    case "observation.confirm":
-    case "observation.metadata.clear":
-    case "observation.attachment":
-      return [op.entityName]
-    case "relation.add":
-    case "relation.delete":
-      return [op.from, op.to]
-    case "conflict.settle":
-      return [op.target.entityName, op.target.from, op.target.to].filter(
-        (name): name is string => name !== undefined,
-      )
-    case "entity.alias":
-      return [op.alias, op.target]
-    case "entity.alias.remove":
-      return [op.alias]
-    case "purge.marker":
-    case "purge.redacted":
-    case "purge.ack":
-    case "shard.compact":
-      return []
-  }
+  return compareStrings(
+    typeof left === "string" ? left : left.name,
+    typeof right === "string" ? right : right.name,
+  )
 }
 
 /** What the operation wrote, as a value an agent can read beside its node and stamp. */

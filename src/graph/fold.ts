@@ -3,17 +3,26 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { copyShardSequences, mergeShardSequences } from "../shard-map.js"
-import type { IdempotencyRecord, Operation } from "./operations.js"
+import type { IdempotencyRecord, Operation, Stamp } from "./operations.js"
 import {
   compareOperations,
-  hlcOf,
+  compareStamps,
+  elementKey,
+  entityRef,
   hlcPhysicalMs,
   observationContentKey,
   relationKey,
+  stampOf,
 } from "./operations.js"
 import { collectPurgeState, isOperationPurged, type PurgeState } from "./purge.js"
 import { completeTransactionOperations, idempotencyRecordKey } from "./transactions.js"
-import type { Entity, KnowledgeGraph, Relation } from "./types.js"
+import {
+  compareEntity,
+  compareRelation,
+  type Entity,
+  type KnowledgeGraph,
+  type Relation,
+} from "./types.js"
 
 export interface Winner {
   readonly op: Operation
@@ -32,27 +41,6 @@ export interface ObservationGroup {
   readonly content: string
   readonly adds: Map<number, Operation>
   lastDelete: Operation | undefined
-}
-
-/** The envelope order of a folded record, compared exactly like operations. */
-export interface Stamp {
-  readonly hlc: string
-  readonly node: string
-  readonly seq: number
-}
-
-function stampOf(op: Operation): Stamp {
-  return { hlc: hlcOf(op), node: op.node, seq: op.seq }
-}
-
-function compareStamps(left: Stamp, right: Stamp): number {
-  if (left.hlc !== right.hlc) {
-    return left.hlc < right.hlc ? -1 : 1
-  }
-  if (left.node !== right.node) {
-    return left.node < right.node ? -1 : 1
-  }
-  return left.seq - right.seq
 }
 
 interface OrderedRecord {
@@ -409,7 +397,7 @@ export class FoldState {
     const byName = presentEntities(this.entities)
     attachObservations(this.observations, byName)
     this.graphCache = {
-      entities: [...byName.values()].sort(compareEntities),
+      entities: [...byName.values()].sort(compareEntity),
       relations: presentRelations(this.relations, byName),
     }
     return this.graphCache
@@ -531,7 +519,7 @@ export function settleTargetKey(target: {
     return observationContentKey(target.entityName, target.content)
   }
   if (target.entityName !== undefined) {
-    return JSON.stringify(["entity", target.entityName])
+    return elementKey(entityRef(target.entityName))
   }
   if (target.from !== undefined && target.to !== undefined && target.relationType !== undefined) {
     return relationKey({
@@ -646,7 +634,7 @@ function presentRelations(relations: Map<string, Winner>, byName: Map<string, En
       }
     }
   }
-  present.sort(compareRelations)
+  present.sort(compareRelation)
   return present
 }
 
@@ -701,21 +689,4 @@ export function foldOperations(ops: Iterable<Operation>): KnowledgeGraph {
  */
 export function foldOperationsAt(ops: Iterable<Operation>, boundMs: number): KnowledgeGraph {
   return foldState(ops, { cutMs: boundMs }).graph()
-}
-
-function compareEntities(a: Entity, b: Entity): number {
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-}
-
-function compareRelations(a: Relation, b: Relation): number {
-  if (a.from !== b.from) {
-    return a.from < b.from ? -1 : 1
-  }
-  if (a.to !== b.to) {
-    return a.to < b.to ? -1 : 1
-  }
-  if (a.relationType !== b.relationType) {
-    return a.relationType < b.relationType ? -1 : 1
-  }
-  return 0
 }

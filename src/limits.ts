@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { parseInteger } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 
 /** F19 per-call limits and content hygiene configuration. */
@@ -34,23 +35,6 @@ function isForbiddenHygieneCodePoint(codePoint: number): boolean {
   )
 }
 
-function integerFromEnv(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-): number {
-  const raw = env[name]?.trim()
-  if (raw === undefined || raw === "") {
-    return fallback
-  }
-  const value = Number(raw)
-  if (!Number.isInteger(value) || value < minimum) {
-    throw new Error(`${name} must be an integer >= ${minimum}, got ${JSON.stringify(raw)}`)
-  }
-  return value
-}
-
 export function serverLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): ServerLimits {
   const env = effectiveEnv(source)
   const hygieneRaw = env["NOONIEN_HYGIENE"]?.trim()
@@ -65,16 +49,54 @@ export function serverLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): Se
     )
   }
   return {
-    maxPayloadBytes: integerFromEnv(env, "NOONIEN_LIMIT_PAYLOAD_BYTES", 4 * 1024 * 1024, 1),
-    maxBatchEntries: integerFromEnv(env, "NOONIEN_LIMIT_BATCH", 10_000, 1),
-    maxObservationLength: integerFromEnv(env, "NOONIEN_LIMIT_OBSERVATION", 1_000_000, 1),
-    maxEntities: integerFromEnv(env, "NOONIEN_LIMIT_ENTITIES", 1_000_000, 0),
-    maxObservations: integerFromEnv(env, "NOONIEN_LIMIT_OBSERVATIONS", 10_000_000, 0),
-    maxResponseBytes: integerFromEnv(env, "NOONIEN_LIMIT_RESPONSE_BYTES", 16 * 1024 * 1024, 1),
-    maxToolInputElements: integerFromEnv(env, "NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS", 100_000, 1),
-    maxCallsPerSecond: integerFromEnv(env, "NOONIEN_LIMIT_CALLS_PER_SECOND", 1000, 1),
-    maxConcurrentCalls: integerFromEnv(env, "NOONIEN_LIMIT_CONCURRENT", 64, 1),
-    requestTimeoutMs: integerFromEnv(env, "NOONIEN_REQUEST_TIMEOUT_MS", 120_000, 1),
+    maxPayloadBytes: parseInteger(
+      env["NOONIEN_LIMIT_PAYLOAD_BYTES"],
+      4 * 1024 * 1024,
+      "NOONIEN_LIMIT_PAYLOAD_BYTES",
+    ),
+    maxBatchEntries: parseInteger(env["NOONIEN_LIMIT_BATCH"], 10_000, "NOONIEN_LIMIT_BATCH"),
+    maxObservationLength: parseInteger(
+      env["NOONIEN_LIMIT_OBSERVATION"],
+      1_000_000,
+      "NOONIEN_LIMIT_OBSERVATION",
+    ),
+    maxEntities: parseInteger(
+      env["NOONIEN_LIMIT_ENTITIES"],
+      1_000_000,
+      "NOONIEN_LIMIT_ENTITIES",
+      0,
+    ),
+    maxObservations: parseInteger(
+      env["NOONIEN_LIMIT_OBSERVATIONS"],
+      10_000_000,
+      "NOONIEN_LIMIT_OBSERVATIONS",
+      0,
+    ),
+    maxResponseBytes: parseInteger(
+      env["NOONIEN_LIMIT_RESPONSE_BYTES"],
+      16 * 1024 * 1024,
+      "NOONIEN_LIMIT_RESPONSE_BYTES",
+    ),
+    maxToolInputElements: parseInteger(
+      env["NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS"],
+      100_000,
+      "NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS",
+    ),
+    maxCallsPerSecond: parseInteger(
+      env["NOONIEN_LIMIT_CALLS_PER_SECOND"],
+      1000,
+      "NOONIEN_LIMIT_CALLS_PER_SECOND",
+    ),
+    maxConcurrentCalls: parseInteger(
+      env["NOONIEN_LIMIT_CONCURRENT"],
+      64,
+      "NOONIEN_LIMIT_CONCURRENT",
+    ),
+    requestTimeoutMs: parseInteger(
+      env["NOONIEN_REQUEST_TIMEOUT_MS"],
+      120_000,
+      "NOONIEN_REQUEST_TIMEOUT_MS",
+    ),
     hygiene: hygieneRaw === "strict" ? "strict" : "permissive",
   }
 }
@@ -236,11 +258,7 @@ export function checkToolCallLimits(
     if (typeof content !== "string") {
       return
     }
-    if (
-      usage?.observationsByEntity !== undefined &&
-      typeof entityName === "string" &&
-      typeof content === "string"
-    ) {
+    if (usage?.observationsByEntity !== undefined && typeof entityName === "string") {
       const existing = usage.observationsByEntity.get(entityName)
       if (existing?.has(content) === true) {
         return

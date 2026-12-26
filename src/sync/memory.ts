@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "../canonical.js"
 import {
   assertObjectKey,
   assertShardName,
@@ -197,7 +198,7 @@ export class MemoryBackend implements SyncBackend {
         modifiedAt: this.root.modified.get(full) ?? 0,
       })
     }
-    objects.sort((left, right) => left.key.localeCompare(right.key))
+    objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects
   }
 }

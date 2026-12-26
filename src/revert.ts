@@ -2,10 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { compareStrings } from "./canonical.js"
 import { type FoldState, foldState, type ObservationMetadataView } from "./graph/fold.js"
 import { type MemoryGraph, PreconditionFailedError, type PreconditionSpec } from "./graph/graph.js"
 import {
   compareOperations,
+  isGraphOperation,
+  namesIn,
   type Operation,
   type OperationDraft,
   observationContentKey,
@@ -37,19 +40,7 @@ function relationTouches(relation: Relation, name: string): boolean {
 }
 
 function operationTouchesEntity(op: Operation, name: string): boolean {
-  switch (op.type) {
-    case "entity.create":
-    case "entity.delete":
-      return op.name === name
-    case "observation.add":
-    case "observation.delete":
-      return op.entityName === name
-    case "relation.add":
-    case "relation.delete":
-      return op.from === name || op.to === name
-    default:
-      return false
-  }
+  return isGraphOperation(op) && namesIn(op).includes(name)
 }
 
 function annotationOf(entry: ObservationMetadataView | undefined): string {
@@ -68,7 +59,7 @@ function attachmentsOf(entry: ObservationMetadataView | undefined): string {
         mime: attachment.mime,
         ...(attachment.name === undefined ? {} : { name: attachment.name }),
       }))
-      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+      .sort((left, right) => compareStrings(JSON.stringify(left), JSON.stringify(right))),
   )
 }
 

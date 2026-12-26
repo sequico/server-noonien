@@ -6,7 +6,12 @@ import type { McpServer, ReadResourceResult } from "@modelcontextprotocol/server
 import { ResourceTemplate } from "@modelcontextprotocol/server"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
 import type { MemoryGraph } from "./graph/graph.js"
-import { compareOperations, hlcPhysicalMs, type Operation } from "./graph/operations.js"
+import {
+  compareOperations,
+  hlcPhysicalMs,
+  observationContentKey,
+  type Operation,
+} from "./graph/operations.js"
 import { visibleOperations } from "./graph/purge.js"
 import { GUIDE_MARKDOWN } from "./guide.js"
 import { healthFor } from "./health.js"
@@ -40,7 +45,7 @@ function collectGraphActors(ops: readonly Operation[]): {
     }
   }
   const considerObservation = (entityName: string, content: string, op: Operation): void => {
-    const key = JSON.stringify([entityName, content])
+    const key = observationContentKey(entityName, content)
     const current = observationNewest.get(key)
     if (current === undefined || compareOperations(op, current.op) > 0) {
       observationNewest.set(key, { entityName, content, op })
@@ -458,7 +463,7 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
         const versions = graph.graphVersionsOfOperations(visibleOps)
         const actors = collectGraphActors(visibleOps)
         const observationVersion = (name: string, content: string): string | undefined =>
-          versions.observations.get(JSON.stringify(["observation-content", name, content]))
+          versions.observations.get(observationContentKey(name, content))
         const plain = Object.create(null) as Record<string, Record<string, unknown>>
         for (const entity of graphValue.entities) {
           const byContent = metadata.observations.get(entity.name)

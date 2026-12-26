@@ -85,12 +85,32 @@ export interface LayoutKey {
   readonly rest: string
 }
 
+function assertStateLayout(key: string, segments: readonly string[]): void {
+  if (segments.length < 3 || !isSafeNodeId(segments[1] ?? "")) {
+    throw new Error(`malformed state layout: ${JSON.stringify(key)}`)
+  }
+}
+
+function assertNamedLayout(key: string, segments: readonly string[], label: string): void {
+  if (segments.length < 2 || segments[1] === undefined || segments[1] === "") {
+    throw new Error(`malformed ${label} layout: ${JSON.stringify(key)}`)
+  }
+}
+
+const LAYOUT_VALIDATORS: Readonly<
+  Record<LayoutPrefix, (key: string, segments: readonly string[]) => void>
+> = {
+  state: assertStateLayout,
+  config: (key, segments) => assertNamedLayout(key, segments, "config"),
+  blobs: (key, segments) => assertNamedLayout(key, segments, "blob"),
+  quarantine: (key, segments) => assertNamedLayout(key, segments, "quarantine"),
+}
+
 /**
  * The one layout/object-key validator for `state/`, `config/`, `blobs/` and
  * `quarantine/`: safe segments from the backend contract plus the namespace shape
  * rules every consumer (upgrade, backup, doctor, backend checks) shares.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one validator checks each store namespace shape
 export function assertLayoutKey(key: string): LayoutKey {
   assertObjectKey(key)
   const segments = key.split("/")
@@ -98,22 +118,9 @@ export function assertLayoutKey(key: string): LayoutKey {
   if (prefix === undefined || !(LAYOUT_PREFIXES as readonly string[]).includes(prefix)) {
     throw new Error(`object key is outside the store layout: ${JSON.stringify(key)}`)
   }
-  if (prefix === "state") {
-    if (segments.length < 3 || !isSafeNodeId(segments[1] ?? "")) {
-      throw new Error(`malformed state layout: ${JSON.stringify(key)}`)
-    }
-  } else if (prefix === "config") {
-    if (segments.length < 2 || segments[1] === undefined || segments[1] === "") {
-      throw new Error(`malformed config layout: ${JSON.stringify(key)}`)
-    }
-  } else if (prefix === "blobs") {
-    if (segments.length < 2 || segments[1] === undefined || segments[1] === "") {
-      throw new Error(`malformed blob layout: ${JSON.stringify(key)}`)
-    }
-  } else if (segments.length < 2 || segments[1] === undefined || segments[1] === "") {
-    throw new Error(`malformed quarantine layout: ${JSON.stringify(key)}`)
-  }
-  return { key, prefix: prefix as LayoutPrefix, rest: segments.slice(1).join("/") }
+  const layoutPrefix = prefix as LayoutPrefix
+  LAYOUT_VALIDATORS[layoutPrefix](key, segments)
+  return { key, prefix: layoutPrefix, rest: segments.slice(1).join("/") }
 }
 
 /** Read one validated scope configuration object with its bytes and content hash. */

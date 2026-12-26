@@ -123,8 +123,46 @@ function authoredOpsInWindow(
   return ops.filter((op) => own.has(op.node) && Date.parse(op.ts) >= since).length
 }
 
+type QuotaMeasure = "entities" | "relations" | "observations" | "bytes" | "opsWindow"
+
+type SoftQuotaMeasure = "entities" | "relations" | "observations" | "bytes"
+
+function compareQuotaLimit(
+  name: QuotaMeasure,
+  current: number,
+  limit: number | undefined,
+  remaining: Record<string, number | undefined>,
+  overQuota: string[],
+  warnings: string[],
+): void {
+  if (limit === undefined) {
+    return
+  }
+  remaining[name] = Math.max(limit - current, 0)
+  if (current > limit) {
+    overQuota.push(`${name} ${current} exceeds limit ${limit}`)
+  }
+  if (current === limit) {
+    warnings.push(`${name} is at its limit ${limit}`)
+  }
+}
+
+function collectSoftWarnings(
+  soft: NonNullable<QuotaConfig["softWarnings"]>,
+  measures: Readonly<Record<SoftQuotaMeasure, number>>,
+): string[] {
+  const warnings: string[] = []
+  for (const name of ["entities", "relations", "observations", "bytes"] as const) {
+    const limit = soft[name]
+    const current = measures[name]
+    if (limit !== undefined && current >= limit) {
+      warnings.push(`${name} ${current} above soft warning ${limit}`)
+    }
+  }
+  return warnings
+}
+
 /** Current scope usage against `config/quotas.json` (F30). */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: quota usage measures each configured quota dimension
 export async function quotaUsage(
   graph: MemoryGraph,
   options: { readonly now?: Date; readonly view?: GraphView | undefined } = {},
@@ -146,41 +184,21 @@ export async function quotaUsage(
   const remaining: Record<string, number | undefined> = {}
   const overQuota: string[] = []
   const warnings: string[] = []
-  const compare = (
-    name: "entities" | "relations" | "observations" | "bytes" | "opsWindow",
-    current: number,
-    limit: number | undefined,
-  ): void => {
-    if (limit === undefined) {
-      return
-    }
-    remaining[name] = Math.max(limit - current, 0)
-    if (current > limit) {
-      overQuota.push(`${name} ${current} exceeds limit ${limit}`)
-    }
-    if (current === limit) {
-      warnings.push(`${name} is at its limit ${limit}`)
-    }
-  }
-  compare("entities", entities, limits.maxEntities)
-  compare("relations", relations, limits.maxRelations)
-  compare("observations", observations, limits.maxObservations)
-  compare("bytes", bytes, limits.maxBytes)
-  compare("opsWindow", opsWindow, limits.maxOpsPerWindow)
+  compareQuotaLimit("entities", entities, limits.maxEntities, remaining, overQuota, warnings)
+  compareQuotaLimit("relations", relations, limits.maxRelations, remaining, overQuota, warnings)
+  compareQuotaLimit(
+    "observations",
+    observations,
+    limits.maxObservations,
+    remaining,
+    overQuota,
+    warnings,
+  )
+  compareQuotaLimit("bytes", bytes, limits.maxBytes, remaining, overQuota, warnings)
+  compareQuotaLimit("opsWindow", opsWindow, limits.maxOpsPerWindow, remaining, overQuota, warnings)
   const soft = limits.softWarnings
   if (soft !== undefined) {
-    if (soft.entities !== undefined && entities >= soft.entities) {
-      warnings.push(`entities ${entities} above soft warning ${soft.entities}`)
-    }
-    if (soft.relations !== undefined && relations >= soft.relations) {
-      warnings.push(`relations ${relations} above soft warning ${soft.relations}`)
-    }
-    if (soft.observations !== undefined && observations >= soft.observations) {
-      warnings.push(`observations ${observations} above soft warning ${soft.observations}`)
-    }
-    if (soft.bytes !== undefined && bytes >= soft.bytes) {
-      warnings.push(`bytes ${bytes} above soft warning ${soft.bytes}`)
-    }
+    warnings.push(...collectSoftWarnings(soft, { entities, relations, observations, bytes }))
   }
   return {
     scope: graph.scope,

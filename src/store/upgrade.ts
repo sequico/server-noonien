@@ -11,7 +11,13 @@ import { assertLayoutKey, DEFAULT_SCOPE } from "../layout.js"
 import { scopeDirectory } from "../paths.js"
 import { loadSealingKey, SealedBackend } from "../sealing.js"
 import { configFilePath, DEFAULT_CONFIG_TEMPLATE, effectiveEnv } from "../settings.js"
-import { assertShardName, ObjectChangedError, SHARD_EXTENSION } from "../sync/backend.js"
+import {
+  assertShardName,
+  ObjectChangedError,
+  type ObjectInfo,
+  SHARD_EXTENSION,
+  type SyncBackend,
+} from "../sync/backend.js"
 import { acquireStoreLock, type StoreLock } from "./lock.js"
 
 /** What `noonien upgrade` checked and created. */
@@ -31,13 +37,120 @@ export interface UpgradeReport {
   }
 }
 
+async function validateShardFiles(directory: string): Promise<void> {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith(SHARD_EXTENSION)) {
+        assertShardName(entry.name)
+      }
+    }
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error
+    }
+  }
+}
+
+async function validateShards(backend: SyncBackend): Promise<string[]> {
+  const shards = await backend.list()
+  for (const shard of shards) {
+    assertShardName(shard)
+  }
+  return shards
+}
+
+async function validateObjects(backend: SyncBackend, prefix: string): Promise<ObjectInfo[]> {
+  const objects = await backend.listObjects(prefix)
+  for (const object of objects) {
+    assertLayoutKey(object.key)
+  }
+  return objects
+}
+
+async function scopeDirectoryExists(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return true
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error
+    }
+    return false
+  }
+}
+
+async function ensureFileScopeContainer(
+  scope: string,
+  directory: string,
+  check: boolean,
+  created: string[],
+): Promise<void> {
+  const exists = await scopeDirectoryExists(directory)
+  if (!exists && !check) {
+    await mkdir(directory, { recursive: true })
+    created.push(`scopes/${scope}/`)
+  }
+}
+
+async function putScopeKeep(writer: SyncBackend, scope: string, created: string[]): Promise<void> {
+  try {
+    await writer.putObject(".keep", "", undefined)
+    created.push(`scopes/${scope}/`)
+  } catch (error) {
+    if (!(error instanceof ObjectChangedError)) {
+      throw error
+    }
+  }
+}
+
+async function ensureS3ScopeContainer(
+  root: SyncBackend,
+  scope: string,
+  keyFile: string | undefined,
+  env: NodeJS.ProcessEnv,
+  check: boolean,
+  created: string[],
+): Promise<void> {
+  const container = root.scoped(scope)
+  const existing = await container.statObject(".keep")
+  if (existing !== undefined || check) {
+    return
+  }
+  const writer =
+    keyFile === undefined
+      ? container
+      : new SealedBackend(container, loadSealingKey(keyFile, env), { scope })
+  await putScopeKeep(writer, scope, created)
+}
+
+async function writeConfigFile(
+  configPath: string,
+  created: string[],
+): Promise<"created" | "exists"> {
+  await mkdir(dirname(configPath), { recursive: true })
+  try {
+    await writeFile(configPath, `${JSON.stringify(DEFAULT_CONFIG_TEMPLATE, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    })
+    created.push(`config ${configPath}`)
+    return "created"
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error
+    }
+    return "exists"
+  }
+}
+
 /**
  * Validate the scope layout and create the missing scope container. The default
  * scope keeps the v1 layout at the store root, so no shard moves; a non-default
  * scope is configured under `scopes/<name>/`. Existing markers and derived files
  * are never dropped. On `file` it refuses while any process holds a shared lock.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: upgrade validates layout, locks, scope containers and retained markers
 export async function upgradeStore(
   source: NodeJS.ProcessEnv = process.env,
   options: { readonly check?: boolean } = {},
@@ -57,94 +170,26 @@ export async function upgradeStore(
     // Validate the root shard files; on `file` inspect the directory itself so an
     // unsafe `.jsonl` name is reported rather than silently skipped by list().
     if (config.backend === "file") {
-      try {
-        const entries = await readdir(resolvedScopeDirectory, { withFileTypes: true })
-        for (const entry of entries) {
-          if (entry.isFile() && entry.name.endsWith(SHARD_EXTENSION)) {
-            assertShardName(entry.name)
-          }
-        }
-      } catch (error) {
-        if (!isNotFound(error)) {
-          throw error
-        }
-      }
+      await validateShardFiles(resolvedScopeDirectory)
     }
-    const shards = await scopeBackend.list()
-    for (const shard of shards) {
-      assertShardName(shard)
-    }
-    const stateObjects = await scopeBackend.listObjects("state/")
-    for (const object of stateObjects) {
-      assertLayoutKey(object.key)
-    }
-    const configObjects = await scopeBackend.listObjects("config/")
-    for (const object of configObjects) {
-      assertLayoutKey(object.key)
-    }
-    for (const prefix of ["blobs/", "quarantine/"] as const) {
-      for (const object of await scopeBackend.listObjects(prefix)) {
-        assertLayoutKey(object.key)
-      }
-    }
+    const shards = await validateShards(scopeBackend)
+    const stateObjects = await validateObjects(scopeBackend, "state/")
+    const configObjects = await validateObjects(scopeBackend, "config/")
+    await validateObjects(scopeBackend, "blobs/")
+    await validateObjects(scopeBackend, "quarantine/")
     if (config.scope !== DEFAULT_SCOPE) {
       if (config.backend === "file") {
-        let exists = true
-        try {
-          await stat(resolvedScopeDirectory)
-        } catch (error) {
-          if (!isNotFound(error)) {
-            throw error
-          }
-          exists = false
-        }
-        if (!exists && !check) {
-          await mkdir(resolvedScopeDirectory, { recursive: true })
-          created.push(`scopes/${config.scope}/`)
-        }
+        await ensureFileScopeContainer(config.scope, resolvedScopeDirectory, check, created)
       } else if (config.backend === "s3") {
-        const container = root.scoped(config.scope)
-        const existing = await container.statObject(".keep")
-        if (existing === undefined) {
-          if (!check) {
-            const writer =
-              config.keyFile === undefined
-                ? container
-                : new SealedBackend(container, loadSealingKey(config.keyFile, env), {
-                    scope: config.scope,
-                  })
-            try {
-              await writer.putObject(".keep", "", undefined)
-              created.push(`scopes/${config.scope}/`)
-            } catch (error) {
-              if (!(error instanceof ObjectChangedError)) {
-                throw error
-              }
-            }
-          }
-        }
+        await ensureS3ScopeContainer(root, config.scope, config.keyFile, env, check, created)
       }
     }
     const configPath = configFilePath(env)
     let configFileCreated = false
     let configFileExists = configPath !== undefined && existsSync(configPath)
     if (!check && configPath !== undefined && !configFileExists) {
-      await mkdir(dirname(configPath), { recursive: true })
-      try {
-        await writeFile(configPath, `${JSON.stringify(DEFAULT_CONFIG_TEMPLATE, null, 2)}\n`, {
-          encoding: "utf8",
-          flag: "wx",
-          mode: 0o600,
-        })
-        configFileCreated = true
-        configFileExists = true
-        created.push(`config ${configPath}`)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-          throw error
-        }
-        configFileExists = true
-      }
+      configFileCreated = (await writeConfigFile(configPath, created)) === "created"
+      configFileExists = true
     }
     return {
       scope: config.scope,

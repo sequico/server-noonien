@@ -199,6 +199,56 @@ function isStoredPeer(value: unknown): value is StoredPeer {
   )
 }
 
+function storedPeerState(state: StoredPeer): PeerState {
+  const capabilities = sanitizeCapabilities(state.capabilities)
+  const scopes = sanitizeScopes(state.scopes)
+  return {
+    lastSeen: state.lastSeen,
+    shards: new Map(Object.entries(state.shards)),
+    ...(capabilities === undefined ? {} : { capabilities: [...capabilities] }),
+    ...(scopes === undefined ? {} : { scopes: [...scopes] }),
+  }
+}
+
+async function readKnowledgeText(
+  path: string,
+  sealingKey: SealingKey | undefined,
+): Promise<string | undefined> {
+  try {
+    const raw = await readFile(path, "utf8")
+    return sealingKey === undefined ? raw : openText(sealingKey, raw, peersSealingContext(path))
+  } catch (error) {
+    if (isNotFound(error)) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+function parseKnowledgeRecord(text: string, path: string): Record<string, unknown> {
+  if (text.trim() === "") {
+    // An existing but empty file is not a record we wrote: the only way one appears
+    // is a crash that lost the bytes behind the rename. Reading it as "no record"
+    // would forget every frontier — and forget them *conservatively* nowhere — so it
+    // stops the daemon, like any other corrupt record.
+    throw new Error(
+      `corrupt peer knowledge file ${path}: empty, as after a crash that lost the write`,
+    )
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    // A corrupt record is not silently read as empty: forgetting the frontier
+    // could let collection drop a tombstone a peer still needs. Fail loudly.
+    throw new Error(`corrupt peer knowledge file ${path}: not valid JSON`)
+  }
+  if (!isRecord(parsed)) {
+    throw new Error(`corrupt peer knowledge file ${path}: not a JSON object`)
+  }
+  return parsed
+}
+
 /**
  * Read the retired frontier, failing loudly on a malformed one. A dropped threshold
  * would *unblock* an element a retired peer could still contest — exactly what a
@@ -285,40 +335,13 @@ export class PeerKnowledge {
   }
 
   /** Read the record from disk; an absent file is an empty record. */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: persisted knowledge validates nodes, capabilities and scopes
   static async load(path: string, sealingKey?: SealingKey): Promise<PeerKnowledge> {
     const knowledge = new PeerKnowledge(path, sealingKey)
-    let text: string
-    try {
-      const raw = await readFile(path, "utf8")
-      text = sealingKey === undefined ? raw : openText(sealingKey, raw, peersSealingContext(path))
-    } catch (error) {
-      if (isNotFound(error)) {
-        return knowledge
-      }
-      throw error
+    const text = await readKnowledgeText(path, sealingKey)
+    if (text === undefined) {
+      return knowledge
     }
-    if (text.trim() === "") {
-      // An existing but empty file is not a record we wrote: the only way one appears
-      // is a crash that lost the bytes behind the rename. Reading it as "no record"
-      // would forget every frontier — and forget them *conservatively* nowhere — so it
-      // stops the daemon, like any other corrupt record.
-      throw new Error(
-        `corrupt peer knowledge file ${path}: empty, as after a crash that lost the write`,
-      )
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      // A corrupt record is not silently read as empty: forgetting the frontier
-      // could let collection drop a tombstone a peer still needs. Fail loudly.
-      throw new Error(`corrupt peer knowledge file ${path}: not valid JSON`)
-    }
-    if (!isRecord(parsed)) {
-      throw new Error(`corrupt peer knowledge file ${path}: not a JSON object`)
-    }
-    const record = parsed
+    const record = parseKnowledgeRecord(text, path)
     // The reserved keys first: a malformed peer record below adds a blanket, and
     // replacing the set afterwards would drop it.
     knowledge.retired = parseRetired(record[RETIRED_KEY], path)
@@ -337,14 +360,7 @@ export class PeerKnowledge {
         knowledge.blankets.add(node)
         continue
       }
-      const capabilities = sanitizeCapabilities(state.capabilities)
-      const scopes = sanitizeScopes(state.scopes)
-      knowledge.peers.set(node, {
-        lastSeen: state.lastSeen,
-        shards: new Map(Object.entries(state.shards)),
-        ...(capabilities === undefined ? {} : { capabilities: [...capabilities] }),
-        ...(scopes === undefined ? {} : { scopes: [...scopes] }),
-      })
+      knowledge.peers.set(node, storedPeerState(state))
     }
     return knowledge
   }

@@ -25,6 +25,7 @@ import {
 } from "./checkpoint.js"
 import { encodeOperation } from "./codec.js"
 import type {
+  AliasRecord,
   FoldState,
   IdempotencyConflict,
   MetadataView,
@@ -128,6 +129,20 @@ export interface WriteOptions {
   readonly request?: unknown
   /** Explicit actor identity override for the idempotency scope. */
   readonly actor?: string | undefined
+}
+
+interface WriteIdempotencyScope {
+  readonly key: string
+  readonly actor: string
+  readonly scope: string
+  readonly requestHash: string
+}
+
+interface ActiveWriteState {
+  readonly id: string
+  readonly dryRun: boolean
+  readonly canTransaction: boolean
+  draftCount: number
 }
 
 /** A write refused because an idempotency key was already used for another payload. */
@@ -615,6 +630,12 @@ interface FoldCache {
   readonly incrementalSafe: boolean
 }
 
+interface IncrementalShardPlan {
+  readonly snapshot: ShardSnapshot
+  readonly saved: ShardFoldState
+  readonly added: Operation[]
+}
+
 /** Whether an operation set can be extended incrementally without re-folding transactions/purge. */
 function incrementalFoldSafe(ops: Iterable<Operation>): boolean {
   const list = Array.isArray(ops) ? (ops as readonly Operation[]) : [...ops]
@@ -634,6 +655,142 @@ function snapshotOperations(snapshots: readonly ShardSnapshot[]): Generator<Oper
 
 function snapshotsIncrementallySafe(snapshots: readonly ShardSnapshot[]): boolean {
   return incrementalFoldSafe(snapshotOperations(snapshots))
+}
+
+function shardFoldState(snapshot: ShardSnapshot): ShardFoldState {
+  return {
+    token: snapshot.token,
+    size: snapshot.size,
+    generation: snapshot.generation,
+    maxSeq: snapshot.maxSeq,
+    appliedIds: new Set(snapshot.ops.map((op) => op.id)),
+  }
+}
+
+function foldCacheFor(
+  state: FoldState,
+  graph: KnowledgeGraph,
+  ops: readonly Operation[],
+  snapshots: readonly ShardSnapshot[],
+): FoldCache {
+  const shards = new Map<string, ShardFoldState>()
+  const shardOps = new Map<string, readonly Operation[]>()
+  for (const snapshot of snapshots) {
+    shards.set(snapshot.name, shardFoldState(snapshot))
+    shardOps.set(snapshot.name, snapshot.ops)
+  }
+  return {
+    state,
+    graph,
+    shards,
+    shardOps,
+    incrementalSafe: incrementalFoldSafe(ops),
+  }
+}
+
+function rewritePreservesApplied(cache: FoldCache, snapshot: ShardSnapshot): boolean {
+  const previousById = new Map((cache.shardOps.get(snapshot.name) ?? []).map((op) => [op.id, op]))
+  const currentById = new Map(snapshot.ops.map((op) => [op.id, op]))
+  for (const [id, previous] of previousById) {
+    const current = currentById.get(id)
+    if (current === undefined || encodeOperation(current) !== encodeOperation(previous)) {
+      return false
+    }
+  }
+  return true
+}
+
+function planIncrementalShard(
+  cache: FoldCache,
+  snapshot: ShardSnapshot,
+): IncrementalShardPlan | "unchanged" | undefined {
+  const saved = cache.shards.get(snapshot.name)
+  if (saved === undefined || saved.generation !== snapshot.generation) {
+    return undefined
+  }
+  if (saved.token === snapshot.token && saved.size === snapshot.size) {
+    return "unchanged"
+  }
+  if (!retainsApplied(saved, snapshot)) {
+    return undefined
+  }
+  if (!rewritePreservesApplied(cache, snapshot)) {
+    return undefined
+  }
+  const added = snapshot.ops.filter((op) => !saved.appliedIds.has(op.id))
+  if (added.some((op) => op.type === "purge.marker" || op.type === "purge.ack")) {
+    // A new purge view can hide operations already in the checkpoint fold:
+    // the incremental state stores winners only, so rebuild from the log.
+    return undefined
+  }
+  return { snapshot, saved, added }
+}
+
+function collectIncrementalPending(
+  cache: FoldCache,
+  snapshots: readonly ShardSnapshot[],
+): IncrementalShardPlan[] | undefined {
+  const pending: IncrementalShardPlan[] = []
+  for (const snapshot of snapshots) {
+    const plan = planIncrementalShard(cache, snapshot)
+    if (plan === undefined) {
+      return undefined
+    }
+    if (plan !== "unchanged") {
+      pending.push(plan)
+    }
+  }
+  return pending
+}
+
+function addedTransactionKeys(pending: readonly IncrementalShardPlan[]): Set<string> {
+  const keys = new Set<string>()
+  for (const entry of pending) {
+    for (const op of entry.added) {
+      const key = transactionGroupKey(op)
+      if (key !== undefined) {
+        keys.add(key)
+      }
+    }
+  }
+  return keys
+}
+
+function hasIncompleteAddedTransaction(
+  snapshots: readonly ShardSnapshot[],
+  pending: readonly IncrementalShardPlan[],
+): boolean {
+  const addedTxKeys = addedTransactionKeys(pending)
+  if (addedTxKeys.size === 0) {
+    return false
+  }
+  const groups = transactionGroups(snapshotOperations(snapshots))
+  for (const group of groups) {
+    if (addedTxKeys.has(group.key) && !group.complete) {
+      return true
+    }
+  }
+  return false
+}
+
+function applyPendingIncremental(
+  cache: FoldCache,
+  pending: readonly IncrementalShardPlan[],
+): boolean {
+  let changed = false
+  for (const { snapshot, saved, added } of pending) {
+    for (const op of added) {
+      cache.state.accumulate(op)
+      saved.appliedIds.add(op.id)
+      changed = true
+    }
+    saved.token = snapshot.token
+    saved.size = snapshot.size
+    saved.generation = snapshot.generation
+    saved.maxSeq = snapshot.maxSeq
+    cache.shardOps.set(snapshot.name, snapshot.ops)
+  }
+  return changed
 }
 
 /**
@@ -1025,6 +1182,14 @@ function assertNotCancelled(): void {
   }
 }
 
+function canUseTransactions(log: OperationLog): boolean {
+  return (
+    typeof log.beginTransaction === "function" &&
+    typeof log.commitTransaction === "function" &&
+    typeof log.abortTransaction === "function"
+  )
+}
+
 export class MemoryGraph {
   private readonly log: OperationLog
   private readonly metrics: Metrics | undefined
@@ -1055,14 +1220,7 @@ export class MemoryGraph {
   private envOption: NodeJS.ProcessEnv | undefined
   private sourceEnvOption: NodeJS.ProcessEnv | undefined
   private readonly scopeOption: string
-  private activeWrite:
-    | {
-        readonly id: string
-        readonly dryRun: boolean
-        readonly canTransaction: boolean
-        draftCount: number
-      }
-    | undefined
+  private activeWrite: ActiveWriteState | undefined
 
   constructor(log: OperationLog, metrics?: Metrics, options: MemoryGraphOptions = {}) {
     this.log = log
@@ -1126,102 +1284,139 @@ export class MemoryGraph {
     ) {
       return action()
     }
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: shared write transaction covers dry-run, idempotency lookup, staging and rollback
-    return this.run(async () => {
-      const dryRun = options.dryRun === true
-      const key = nonEmptyTrimmed(options.idempotencyKey)
-      if (options.idempotencyKey !== undefined && key === undefined) {
-        throw new Error("idempotencyKey must be a non-empty string")
+    return this.run(() => this.executeWriteTransaction(options, action))
+  }
+
+  private resolveWriteIdempotency(options: WriteOptions): WriteIdempotencyScope | undefined {
+    const key = nonEmptyTrimmed(options.idempotencyKey)
+    if (options.idempotencyKey !== undefined && key === undefined) {
+      throw new Error("idempotencyKey must be a non-empty string")
+    }
+    if (key !== undefined && key.length > 256) {
+      throw new Error("idempotencyKey must be at most 256 characters")
+    }
+    if (key === undefined) {
+      return undefined
+    }
+    return {
+      key,
+      actor: options.actor ?? actorIdentity(currentAuthoringContext()?.actor),
+      scope: this.scope,
+      requestHash: canonicalDigest(options.request ?? null),
+    }
+  }
+
+  private async lookupIdempotency(
+    idempotency: WriteIdempotencyScope,
+  ): Promise<{ readonly requestHash: string; readonly result?: unknown } | undefined> {
+    const state = foldState(await this.log.read())
+    return state.idempotency.get(idempotencyRecordKey(idempotency))
+  }
+
+  private async executeWriteTransaction<T>(
+    options: WriteOptions,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    const dryRun = options.dryRun === true
+    const idempotency = this.resolveWriteIdempotency(options)
+    if (idempotency !== undefined) {
+      const existing = await this.lookupIdempotency(idempotency)
+      if (existing !== undefined) {
+        if (existing.requestHash !== idempotency.requestHash) {
+          throw new IdempotencyConflictError(idempotency.key)
+        }
+        return existing.result as T
       }
-      if (key !== undefined && key.length > 256) {
-        throw new Error("idempotencyKey must be at most 256 characters")
+    }
+    const txId = randomUUID()
+    const canTransaction = canUseTransactions(this.log)
+    if (canTransaction) {
+      await this.log.beginTransaction?.(txId)
+    }
+    const active: ActiveWriteState = { id: txId, dryRun, canTransaction, draftCount: 0 }
+    this.activeWrite = active
+    const rollbackActions = currentAuthoringContext()?.rollbackActions ?? []
+    try {
+      const result = await this.withWriteContext(txId, action)
+      if (dryRun) {
+        await this.abortWriteTransaction(canTransaction, rollbackActions)
+        return result
       }
-      const idempotency =
-        key === undefined
+      return await this.completeWriteTransaction(
+        txId,
+        canTransaction,
+        idempotency,
+        active,
+        result,
+        rollbackActions,
+      )
+    } catch (error) {
+      await this.abortWriteTransaction(canTransaction, rollbackActions)
+      throw error
+    } finally {
+      this.activeWrite = undefined
+    }
+  }
+
+  private async withWriteContext<T>(txId: string, action: () => Promise<T>): Promise<T> {
+    const context = currentAuthoringContext()
+    return withAuthoringContext(
+      {
+        ...(context ?? {}),
+        stagedWrite: { log: this.log, id: txId },
+      },
+      action,
+    )
+  }
+
+  private async completeWriteTransaction<T>(
+    txId: string,
+    canTransaction: boolean,
+    idempotency: WriteIdempotencyScope | undefined,
+    active: ActiveWriteState,
+    result: T,
+    rollbackActions: (() => Promise<void> | void)[],
+  ): Promise<T> {
+    if (canTransaction) {
+      const record: IdempotencyRecord | undefined =
+        idempotency === undefined
           ? undefined
           : {
-              key,
-              actor: options.actor ?? actorIdentity(currentAuthoringContext()?.actor),
-              scope: this.scope,
-              requestHash: canonicalDigest(options.request ?? null),
+              ...idempotency,
+              result: storableResult(result),
+              txId,
+              createdAt: new Date().toISOString(),
             }
-      if (idempotency !== undefined) {
-        const state = foldState(await this.log.read())
-        const existing = state.idempotency.get(idempotencyRecordKey(idempotency))
-        if (existing !== undefined) {
-          if (existing.requestHash !== idempotency.requestHash) {
-            throw new IdempotencyConflictError(idempotency.key)
-          }
-          return existing.result as T
-        }
-      }
-      const txId = randomUUID()
-      const canTransaction =
-        typeof this.log.beginTransaction === "function" &&
-        typeof this.log.commitTransaction === "function" &&
-        typeof this.log.abortTransaction === "function"
-      if (canTransaction) {
-        await this.log.beginTransaction?.(txId)
-      }
-      const active = { id: txId, dryRun, canTransaction, draftCount: 0 }
-      this.activeWrite = active
-      const rollbackActions = currentAuthoringContext()?.rollbackActions ?? []
+      await this.log.commitTransaction?.({
+        txId,
+        ...(record === undefined ? {} : { idempotency: record }),
+      })
+    }
+    await this.noteAppended(active.draftCount)
+    rollbackActions.length = 0
+    return result
+  }
+
+  private async abortWriteTransaction(
+    canTransaction: boolean,
+    rollbackActions: (() => Promise<void> | void)[],
+  ): Promise<void> {
+    if (canTransaction) {
+      this.log.abortTransaction?.()
+    }
+    await this.rollbackWriteActions(rollbackActions)
+  }
+
+  private async rollbackWriteActions(
+    rollbackActions: (() => Promise<void> | void)[],
+  ): Promise<void> {
+    for (const rollback of rollbackActions.splice(0).reverse()) {
       try {
-        const context = currentAuthoringContext()
-        const result = await withAuthoringContext(
-          {
-            ...(context ?? {}),
-            stagedWrite: { log: this.log, id: txId },
-          },
-          action,
-        )
-        if (dryRun) {
-          if (canTransaction) {
-            this.log.abortTransaction?.()
-          }
-          for (const rollback of rollbackActions.splice(0).reverse()) {
-            try {
-              await rollback()
-            } catch (rollbackError) {
-              warn(`rollback failed: ${describe(rollbackError)}`)
-            }
-          }
-          return result
-        }
-        if (canTransaction) {
-          const record: IdempotencyRecord | undefined =
-            idempotency === undefined
-              ? undefined
-              : {
-                  ...idempotency,
-                  result: storableResult(result),
-                  txId,
-                  createdAt: new Date().toISOString(),
-                }
-          await this.log.commitTransaction?.({
-            txId,
-            ...(record === undefined ? {} : { idempotency: record }),
-          })
-        }
-        await this.noteAppended(active.draftCount)
-        rollbackActions.length = 0
-        return result
-      } catch (error) {
-        if (canTransaction) {
-          this.log.abortTransaction?.()
-        }
-        for (const rollback of rollbackActions.splice(0).reverse()) {
-          try {
-            await rollback()
-          } catch (rollbackError) {
-            warn(`rollback failed: ${describe(rollbackError)}`)
-          }
-        }
-        throw error
-      } finally {
-        this.activeWrite = undefined
+        await rollback()
+      } catch (rollbackError) {
+        warn(`rollback failed: ${describe(rollbackError)}`)
       }
-    })
+    }
   }
 
   /** Run a composite extension write (single action or batch) through one transaction. */
@@ -1405,87 +1600,87 @@ export class MemoryGraph {
    * out-of-order HLC arrivals apply only the new operations because the fold is
    * a per-element maximum.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: fold cache chooses full, incremental or per-shard paths
   private async currentGraph(): Promise<KnowledgeGraph> {
     assertNotCancelled()
     const snapshotSource =
       this.log.hasStagedTransaction?.() === true ? undefined : this.log.snapshots
     if (snapshotSource === undefined) {
-      const ops = await this.log.read()
-      const cached = this.cached
-      if (cached !== undefined && cached.ops === ops) {
-        return cached.graph
-      }
-      const start = performance.now()
-      const graph = foldOperations(ops)
-      this.recordFoldMetric(start)
-      this.cached = { ops, graph }
-      return graph
+      return this.currentGraphWithoutSnapshots()
     }
     const snapshots = await snapshotSource.call(this.log)
-    const applyCached = async (
-      cache: FoldCache,
-      onReady?: () => void,
-    ): Promise<KnowledgeGraph | undefined> => {
-      const updated = await this.applyIncremental(cache, snapshots)
-      if (updated === undefined) {
-        return undefined
-      }
-      onReady?.()
-      if (updated.changed) {
-        cache.graph = cache.state.graph()
-      }
-      if (updated.changed || updated.metadataChanged) {
-        await this.persistCheckpoint(cache)
-      }
-      return cache.graph
-    }
     const existing = this.foldCache
     if (existing !== undefined && sameShardSet(existing, snapshots)) {
-      const graph = await applyCached(existing)
+      const graph = await this.applyCachedFold(existing, snapshots)
       if (graph !== undefined) {
         return graph
       }
     }
-    if (this.checkpoint !== undefined) {
-      const loaded = await this.checkpoint.load()
-      if (loaded !== undefined) {
-        const fromCheckpoint = this.restoreCheckpoint(loaded, snapshots)
-        if (fromCheckpoint !== undefined) {
-          const graph = await applyCached(fromCheckpoint, () => {
-            this.foldCache = fromCheckpoint
-          })
-          if (graph !== undefined) {
-            return graph
-          }
-        }
-      }
+    const fromCheckpoint = await this.currentGraphFromCheckpoint(snapshots)
+    if (fromCheckpoint !== undefined) {
+      return fromCheckpoint
     }
+    return this.fullFold(snapshots)
+  }
+
+  private async currentGraphWithoutSnapshots(): Promise<KnowledgeGraph> {
+    const ops = await this.log.read()
+    const cached = this.cached
+    if (cached !== undefined && cached.ops === ops) {
+      return cached.graph
+    }
+    const start = performance.now()
+    const graph = foldOperations(ops)
+    this.recordFoldMetric(start)
+    this.cached = { ops, graph }
+    return graph
+  }
+
+  private async applyCachedFold(
+    cache: FoldCache,
+    snapshots: readonly ShardSnapshot[],
+    onReady?: () => void,
+  ): Promise<KnowledgeGraph | undefined> {
+    const updated = await this.applyIncremental(cache, snapshots)
+    if (updated === undefined) {
+      return undefined
+    }
+    onReady?.()
+    if (updated.changed) {
+      cache.graph = cache.state.graph()
+    }
+    if (updated.changed || updated.metadataChanged) {
+      await this.persistCheckpoint(cache)
+    }
+    return cache.graph
+  }
+
+  private async currentGraphFromCheckpoint(
+    snapshots: readonly ShardSnapshot[],
+  ): Promise<KnowledgeGraph | undefined> {
+    if (this.checkpoint === undefined) {
+      return undefined
+    }
+    const loaded = await this.checkpoint.load()
+    if (loaded === undefined) {
+      return undefined
+    }
+    const fromCheckpoint = this.restoreCheckpoint(loaded, snapshots)
+    if (fromCheckpoint === undefined) {
+      return undefined
+    }
+    return this.applyCachedFold(fromCheckpoint, snapshots, () => {
+      this.foldCache = fromCheckpoint
+    })
+  }
+
+  private async fullFold(snapshots: readonly ShardSnapshot[]): Promise<KnowledgeGraph> {
     // Full fold: the operation set is the merged, deduplicated read.
     const ops = await this.log.read()
     const start = performance.now()
     const state = foldState(ops)
     const graph = state.graph()
     this.recordFoldMetric(start)
-    const shards = new Map<string, ShardFoldState>()
-    const shardOps = new Map<string, readonly Operation[]>()
-    for (const snapshot of snapshots) {
-      shards.set(snapshot.name, {
-        token: snapshot.token,
-        size: snapshot.size,
-        generation: snapshot.generation,
-        maxSeq: snapshot.maxSeq,
-        appliedIds: new Set(snapshot.ops.map((op) => op.id)),
-      })
-      shardOps.set(snapshot.name, snapshot.ops)
-    }
-    const cache: FoldCache = {
-      state,
-      graph,
-      shards,
-      shardOps,
-      incrementalSafe: incrementalFoldSafe(ops),
-    }
+    const cache = foldCacheFor(state, graph, ops, snapshots)
     this.foldCache = cache
     if (cache.incrementalSafe) {
       await this.persistCheckpoint(cache)
@@ -1556,42 +1751,15 @@ export class MemoryGraph {
    * cache must be invalidated (a compaction/generation change or a shard whose
    * previously applied operation disappeared).
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: incremental fold validates changed shards and cache coverage
   private async applyIncremental(
     cache: FoldCache,
     snapshots: readonly ShardSnapshot[],
   ): Promise<{ readonly changed: boolean; readonly metadataChanged: boolean } | undefined> {
     // Validate every shard before mutating the state, so a later invalid shard
     // never leaves a half-applied cache behind.
-    const pending: { snapshot: ShardSnapshot; saved: ShardFoldState; added: Operation[] }[] = []
-    for (const snapshot of snapshots) {
-      const saved = cache.shards.get(snapshot.name)
-      if (saved === undefined || saved.generation !== snapshot.generation) {
-        return undefined
-      }
-      if (saved.token === snapshot.token && saved.size === snapshot.size) {
-        continue
-      }
-      if (!retainsApplied(saved, snapshot)) {
-        return undefined
-      }
-      const previousById = new Map(
-        (cache.shardOps.get(snapshot.name) ?? []).map((op) => [op.id, op]),
-      )
-      const currentById = new Map(snapshot.ops.map((op) => [op.id, op]))
-      for (const [id, previous] of previousById) {
-        const current = currentById.get(id)
-        if (current === undefined || encodeOperation(current) !== encodeOperation(previous)) {
-          return undefined
-        }
-      }
-      const added = snapshot.ops.filter((op) => !saved.appliedIds.has(op.id))
-      if (added.some((op) => op.type === "purge.marker" || op.type === "purge.ack")) {
-        // A new purge view can hide operations already in the checkpoint fold:
-        // the incremental state stores winners only, so rebuild from the log.
-        return undefined
-      }
-      pending.push({ snapshot, saved, added })
+    const pending = collectIncrementalPending(cache, snapshots)
+    if (pending === undefined) {
+      return undefined
     }
     if (pending.length === 0) {
       return { changed: false, metadataChanged: false }
@@ -1599,36 +1767,10 @@ export class MemoryGraph {
     if (!cache.incrementalSafe) {
       return undefined
     }
-    const addedTxKeys = new Set<string>()
-    for (const entry of pending) {
-      for (const op of entry.added) {
-        const key = transactionGroupKey(op)
-        if (key !== undefined) {
-          addedTxKeys.add(key)
-        }
-      }
+    if (hasIncompleteAddedTransaction(snapshots, pending)) {
+      return undefined
     }
-    if (addedTxKeys.size > 0) {
-      const groups = transactionGroups(snapshotOperations(snapshots))
-      for (const group of groups) {
-        if (addedTxKeys.has(group.key) && !group.complete) {
-          return undefined
-        }
-      }
-    }
-    let changed = false
-    for (const { snapshot, saved, added } of pending) {
-      for (const op of added) {
-        cache.state.accumulate(op)
-        saved.appliedIds.add(op.id)
-        changed = true
-      }
-      saved.token = snapshot.token
-      saved.size = snapshot.size
-      saved.generation = snapshot.generation
-      saved.maxSeq = snapshot.maxSeq
-      cache.shardOps.set(snapshot.name, snapshot.ops)
-    }
+    const changed = applyPendingIncremental(cache, pending)
     if (changed) {
       this.metrics?.counter("noonien_mcp_folds_total", "Folds performed")
     }
@@ -1793,74 +1935,16 @@ export class MemoryGraph {
    * batch keeps its other entries.
    */
   /** F24: verify graph versions inside the serialized write queue, before any draft. */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: precondition checks cover entity, observation, relation and key targets
   async checkPreconditions(specs: readonly PreconditionSpec[]): Promise<void> {
     if (specs.length === 0) {
       return
     }
     const view = await this.readView()
     const versions = this.graphVersionsOfView(view)
-    const ops = view.visibleOps
-    const graph = view.graph
     for (const spec of specs) {
-      let actual: string | null = null
-      let current: Entity | undefined
-      switch (spec.kind) {
-        case "entity":
-          actual = versions.entities.get(spec.name) ?? null
-          current = graph.entities.find((entity) => entity.name === spec.name)
-          break
-        case "observation":
-          actual =
-            versions.observations.get(observationContentKey(spec.entityName, spec.content)) ?? null
-          current = graph.entities.find((entity) => entity.name === spec.entityName)
-          break
-        case "relation":
-          actual =
-            versions.relations.get(
-              relationKey({
-                from: spec.from,
-                to: spec.to,
-                relationType: spec.relationType,
-              }),
-            ) ?? null
-          break
-        case "key": {
-          let latest: Operation | undefined
-          for (const op of ops) {
-            if (op.type !== "observation.add" && op.type !== "observation.delete") {
-              continue
-            }
-            if (op.entityName !== spec.entityName) {
-              continue
-            }
-            if (observationKeyToken(op.content) !== spec.key) {
-              continue
-            }
-            if (latest === undefined || compareOperations(op, latest) > 0) {
-              latest = op
-            }
-          }
-          actual = latest?.id ?? null
-          current = graph.entities.find((entity) => entity.name === spec.entityName)
-          break
-        }
-      }
+      const { actual, current } = preconditionTarget(spec, view, versions)
       if (actual !== spec.expected) {
-        const label =
-          spec.kind === "entity"
-            ? `entity ${JSON.stringify(spec.name)}`
-            : spec.kind === "observation"
-              ? `observation ${JSON.stringify(spec.entityName)} ${JSON.stringify(spec.content)}`
-              : spec.kind === "relation"
-                ? `relation ${spec.from}|${spec.to}|${spec.relationType}`
-                : `key ${spec.entityName}:${spec.key}`
-        throw new PreconditionFailedError(
-          `precondition failed for ${label}: expected version ${spec.expected ?? "none"}, actual ${actual ?? "none"}`,
-          spec.expected ?? "none",
-          actual,
-          current,
-        )
+        throw preconditionError(spec, actual, current)
       }
     }
   }
@@ -2192,10 +2276,7 @@ export class MemoryGraph {
   /** Conflicts computed from one already-read view (no second log scan or fold). */
   conflictsOfView(view: GraphView): ConflictReport {
     const ops = view.visibleOps
-    const byKey = new Map<
-      string,
-      { element: string; latest: Map<string, Operation>; operations: number }
-    >()
+    const byKey = new Map<string, ConflictBucket>()
     for (const op of ops) {
       // Metadata operations are not graph elements and are never conflicts.
       if (!isGraphOperation(op) || op.type === "shard.compact") {
@@ -2222,43 +2303,7 @@ export class MemoryGraph {
     const people = new Map(folded.entities.map((entity) => [entity.name, entity]))
     const conflicts = [...byKey.entries()]
       .filter(([, entry]) => entry.latest.size > 1)
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: conflict filter checks settling, presence and relation endpoints
-      .filter(([key, entry]) => {
-        const settle = state.conflictSettles.get(key)
-        if (settle === undefined) {
-          return true
-        }
-        let newestOp: Operation | undefined
-        for (const op of entry.latest.values()) {
-          if (newestOp === undefined || compareOperations(op, newestOp) > 0) {
-            newestOp = op
-          }
-        }
-        if (newestOp !== undefined && compareStamps(settle.order, stampOf(newestOp)) <= 0) {
-          return true
-        }
-        // The settled value must still match the fold to keep the element quiet.
-        const target = settle.target
-        if (target.entityName !== undefined && target.content !== undefined) {
-          const entity = people.get(target.entityName)
-          const present = entity?.observations.includes(target.content) === true
-          return present !== settle.present
-        }
-        if (
-          target.from !== undefined &&
-          target.to !== undefined &&
-          target.relationType !== undefined
-        ) {
-          const present = foldedRelations.has(
-            relationKey({ from: target.from, to: target.to, relationType: target.relationType }),
-          )
-          return present !== settle.present
-        }
-        if (target.entityName !== undefined) {
-          return people.has(target.entityName) !== settle.present
-        }
-        return true
-      })
+      .filter(([key, entry]) => conflictStillStands(key, entry, state, people, foldedRelations))
       .map(([, entry]) => ({
         element: entry.element,
         authors: [...entry.latest.values()]
@@ -2632,286 +2677,66 @@ export class MemoryGraph {
    * filters and optional graph proximity. The result keeps `entities`/`relations`
    * and adds `count`, `scores` and `scoring`.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: find_nodes composes aliases, history, BM25, filters and proximity
   async findNodes(query: string, options: FindNodesOptions = {}): Promise<FindNodesResult> {
-    if (options.asOf !== undefined && !isIsoTimestamp(options.asOf)) {
-      throw new Error(`asOf must be an ISO-8601 timestamp, got ${JSON.stringify(options.asOf)}`)
-    }
-    assertNotCancelled()
-    const cutMs = options.asOf === undefined ? undefined : Date.parse(options.asOf)
-    const view =
-      cutMs === undefined && options.includeDeleted !== true ? await this.readView() : undefined
-    const rawOps = view?.rawOps ?? (await this.log.read())
-    let ops: readonly Operation[]
-    ops = view !== undefined ? view.visibleOps : visibleOperations(rawOps).visible
-    assertNotCancelled()
-    const cutOps =
-      cutMs === undefined ? ops : ops.filter((operation) => hlcPhysicalMs(operation) <= cutMs)
-    const foldedState = view?.state ?? foldState(ops, cutMs === undefined ? {} : { cutMs })
-    let graph = view?.graph ?? foldedState.graph()
-    const versions =
-      view !== undefined ? this.graphVersionsOfView(view) : this.graphVersionsOfOperations(cutOps)
-    const metadata =
-      options.includeExpired === false ? foldedState.metadataView(Date.now()) : undefined
-    // F28: resolve aliases in the query and filters when asked.
-    let effectiveOptions = options
-    let resolvedQuery = query
-    if (options.resolveAliases === true) {
-      const aliases = new Map<string, string>()
-      for (const alias of foldedState.aliases.keys()) {
-        try {
-          const info = aliasInfoFrom(cutOps, foldedState, alias)
-          if (info.canonical !== undefined && info.canonical !== alias) {
-            aliases.set(alias, info.canonical)
-          }
-        } catch {
-          // A cycle is refused by aliasInfo; searching stays literal.
-        }
-      }
-      const resolve = (value: string): string => aliases.get(value) ?? value
-      for (const [alias, canonical] of [...aliases.entries()].sort(
-        (left, right) => right[0].length - left[0].length,
-      )) {
-        if (resolvedQuery.includes(alias)) {
-          const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-          const words = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "gu")
-          resolvedQuery = resolvedQuery.replace(words, () => canonical)
-        }
-      }
-      effectiveOptions = {
-        ...options,
-        ...(options.relatedTo === undefined ? {} : { relatedTo: resolve(options.relatedTo) }),
-        ...(options.value === undefined ? {} : { value: resolve(options.value) }),
-      }
-    }
-    // F37: historical search over the retained log.
-    const historical = options.includeDeleted === true ? collectHistorical(ops, cutMs) : undefined
-    if (historical !== undefined) {
-      const latestByEntity = new Map<string, Operation>()
-      for (const op of ops) {
-        if (
-          !isGraphOperation(op) ||
-          op.type === "shard.compact" ||
-          (cutMs !== undefined && hlcPhysicalMs(op) > cutMs)
-        ) {
-          continue
-        }
-        for (const name of namesIn(op)) {
-          const current = latestByEntity.get(name)
-          if (current === undefined || compareOperations(op, current) > 0) {
-            latestByEntity.set(name, op)
-          }
-        }
-      }
-      const mergedEntities: Entity[] = graph.entities.map((entity) => {
-        const latest = latestByEntity.get(entity.name)
-        return {
-          ...entity,
-          state: "current",
-          ...(latest === undefined
-            ? {}
-            : {
-                version: latest.id,
-                node: latest.node,
-                ts: latest.ts,
-                ...(latest.actor === undefined ? {} : { actor: latest.actor }),
-              }),
-        }
-      })
-      const mergedByName = new Map(mergedEntities.map((entity) => [entity.name, entity]))
-      for (const ghost of historical.ghosts) {
-        const existing = mergedByName.get(ghost.name)
-        if (existing === undefined) {
-          mergedEntities.push(ghost)
-          mergedByName.set(ghost.name, ghost)
-          continue
-        }
-        if (ghost.state !== "historical") {
-          continue
-        }
-        const present = new Set(existing.observations)
-        const extras = ghost.observations.filter((content) => !present.has(content))
-        const merged = {
-          ...existing,
-          observations: [...existing.observations, ...extras],
-          state: "historical",
-        }
-        const index = mergedEntities.indexOf(existing)
-        if (index >= 0) {
-          mergedEntities[index] = merged
-        }
-        mergedByName.set(ghost.name, merged)
-      }
-      const relationByKey = new Map<string, Relation>()
-      for (const relation of [...graph.relations, ...historical.relations]) {
-        relationByKey.set(relationKey(relation), relation)
-      }
-      graph = { entities: mergedEntities, relations: [...relationByKey.values()] }
-    }
+    const context = await this.findNodesContext(query, options)
+    const { cutMs, ops, graph, versions, metadata, effectiveOptions, resolvedQuery } = context
     const trimmedQuery = resolvedQuery.trim()
     let touchedSince: Set<string> | undefined
     if (options.updatedSince !== undefined) {
-      const sinceMs = parseIsoTimestamp(options.updatedSince)
-      if (sinceMs === undefined) {
-        throw new Error(
-          `updatedSince must be an ISO-8601 timestamp, got ${JSON.stringify(options.updatedSince)}`,
-        )
-      }
-      touchedSince = new Set<string>()
-      for (const op of ops) {
-        if (op.type === "shard.compact" || hlcPhysicalMs(op) < sinceMs) {
-          continue
-        }
-        if (cutMs !== undefined && hlcPhysicalMs(op) > cutMs) {
-          continue
-        }
-        for (const name of namesIn(op)) {
-          touchedSince.add(name)
-        }
-      }
+      const sinceMs = parseFindUpdatedSince(options.updatedSince)
+      touchedSince = touchedSinceNames(ops, sinceMs, cutMs)
     }
     let nodeTouched: Set<string> | undefined
     if (options.node !== undefined) {
-      nodeTouched = new Set<string>()
-      for (const op of ops) {
-        if (op.type === "shard.compact" || op.node !== options.node) {
-          continue
-        }
-        if (cutMs !== undefined && hlcPhysicalMs(op) > cutMs) {
-          continue
-        }
-        for (const name of namesIn(op)) {
-          nodeTouched.add(name)
-        }
-      }
+      nodeTouched = nodeTouchedNames(ops, options.node, cutMs)
     }
-
     // Cache the tokenised BM25 index by the merged operation array, which is the same
     // object for as long as the log is unchanged; historical/as-of views and expiry
     // filtering build fresh over the visible entities.
-    const indexedEntities =
-      metadata === undefined
-        ? graph.entities
-        : graph.entities.flatMap((entity) => {
-            const filtered = applyExpiryFilter(entity, metadata)
-            return filtered === undefined ? [] : [filtered]
-          })
-    let bm25Index: Bm25Index
-    if (cutMs === undefined && options.includeDeleted !== true && metadata === undefined) {
-      let index = this.bm25Indexes.get(ops)
-      if (index === undefined) {
-        index = buildBm25Index(indexedEntities)
-        this.bm25Indexes.set(ops, index)
-      }
-      bm25Index = index
-    } else {
-      bm25Index = buildBm25Index(indexedEntities)
-    }
+    const indexedEntities = expiryFilteredEntities(graph.entities, metadata)
+    const cacheable =
+      cutMs === undefined && options.includeDeleted !== true && metadata === undefined
+    const bm25Index = this.bm25IndexFor(ops, indexedEntities, cacheable)
     const bm25 = bm25ScoresFromIndex(bm25Index, trimmedQuery)
-    const eligible: Entity[] = []
-    const eligibleByName = new Map<string, Entity>()
-    for (const entity of graph.entities) {
-      if (nodeTouched !== undefined && !nodeTouched.has(entity.name)) {
-        continue
-      }
-      if (!passesStructuredFilters(entity, graph, effectiveOptions, touchedSince)) {
-        continue
-      }
-      const filtered = applyExpiryFilter(entity, metadata)
-      if (filtered === undefined) {
-        continue
-      }
-      eligible.push(filtered)
-      if (!eligibleByName.has(filtered.name)) {
-        eligibleByName.set(filtered.name, filtered)
-      }
-    }
-    // Fuzzy trigram fallback runs only when BM25 matches nothing among the eligible entities.
-    let fuzzy: { readonly scores: Map<string, number>; readonly truncated: boolean } | undefined
-    let matchScores = bm25
-    if (trimmedQuery !== "" && eligible.length > 0 && eligible.every((e) => !bm25.has(e.name))) {
-      const fallback = fuzzyScoresFromIndex(bm25Index, trimmedQuery)
-      if (fallback.scores.size > 0) {
-        fuzzy = fallback
-        matchScores = fallback.scores
-      }
-    }
+    const { eligible, eligibleByName } = collectEligibleEntities(
+      graph,
+      effectiveOptions,
+      touchedSince,
+      nodeTouched,
+      metadata,
+    )
+    const { fuzzy, matchScores } = selectMatchScores(trimmedQuery, eligible, bm25, bm25Index)
     const usingFuzzy = fuzzy !== undefined
     const queryTokens = trimmedQuery === "" ? [] : bm25Index.analyzer.analyze(trimmedQuery)
     const pool =
       trimmedQuery === "" ? eligible : eligible.filter((entity) => matchScores.has(entity.name))
-
-    const scores = new Map<string, ScoreComponents>()
-    let scored: { entity: Entity; score: number; components: Record<string, number> }[] = pool.map(
-      (entity) => {
-        if (trimmedQuery === "") {
-          return { entity, score: 0, components: { bm25: 0 } }
-        }
-        if (usingFuzzy) {
-          const fuzzyScore = matchScores.get(entity.name) ?? 0
-          return { entity, score: fuzzyScore, components: { fuzzy: fuzzyScore } }
-        }
-        const bm25Score = matchScores.get(entity.name) ?? 0
-        return { entity, score: bm25Score, components: { bm25: bm25Score } }
-      },
-    )
-
+    const queryContext: FindQueryContext = {
+      trimmedQuery,
+      queryTokens,
+      analyzer: bm25Index.analyzer,
+      usingFuzzy,
+    }
+    let scored = scorePool(pool, queryContext, matchScores)
     const depth = Math.max(0, options.depth ?? 0)
     if (trimmedQuery !== "" && depth > 0) {
       scored = applyProximity(scored, graph, depth, eligibleByName)
     }
-
     const latestByEntity = latestTouchingOperations(ops, cutMs)
-    if (options.sort === "recent") {
-      scored.sort((left, right) => compareRecency(latestByEntity, left, right))
-    } else {
-      scored.sort(
-        (left, right) => right.score - left.score || compareNames(left.entity, right.entity),
-      )
-    }
+    sortScoredEntities(scored, options, latestByEntity)
     const count = scored.length
     const pageEntries = page(scored, options)
-    const entities = pageEntries.map((entry) => {
-      const existing = (entry.entity as { readonly version?: unknown }).version
-      const version =
-        typeof existing === "string" ? existing : versions.entities.get(entry.entity.name)
-      const matchedObservations = entry.entity.observations.filter(
-        (content) =>
-          observationMatchesFilters(content, effectiveOptions) &&
-          (trimmedQuery === "" ||
-            observationMatches(queryTokens, content, bm25Index.analyzer, usingFuzzy)),
-      )
-      const limited =
-        options.observationLimit === undefined
-          ? matchedObservations
-          : matchedObservations.slice(0, options.observationLimit)
-      const snippets =
-        options.snippets === true && trimmedQuery !== ""
-          ? Object.fromEntries(
-              limited.map((content) => [
-                content,
-                observationSnippet(queryTokens, content, bm25Index.analyzer, 160, usingFuzzy),
-              ]),
-            )
-          : undefined
-      const latest = latestByEntity.get(entry.entity.name)
-      return {
-        ...entry.entity,
-        observations: limited,
-        ...(options.observationLimit === undefined
-          ? {}
-          : { observationCount: matchedObservations.length }),
-        ...(snippets === undefined ? {} : { snippets }),
-        ...(version === undefined ? {} : { version }),
-        ...(latest === undefined ? {} : { updatedAt: latest.ts, changedBy: latest.node }),
-      }
-    })
+    const entities = buildFindResultEntities(
+      pageEntries,
+      options,
+      effectiveOptions,
+      queryContext,
+      versions,
+      latestByEntity,
+    )
     const returnedScores = nullProtoRecord<ScoreComponents>()
+    const scores = new Map<string, ScoreComponents>()
     for (const entry of pageEntries) {
-      const components: Record<string, number> = { ...entry.components }
-      if (trimmedQuery === "") {
-        components["bm25"] = 0
-      }
+      const components = scoreComponentsFor(entry, trimmedQuery)
       scores.set(entry.entity.name, components)
       returnedScores[entry.entity.name] = components
     }
@@ -2920,14 +2745,84 @@ export class MemoryGraph {
       relations: incidentRelations(graph, entities),
       count,
       scores: returnedScores,
-      scoring: {
-        bm25: true,
-        ...(usingFuzzy ? { fuzzy: true } : {}),
-        proximity: depth > 0 && trimmedQuery !== "",
-      },
-      ...(fuzzy?.truncated === true ? { truncated: true } : {}),
-      ...(options.includeDeleted === true ? { historicalLimit: "retained-log" } : {}),
+      ...findResultExtras(
+        usingFuzzy,
+        depth > 0 && trimmedQuery !== "",
+        fuzzy,
+        options.includeDeleted === true,
+      ),
     }
+  }
+
+  private async findNodesContext(
+    query: string,
+    options: FindNodesOptions,
+  ): Promise<FindNodesContext> {
+    const source = await this.loadFindSource(options)
+    const base = this.findFoldBase(source, options)
+    const resolved = resolveFindQuery(query, options, source.cutOps, base.foldedState)
+    const historical =
+      options.includeDeleted === true ? collectHistorical(source.ops, source.cutMs) : undefined
+    const graph =
+      historical === undefined
+        ? base.graph
+        : mergeHistoricalGraph(base.graph, source.ops, source.cutMs, historical)
+    return {
+      cutMs: source.cutMs,
+      ops: source.ops,
+      graph,
+      foldedState: base.foldedState,
+      versions: base.versions,
+      metadata: base.metadata,
+      effectiveOptions: resolved.options,
+      resolvedQuery: resolved.query,
+    }
+  }
+
+  private async loadFindSource(options: FindNodesOptions): Promise<FindOperationSource> {
+    if (options.asOf !== undefined && !isIsoTimestamp(options.asOf)) {
+      throw new Error(`asOf must be an ISO-8601 timestamp, got ${JSON.stringify(options.asOf)}`)
+    }
+    assertNotCancelled()
+    const cutMs = options.asOf === undefined ? undefined : Date.parse(options.asOf)
+    const view =
+      cutMs === undefined && options.includeDeleted !== true ? await this.readView() : undefined
+    const rawOps = view?.rawOps ?? (await this.log.read())
+    const ops = view !== undefined ? view.visibleOps : visibleOperations(rawOps).visible
+    assertNotCancelled()
+    const cutOps =
+      cutMs === undefined ? ops : ops.filter((operation) => hlcPhysicalMs(operation) <= cutMs)
+    return { cutMs, view, ops, cutOps }
+  }
+
+  private findFoldBase(source: FindOperationSource, options: FindNodesOptions): FindFoldBase {
+    const foldedState =
+      source.view?.state ??
+      foldState(source.ops, source.cutMs === undefined ? {} : { cutMs: source.cutMs })
+    const graph = source.view?.graph ?? foldedState.graph()
+    const versions =
+      source.view !== undefined
+        ? this.graphVersionsOfView(source.view)
+        : this.graphVersionsOfOperations(source.cutOps)
+    const metadata =
+      options.includeExpired === false ? foldedState.metadataView(Date.now()) : undefined
+    return { foldedState, graph, versions, metadata }
+  }
+
+  private bm25IndexFor(
+    ops: readonly Operation[],
+    entities: readonly Entity[],
+    cacheable: boolean,
+  ): Bm25Index {
+    if (!cacheable) {
+      return buildBm25Index(entities)
+    }
+    let index = this.bm25Indexes.get(ops)
+    if (index === undefined) {
+      index = buildBm25Index(entities)
+      this.bm25Indexes.set(ops, index)
+    }
+    return index
   }
 
   /**
@@ -2998,7 +2893,6 @@ export class MemoryGraph {
    * visits neighbours in name order, so the cap drops the far frontier rather than a
    * close one, and `truncated` says it did.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: expansion walks bounded neighbourhoods with type, depth and limit filters
   async expandNodes(names: readonly string[], options: ExpandOptions = {}): Promise<ExpandResult> {
     const view = await this.readView()
     const graph = view.graph
@@ -3008,47 +2902,15 @@ export class MemoryGraph {
     const allowedTypes =
       options.relationTypes === undefined ? undefined : new Set(options.relationTypes)
     const neighbourhood = neighbourhoodIndex(graph)
-    let adjacency: ReadonlyMap<string, ReadonlySet<string>>
-    if (allowedTypes === undefined) {
-      adjacency = neighbourhood.neighbours
-    } else {
-      const filtered = new Map<string, Set<string>>()
-      for (const [from, byType] of neighbourhood.byType) {
-        for (const [relationType, targets] of byType) {
-          if (!allowedTypes.has(relationType)) {
-            continue
-          }
-          const set = filtered.get(from) ?? new Set<string>()
-          for (const target of targets) {
-            set.add(target)
-          }
-          filtered.set(from, set)
-        }
-      }
-      adjacency = filtered
-    }
-    let resolvedNames = names
-    if (options.resolveAliases === true) {
-      resolvedNames = names.map((name) => {
-        try {
-          return aliasInfoFrom(view.visibleOps, view.state, name).canonical ?? name
-        } catch {
-          return name
-        }
-      })
-    }
+    const adjacency = expansionAdjacency(neighbourhood, allowedTypes)
+    const resolvedNames = resolveExpansionNames(names, view, options.resolveAliases === true)
     const start = [...new Set(resolvedNames)].filter((name) => known.has(name)).sort(compareNames)
     const { seen, truncated } = walkNeighbours(start, adjacency, depth, limit)
     const versions = this.graphVersionsOfView(view)
     const entities = graph.entities
       .filter((entity) => seen.has(entity.name))
-      .map((entity) => {
-        const version = versions.entities.get(entity.name)
-        return version === undefined ? entity : { ...entity, version }
-      })
-    const relations = incidentRelations(graph, entities).filter(
-      (relation) => allowedTypes === undefined || allowedTypes.has(relation.relationType),
-    )
+      .map((entity) => versionedExpansionEntity(entity, versions))
+    const relations = expansionRelations(graph, entities, allowedTypes)
     return { entities, relations, truncated }
   }
 
@@ -3181,7 +3043,6 @@ export class MemoryGraph {
   }
 
   /** Review items computed from one already-read view. */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: review gathers expired, stale, unconfirmed and contested facts
   reviewOfView(
     view: GraphView,
     options: { readonly days?: number; readonly now?: Date } = {},
@@ -3193,55 +3054,13 @@ export class MemoryGraph {
     const graph = view.graph
     const metadata = state.metadataView(nowMs)
     const items: ReviewItem[] = []
-    for (const [entityName, byContent] of metadata.observations) {
-      const liveContents = new Set(
-        graph.entities.find((entity) => entity.name === entityName)?.observations ?? [],
-      )
-      for (const [content, entry] of byContent) {
-        const expiry = entry.expiresAt
-        if (expiry === undefined) {
-          continue
-        }
-        const expiresMs = Date.parse(expiry)
-        if (Number.isFinite(expiresMs) && expiresMs <= nowMs && liveContents.has(content)) {
-          items.push({
-            kind: "expired",
-            reason: `expired since ${expiry}`,
-            entityName,
-            content,
-            expiresAt: expiry,
-          })
-        }
-      }
-    }
+    items.push(...expiredReviewItems(metadata, graph, nowMs))
     const freshness = freshnessFrom(ops, metadata)
     const cutoffMs = nowMs - days * DAY_MS
-    for (const entity of graph.entities) {
-      const newest = freshness.get(entity.name)
-      if (newest === undefined || Date.parse(newest) < cutoffMs) {
-        items.push({
-          kind: "unconfirmed",
-          reason: `not confirmed for ${days} days`,
-          entityName: entity.name,
-          ...(newest === undefined ? {} : { lastTouched: newest }),
-        })
-      }
-    }
+    items.push(...unconfirmedReviewItems(graph, freshness, cutoffMs, days))
     const conflicts = this.conflictsOfView(view)
-    for (const entry of conflicts.conflicts) {
-      items.push({
-        kind: "contested",
-        reason: "contested by multiple authors",
-        element: entry.element,
-      })
-    }
-    items.sort(
-      (left, right) =>
-        compareStrings(left.kind, right.kind) ||
-        compareStrings(left.entityName ?? "", right.entityName ?? "") ||
-        compareStrings(left.content ?? "", right.content ?? "") ||
-        compareStrings(left.element ?? "", right.element ?? ""),
-    )
+    items.push(...contestedReviewItems(conflicts.conflicts))
+    items.sort(compareReviewItems)
     return { days, items }
   }
 
@@ -3404,7 +3223,732 @@ export class MemoryGraph {
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: alias chain walks with cycle, dangling and tombstone checks
+interface FindOperationSource {
+  readonly cutMs: number | undefined
+  readonly view: GraphView | undefined
+  readonly ops: readonly Operation[]
+  readonly cutOps: readonly Operation[]
+}
+
+interface FindFoldBase {
+  readonly foldedState: FoldState
+  readonly graph: KnowledgeGraph
+  readonly versions: GraphVersionMaps
+  readonly metadata: MetadataView | undefined
+}
+
+interface FindNodesContext {
+  readonly cutMs: number | undefined
+  readonly ops: readonly Operation[]
+  readonly graph: KnowledgeGraph
+  readonly foldedState: FoldState
+  readonly versions: GraphVersionMaps
+  readonly metadata: MetadataView | undefined
+  readonly effectiveOptions: FindNodesOptions
+  readonly resolvedQuery: string
+}
+
+interface FindQueryContext {
+  readonly trimmedQuery: string
+  readonly queryTokens: readonly string[]
+  readonly analyzer: Bm25Index["analyzer"]
+  readonly usingFuzzy: boolean
+}
+
+interface ScoredEntity {
+  readonly entity: Entity
+  readonly score: number
+  readonly components: Record<string, number>
+}
+
+type EntityWithHistoryState = Entity & {
+  readonly state?: "current" | "historical" | "deleted" | undefined
+  readonly version?: string | undefined
+  readonly node?: string | undefined
+  readonly ts?: string | undefined
+  readonly actor?: OperationActor | undefined
+}
+
+type FindResultEntity = Entity & {
+  readonly observationCount?: number | undefined
+  readonly snippets?: Record<string, string> | undefined
+  readonly version?: string | undefined
+  readonly updatedAt?: string | undefined
+  readonly changedBy?: string | undefined
+}
+
+function collectVisibleAliases(
+  cutOps: readonly Operation[],
+  foldedState: FoldState,
+): Map<string, string> {
+  const aliases = new Map<string, string>()
+  for (const alias of foldedState.aliases.keys()) {
+    try {
+      const info = aliasInfoFrom(cutOps, foldedState, alias)
+      if (info.canonical !== undefined && info.canonical !== alias) {
+        aliases.set(alias, info.canonical)
+      }
+    } catch {
+      // A cycle is refused by aliasInfo; searching stays literal.
+    }
+  }
+  return aliases
+}
+
+function replaceAliasesInQuery(query: string, aliases: ReadonlyMap<string, string>): string {
+  let resolved = query
+  for (const [alias, canonical] of [...aliases.entries()].sort(
+    (left, right) => right[0].length - left[0].length,
+  )) {
+    if (!resolved.includes(alias)) {
+      continue
+    }
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const words = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "gu")
+    resolved = resolved.replace(words, () => canonical)
+  }
+  return resolved
+}
+
+function resolveFindQuery(
+  query: string,
+  options: FindNodesOptions,
+  cutOps: readonly Operation[],
+  foldedState: FoldState,
+): { readonly options: FindNodesOptions; readonly query: string } {
+  if (options.resolveAliases !== true) {
+    return { options, query }
+  }
+  const aliases = collectVisibleAliases(cutOps, foldedState)
+  return {
+    options: {
+      ...options,
+      ...(options.relatedTo === undefined
+        ? {}
+        : { relatedTo: aliases.get(options.relatedTo) ?? options.relatedTo }),
+      ...(options.value === undefined
+        ? {}
+        : { value: aliases.get(options.value) ?? options.value }),
+    },
+    query: replaceAliasesInQuery(query, aliases),
+  }
+}
+
+function latestHistoricalEntityOperations(
+  ops: readonly Operation[],
+  cutMs: number | undefined,
+): Map<string, Operation> {
+  const latestByEntity = new Map<string, Operation>()
+  for (const op of ops) {
+    if (
+      !isGraphOperation(op) ||
+      op.type === "shard.compact" ||
+      (cutMs !== undefined && hlcPhysicalMs(op) > cutMs)
+    ) {
+      continue
+    }
+    for (const name of namesIn(op)) {
+      const current = latestByEntity.get(name)
+      if (current === undefined || compareOperations(op, current) > 0) {
+        latestByEntity.set(name, op)
+      }
+    }
+  }
+  return latestByEntity
+}
+
+function withLatestEntityMetadata(
+  entity: Entity,
+  latest: Operation | undefined,
+): EntityWithHistoryState {
+  return {
+    ...entity,
+    state: "current",
+    ...(latest === undefined
+      ? {}
+      : {
+          version: latest.id,
+          node: latest.node,
+          ts: latest.ts,
+          ...(latest.actor === undefined ? {} : { actor: latest.actor }),
+        }),
+  }
+}
+
+function mergedEntityWithGhost(existing: Entity, ghost: HistoricalGhost): Entity {
+  const present = new Set(existing.observations)
+  const extras = ghost.observations.filter((content) => !present.has(content))
+  const merged: EntityWithHistoryState = {
+    ...existing,
+    observations: [...existing.observations, ...extras],
+    state: "historical",
+  }
+  return merged
+}
+
+function mergeHistoricalEntities(
+  entities: readonly Entity[],
+  ops: readonly Operation[],
+  cutMs: number | undefined,
+  ghosts: readonly HistoricalGhost[],
+): Entity[] {
+  const latestByEntity = latestHistoricalEntityOperations(ops, cutMs)
+  const mergedEntities: Entity[] = entities.map((entity) =>
+    withLatestEntityMetadata(entity, latestByEntity.get(entity.name)),
+  )
+  const mergedByName = new Map(mergedEntities.map((entity) => [entity.name, entity]))
+  for (const ghost of ghosts) {
+    const existing = mergedByName.get(ghost.name)
+    if (existing === undefined) {
+      mergedEntities.push(ghost)
+      mergedByName.set(ghost.name, ghost)
+      continue
+    }
+    if (ghost.state !== "historical") {
+      continue
+    }
+    const merged = mergedEntityWithGhost(existing, ghost)
+    const index = mergedEntities.indexOf(existing)
+    if (index >= 0) {
+      mergedEntities[index] = merged
+    }
+    mergedByName.set(ghost.name, merged)
+  }
+  return mergedEntities
+}
+
+function mergeHistoricalGraph(
+  graph: KnowledgeGraph,
+  ops: readonly Operation[],
+  cutMs: number | undefined,
+  historical: { readonly ghosts: HistoricalGhost[]; readonly relations: Relation[] },
+): KnowledgeGraph {
+  const mergedEntities = mergeHistoricalEntities(graph.entities, ops, cutMs, historical.ghosts)
+  const relationByKey = new Map<string, Relation>()
+  for (const relation of [...graph.relations, ...historical.relations]) {
+    relationByKey.set(relationKey(relation), relation)
+  }
+  return { entities: mergedEntities, relations: [...relationByKey.values()] }
+}
+
+function parseFindUpdatedSince(updatedSince: string): number {
+  const sinceMs = parseIsoTimestamp(updatedSince)
+  if (sinceMs === undefined) {
+    throw new Error(
+      `updatedSince must be an ISO-8601 timestamp, got ${JSON.stringify(updatedSince)}`,
+    )
+  }
+  return sinceMs
+}
+
+function touchedSinceNames(
+  ops: readonly Operation[],
+  sinceMs: number,
+  cutMs: number | undefined,
+): Set<string> {
+  const touched = new Set<string>()
+  for (const op of ops) {
+    if (op.type === "shard.compact" || hlcPhysicalMs(op) < sinceMs) {
+      continue
+    }
+    if (cutMs !== undefined && hlcPhysicalMs(op) > cutMs) {
+      continue
+    }
+    for (const name of namesIn(op)) {
+      touched.add(name)
+    }
+  }
+  return touched
+}
+
+function nodeTouchedNames(
+  ops: readonly Operation[],
+  node: string,
+  cutMs: number | undefined,
+): Set<string> {
+  const touched = new Set<string>()
+  for (const op of ops) {
+    if (op.type === "shard.compact" || op.node !== node) {
+      continue
+    }
+    if (cutMs !== undefined && hlcPhysicalMs(op) > cutMs) {
+      continue
+    }
+    for (const name of namesIn(op)) {
+      touched.add(name)
+    }
+  }
+  return touched
+}
+
+function expiryFilteredEntities(
+  entities: readonly Entity[],
+  metadata: MetadataView | undefined,
+): readonly Entity[] {
+  if (metadata === undefined) {
+    return entities
+  }
+  const filtered: Entity[] = []
+  for (const entity of entities) {
+    const candidate = applyExpiryFilter(entity, metadata)
+    if (candidate !== undefined) {
+      filtered.push(candidate)
+    }
+  }
+  return filtered
+}
+
+function collectEligibleEntities(
+  graph: KnowledgeGraph,
+  options: FindNodesOptions,
+  touchedSince: ReadonlySet<string> | undefined,
+  nodeTouched: ReadonlySet<string> | undefined,
+  metadata: MetadataView | undefined,
+): { readonly eligible: Entity[]; readonly eligibleByName: Map<string, Entity> } {
+  const eligible: Entity[] = []
+  const eligibleByName = new Map<string, Entity>()
+  for (const entity of graph.entities) {
+    if (nodeTouched !== undefined && !nodeTouched.has(entity.name)) {
+      continue
+    }
+    if (!passesStructuredFilters(entity, graph, options, touchedSince)) {
+      continue
+    }
+    const filtered = applyExpiryFilter(entity, metadata)
+    if (filtered === undefined) {
+      continue
+    }
+    eligible.push(filtered)
+    if (!eligibleByName.has(filtered.name)) {
+      eligibleByName.set(filtered.name, filtered)
+    }
+  }
+  return { eligible, eligibleByName }
+}
+
+function matchesNoBm25Entity(
+  entities: readonly Entity[],
+  bm25: ReadonlyMap<string, number>,
+): boolean {
+  return entities.every((entity) => !bm25.has(entity.name))
+}
+
+function selectMatchScores(
+  trimmedQuery: string,
+  eligible: readonly Entity[],
+  bm25: ReadonlyMap<string, number>,
+  index: Bm25Index,
+): {
+  readonly fuzzy: { readonly scores: Map<string, number>; readonly truncated: boolean } | undefined
+  readonly matchScores: ReadonlyMap<string, number>
+} {
+  if (trimmedQuery === "" || eligible.length === 0 || !matchesNoBm25Entity(eligible, bm25)) {
+    return { fuzzy: undefined, matchScores: bm25 }
+  }
+  const fallback = fuzzyScoresFromIndex(index, trimmedQuery)
+  if (fallback.scores.size === 0) {
+    return { fuzzy: undefined, matchScores: bm25 }
+  }
+  return { fuzzy: fallback, matchScores: fallback.scores }
+}
+
+function scoreEntity(
+  entity: Entity,
+  query: FindQueryContext,
+  matchScores: ReadonlyMap<string, number>,
+): ScoredEntity {
+  if (query.trimmedQuery === "") {
+    return { entity, score: 0, components: { bm25: 0 } }
+  }
+  const score = matchScores.get(entity.name) ?? 0
+  if (query.usingFuzzy) {
+    return { entity, score, components: { fuzzy: score } }
+  }
+  return { entity, score, components: { bm25: score } }
+}
+
+function scorePool(
+  pool: readonly Entity[],
+  query: FindQueryContext,
+  matchScores: ReadonlyMap<string, number>,
+): ScoredEntity[] {
+  return pool.map((entity) => scoreEntity(entity, query, matchScores))
+}
+
+function compareRelevance(left: ScoredEntity, right: ScoredEntity): number {
+  return right.score - left.score || compareNames(left.entity, right.entity)
+}
+
+function sortScoredEntities(
+  scored: ScoredEntity[],
+  options: FindNodesOptions,
+  latestByEntity: ReadonlyMap<string, Operation>,
+): void {
+  if (options.sort === "recent") {
+    scored.sort((left, right) => compareRecency(latestByEntity, left, right))
+    return
+  }
+  scored.sort(compareRelevance)
+}
+
+function observationMatchesFind(
+  content: string,
+  effectiveOptions: FindNodesOptions,
+  query: FindQueryContext,
+): boolean {
+  return (
+    observationMatchesFilters(content, effectiveOptions) &&
+    (query.trimmedQuery === "" ||
+      observationMatches(query.queryTokens, content, query.analyzer, query.usingFuzzy))
+  )
+}
+
+function matchedResultObservations(
+  entity: Entity,
+  effectiveOptions: FindNodesOptions,
+  query: FindQueryContext,
+): string[] {
+  return entity.observations.filter((content) =>
+    observationMatchesFind(content, effectiveOptions, query),
+  )
+}
+
+function resultSnippets(
+  observations: readonly string[],
+  options: FindNodesOptions,
+  query: FindQueryContext,
+): Record<string, string> | undefined {
+  if (options.snippets !== true || query.trimmedQuery === "") {
+    return undefined
+  }
+  return Object.fromEntries(
+    observations.map((content) => [
+      content,
+      observationSnippet(query.queryTokens, content, query.analyzer, 160, query.usingFuzzy),
+    ]),
+  )
+}
+
+function findEntityVersion(entity: Entity, versions: GraphVersionMaps): string | undefined {
+  const existing = (entity as { readonly version?: unknown }).version
+  return typeof existing === "string" ? existing : versions.entities.get(entity.name)
+}
+
+function buildFindResultEntity(
+  entry: ScoredEntity,
+  options: FindNodesOptions,
+  effectiveOptions: FindNodesOptions,
+  query: FindQueryContext,
+  versions: GraphVersionMaps,
+  latestByEntity: ReadonlyMap<string, Operation>,
+): FindResultEntity {
+  const matchedObservations = matchedResultObservations(entry.entity, effectiveOptions, query)
+  const limited =
+    options.observationLimit === undefined
+      ? matchedObservations
+      : matchedObservations.slice(0, options.observationLimit)
+  const snippets = resultSnippets(limited, options, query)
+  const version = findEntityVersion(entry.entity, versions)
+  const latest = latestByEntity.get(entry.entity.name)
+  return {
+    ...entry.entity,
+    observations: limited,
+    ...(options.observationLimit === undefined
+      ? {}
+      : { observationCount: matchedObservations.length }),
+    ...(snippets === undefined ? {} : { snippets }),
+    ...(version === undefined ? {} : { version }),
+    ...(latest === undefined ? {} : { updatedAt: latest.ts, changedBy: latest.node }),
+  }
+}
+
+function buildFindResultEntities(
+  pageEntries: readonly ScoredEntity[],
+  options: FindNodesOptions,
+  effectiveOptions: FindNodesOptions,
+  query: FindQueryContext,
+  versions: GraphVersionMaps,
+  latestByEntity: ReadonlyMap<string, Operation>,
+): FindResultEntity[] {
+  return pageEntries.map((entry) =>
+    buildFindResultEntity(entry, options, effectiveOptions, query, versions, latestByEntity),
+  )
+}
+
+function scoreComponentsFor(entry: ScoredEntity, trimmedQuery: string): Record<string, number> {
+  const components: Record<string, number> = { ...entry.components }
+  if (trimmedQuery === "") {
+    components["bm25"] = 0
+  }
+  return components
+}
+
+function findResultExtras(
+  usingFuzzy: boolean,
+  proximity: boolean,
+  fuzzy: { readonly truncated: boolean } | undefined,
+  includeDeleted: boolean,
+): Pick<FindNodesResult, "scoring" | "truncated" | "historicalLimit"> {
+  return {
+    scoring: {
+      bm25: true,
+      ...(usingFuzzy ? { fuzzy: true } : {}),
+      proximity,
+    },
+    ...(fuzzy?.truncated === true ? { truncated: true } : {}),
+    ...(includeDeleted ? { historicalLimit: "retained-log" } : {}),
+  }
+}
+
+interface ConflictBucket {
+  readonly element: string
+  readonly latest: Map<string, Operation>
+  operations: number
+}
+
+function newestConflictOperation(latest: Iterable<Operation>): Operation | undefined {
+  let newest: Operation | undefined
+  for (const op of latest) {
+    if (newest === undefined || compareOperations(op, newest) > 0) {
+      newest = op
+    }
+  }
+  return newest
+}
+
+function settleTargetPresent(
+  target: {
+    readonly entityName?: string | undefined
+    readonly content?: string | undefined
+    readonly from?: string | undefined
+    readonly to?: string | undefined
+    readonly relationType?: string | undefined
+  },
+  people: ReadonlyMap<string, Entity>,
+  foldedRelations: ReadonlySet<string>,
+): boolean | undefined {
+  if (target.entityName !== undefined && target.content !== undefined) {
+    const entity = people.get(target.entityName)
+    return entity?.observations.includes(target.content) === true
+  }
+  if (target.from !== undefined && target.to !== undefined && target.relationType !== undefined) {
+    return foldedRelations.has(
+      relationKey({ from: target.from, to: target.to, relationType: target.relationType }),
+    )
+  }
+  if (target.entityName !== undefined) {
+    return people.has(target.entityName)
+  }
+  return undefined
+}
+
+function conflictStillStands(
+  key: string,
+  entry: ConflictBucket,
+  state: FoldState,
+  people: ReadonlyMap<string, Entity>,
+  foldedRelations: ReadonlySet<string>,
+): boolean {
+  const settle = state.conflictSettles.get(key)
+  if (settle === undefined) {
+    return true
+  }
+  const newestOp = newestConflictOperation(entry.latest.values())
+  if (newestOp !== undefined && compareStamps(settle.order, stampOf(newestOp)) <= 0) {
+    return true
+  }
+  // The settled value must still match the fold to keep the element quiet.
+  const present = settleTargetPresent(settle.target, people, foldedRelations)
+  return present === undefined ? true : present !== settle.present
+}
+
+interface GraphVersionMaps {
+  readonly entities: ReadonlyMap<string, string>
+  readonly observations: ReadonlyMap<string, string>
+  readonly relations: ReadonlyMap<string, string>
+}
+
+function latestKeyObservation(
+  ops: readonly Operation[],
+  entityName: string,
+  key: string,
+): Operation | undefined {
+  let latest: Operation | undefined
+  for (const op of ops) {
+    if (op.type !== "observation.add" && op.type !== "observation.delete") {
+      continue
+    }
+    if (op.entityName !== entityName) {
+      continue
+    }
+    if (observationKeyToken(op.content) !== key) {
+      continue
+    }
+    if (latest === undefined || compareOperations(op, latest) > 0) {
+      latest = op
+    }
+  }
+  return latest
+}
+
+function preconditionTarget(
+  spec: PreconditionSpec,
+  view: GraphView,
+  versions: GraphVersionMaps,
+): { readonly actual: string | null; readonly current: Entity | undefined } {
+  const findEntity = (name: string): Entity | undefined =>
+    view.graph.entities.find((entity) => entity.name === name)
+  switch (spec.kind) {
+    case "entity":
+      return {
+        actual: versions.entities.get(spec.name) ?? null,
+        current: findEntity(spec.name),
+      }
+    case "observation":
+      return {
+        actual:
+          versions.observations.get(observationContentKey(spec.entityName, spec.content)) ?? null,
+        current: findEntity(spec.entityName),
+      }
+    case "relation":
+      return {
+        actual:
+          versions.relations.get(
+            relationKey({
+              from: spec.from,
+              to: spec.to,
+              relationType: spec.relationType,
+            }),
+          ) ?? null,
+        current: undefined,
+      }
+    case "key": {
+      const latest = latestKeyObservation(view.visibleOps, spec.entityName, spec.key)
+      return {
+        actual: latest?.id ?? null,
+        current: findEntity(spec.entityName),
+      }
+    }
+  }
+}
+
+function preconditionLabel(spec: PreconditionSpec): string {
+  switch (spec.kind) {
+    case "entity":
+      return `entity ${JSON.stringify(spec.name)}`
+    case "observation":
+      return `observation ${JSON.stringify(spec.entityName)} ${JSON.stringify(spec.content)}`
+    case "relation":
+      return `relation ${spec.from}|${spec.to}|${spec.relationType}`
+    case "key":
+      return `key ${spec.entityName}:${spec.key}`
+  }
+}
+
+function preconditionError(
+  spec: PreconditionSpec,
+  actual: string | null,
+  current: Entity | undefined,
+): PreconditionFailedError {
+  return new PreconditionFailedError(
+    `precondition failed for ${preconditionLabel(spec)}: expected version ${spec.expected ?? "none"}, actual ${actual ?? "none"}`,
+    spec.expected ?? "none",
+    actual,
+    current,
+  )
+}
+
+function latestEntityStamps(ops: readonly Operation[]): Map<string, Stamp> {
+  const latestEntityOp = new Map<string, Stamp>()
+  for (const op of ops) {
+    if (op.type !== "entity.create" && op.type !== "entity.delete") {
+      continue
+    }
+    const stamp = stampOf(op)
+    const current = latestEntityOp.get(op.name)
+    if (current === undefined || compareStamps(stamp, current) > 0) {
+      latestEntityOp.set(op.name, stamp)
+    }
+  }
+  return latestEntityOp
+}
+
+function visibleAliasRecord(
+  alias: string,
+  state: FoldState,
+  present: ReadonlySet<string>,
+  latestEntityOp: ReadonlyMap<string, Stamp>,
+): AliasRecord | undefined {
+  const record = state.aliases.get(alias)
+  if (record === undefined || record.removed || present.has(alias)) {
+    return undefined
+  }
+  const entityStamp = latestEntityOp.get(alias)
+  if (entityStamp !== undefined && compareStamps(record.order, entityStamp) <= 0) {
+    return undefined
+  }
+  return record
+}
+
+type AliasChainStep =
+  | {
+      readonly kind: "done"
+      readonly dangling: boolean
+      readonly canonical: string | undefined
+    }
+  | { readonly kind: "next"; readonly target: string }
+
+function aliasChainStep(
+  chain: string[],
+  current: string,
+  state: FoldState,
+  present: ReadonlySet<string>,
+  latestEntityOp: ReadonlyMap<string, Stamp>,
+): AliasChainStep {
+  const record = visibleAliasRecord(current, state, present, latestEntityOp)
+  if (record === undefined) {
+    const canonical = present.has(current) ? current : chain.length > 1 ? undefined : current
+    return { kind: "done", dangling: false, canonical }
+  }
+  const target = record.target
+  if (target === undefined) {
+    return { kind: "done", dangling: false, canonical: undefined }
+  }
+  if (chain.includes(target)) {
+    throw new Error(`alias cycle: ${[...chain, target].join(" -> ")}`)
+  }
+  chain.push(target)
+  if (present.has(target)) {
+    return { kind: "done", dangling: false, canonical: target }
+  }
+  if (visibleAliasRecord(target, state, present, latestEntityOp) === undefined) {
+    return { kind: "done", dangling: true, canonical: undefined }
+  }
+  return { kind: "next", target }
+}
+
+function walkAliasChain(
+  name: string,
+  state: FoldState,
+  present: ReadonlySet<string>,
+  latestEntityOp: ReadonlyMap<string, Stamp>,
+): {
+  readonly chain: string[]
+  readonly dangling: boolean
+  readonly canonical: string | undefined
+} {
+  const chain = [name]
+  let current = name
+  for (let depth = 0; depth < 32; depth += 1) {
+    const step = aliasChainStep(chain, current, state, present, latestEntityOp)
+    if (step.kind === "done") {
+      return { chain, dangling: step.dangling, canonical: step.canonical }
+    }
+    current = step.target
+  }
+  return { chain, dangling: false, canonical: undefined }
+}
+
 function aliasInfoFrom(
   ops: readonly Operation[],
   state: ReturnType<typeof foldState>,
@@ -3417,66 +3961,8 @@ function aliasInfoFrom(
   readonly present: boolean
 } {
   const present = new Set(state.graph().entities.map((entity) => entity.name))
-  const latestEntityOp = new Map<string, Stamp>()
-  for (const op of ops) {
-    if (op.type !== "entity.create" && op.type !== "entity.delete") {
-      continue
-    }
-    const stamp = stampOf(op)
-    const current = latestEntityOp.get(op.name)
-    if (current === undefined || compareStamps(stamp, current) > 0) {
-      latestEntityOp.set(op.name, stamp)
-    }
-  }
-  const visibleAlias = (
-    alias: string,
-  ):
-    | {
-        readonly target?: string | undefined
-        readonly removed: boolean
-        readonly order: Stamp
-      }
-    | undefined => {
-    const record = state.aliases.get(alias)
-    if (record === undefined || record.removed || present.has(alias)) {
-      return undefined
-    }
-    const entityStamp = latestEntityOp.get(alias)
-    if (entityStamp !== undefined && compareStamps(record.order, entityStamp) <= 0) {
-      return undefined
-    }
-    return record
-  }
-  const chain = [name]
-  let current = name
-  let dangling = false
-  let canonical: string | undefined
-  for (let depth = 0; depth < 32; depth += 1) {
-    const record = visibleAlias(current)
-    if (record === undefined) {
-      canonical = present.has(current) ? current : chain.length > 1 ? undefined : current
-      break
-    }
-    const target = record.target
-    if (target === undefined) {
-      break
-    }
-    if (chain.includes(target)) {
-      throw new Error(`alias cycle: ${[...chain, target].join(" -> ")}`)
-    }
-    chain.push(target)
-    if (present.has(target)) {
-      canonical = target
-      break
-    }
-    const next = visibleAlias(target)
-    if (next === undefined) {
-      dangling = true
-      canonical = undefined
-      break
-    }
-    current = target
-  }
+  const latestEntityOp = latestEntityStamps(ops)
+  const { chain, dangling, canonical } = walkAliasChain(name, state, present, latestEntityOp)
   return {
     name,
     canonical,
@@ -3531,6 +4017,70 @@ function neighbourhoodIndex(graph: KnowledgeGraph): NeighbourhoodIndex {
   const index = { neighbours, byType }
   neighbourhoodIndexes.set(graph, index)
   return index
+}
+
+type VersionedEntity = Entity & { readonly version?: string | undefined }
+
+function expansionAdjacency(
+  index: NeighbourhoodIndex,
+  allowedTypes: ReadonlySet<string> | undefined,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  if (allowedTypes === undefined) {
+    return index.neighbours
+  }
+  const filtered = new Map<string, Set<string>>()
+  for (const [from, byType] of index.byType) {
+    for (const [relationType, targets] of byType) {
+      if (!allowedTypes.has(relationType)) {
+        continue
+      }
+      for (const target of targets) {
+        addNeighbourSet(filtered, from, target)
+      }
+    }
+  }
+  return filtered
+}
+
+function resolveAliasName(name: string, view: GraphView): string {
+  try {
+    return aliasInfoFrom(view.visibleOps, view.state, name).canonical ?? name
+  } catch {
+    return name
+  }
+}
+
+function resolveExpansionNames(
+  names: readonly string[],
+  view: GraphView,
+  resolveAliases: boolean,
+): readonly string[] {
+  if (!resolveAliases) {
+    return names
+  }
+  return names.map((name) => resolveAliasName(name, view))
+}
+
+function versionedExpansionEntity(entity: Entity, versions: GraphVersionMaps): VersionedEntity {
+  const version = versions.entities.get(entity.name)
+  return version === undefined ? entity : { ...entity, version }
+}
+
+function relationTypeAllowed(
+  relation: Relation,
+  allowedTypes: ReadonlySet<string> | undefined,
+): boolean {
+  return allowedTypes === undefined || allowedTypes.has(relation.relationType)
+}
+
+function expansionRelations(
+  graph: KnowledgeGraph,
+  entities: readonly Entity[],
+  allowedTypes: ReadonlySet<string> | undefined,
+): Relation[] {
+  return incidentRelations(graph, entities).filter((relation) =>
+    relationTypeAllowed(relation, allowedTypes),
+  )
 }
 
 /** Whether one observation satisfies the key/value filters of find_nodes. */
@@ -3621,7 +4171,181 @@ interface HistoricalGhost extends Entity {
   readonly actor?: OperationActor | undefined
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: historical fold replays every operation kind into ghost entities
+interface HistoricalEntityInfo {
+  readonly entityType: string
+  readonly op: Operation
+}
+
+interface HistoricalObservationEntry {
+  added?: Operation
+  deleted?: Operation
+}
+
+type HistoricalObservations = Map<string, Map<string, HistoricalObservationEntry>>
+
+interface HistoricalRelationEntry {
+  readonly relation: Relation
+  readonly op: Operation
+}
+
+type HistoricalRelations = Map<string, HistoricalRelationEntry>
+
+function historicalOperations(
+  allOps: readonly Operation[],
+  cutMs: number | undefined,
+): Operation[] {
+  return [...visibleOperations(allOps).visible]
+    .filter((op) => op.type !== "shard.compact")
+    .filter((op) => cutMs === undefined || hlcPhysicalMs(op) <= cutMs)
+    .sort(compareOperations)
+}
+
+function historicalObservationEntry(
+  observations: HistoricalObservations,
+  entityName: string,
+  content: string,
+): HistoricalObservationEntry {
+  let byContent = observations.get(entityName)
+  if (byContent === undefined) {
+    byContent = new Map()
+    observations.set(entityName, byContent)
+  }
+  let entry = byContent.get(content)
+  if (entry === undefined) {
+    entry = {}
+    byContent.set(content, entry)
+  }
+  return entry
+}
+
+function applyHistoricalOperation(
+  entityInfo: Map<string, HistoricalEntityInfo>,
+  observations: HistoricalObservations,
+  relations: HistoricalRelations,
+  op: Operation,
+): void {
+  switch (op.type) {
+    case "entity.create":
+      entityInfo.set(op.name, { entityType: op.entityType, op })
+      break
+    case "entity.delete": {
+      const info = entityInfo.get(op.name)
+      if (info !== undefined) {
+        entityInfo.set(op.name, { entityType: info.entityType, op })
+      }
+      break
+    }
+    case "observation.add": {
+      if (!entityInfo.has(op.entityName)) {
+        entityInfo.set(op.entityName, { entityType: "unknown", op })
+      }
+      historicalObservationEntry(observations, op.entityName, op.content).added = op
+      break
+    }
+    case "observation.delete":
+      historicalObservationEntry(observations, op.entityName, op.content).deleted = op
+      break
+    case "relation.add":
+    case "relation.delete": {
+      const relation = { from: op.from, to: op.to, relationType: op.relationType }
+      relations.set(relationKey(relation), { relation, op })
+      break
+    }
+    default:
+      break
+  }
+}
+
+function historicalObservationEvents(
+  contents: ReadonlyMap<string, HistoricalObservationEntry> | undefined,
+): Operation[] {
+  if (contents === undefined) {
+    return []
+  }
+  const events: Operation[] = []
+  for (const entry of contents.values()) {
+    if (entry.added !== undefined) {
+      events.push(entry.added)
+    }
+    if (entry.deleted !== undefined) {
+      events.push(entry.deleted)
+    }
+  }
+  return events
+}
+
+function historicalObservedContents(
+  contents: ReadonlyMap<string, HistoricalObservationEntry> | undefined,
+): string[] {
+  if (contents === undefined) {
+    return []
+  }
+  const observations: string[] = []
+  for (const [content, entry] of contents) {
+    if (entry.added !== undefined) {
+      observations.push(content)
+    }
+  }
+  return observations
+}
+
+function hasDeletedObservation(
+  contents: ReadonlyMap<string, HistoricalObservationEntry> | undefined,
+): boolean {
+  if (contents === undefined) {
+    return false
+  }
+  for (const entry of contents.values()) {
+    if (entry.deleted !== undefined) {
+      return true
+    }
+  }
+  return false
+}
+
+function historicalEntityState(
+  info: HistoricalEntityInfo,
+  contents: ReadonlyMap<string, HistoricalObservationEntry> | undefined,
+): HistoricalGhost["state"] | "current" {
+  if (info.op.type === "entity.delete") {
+    return "deleted"
+  }
+  return hasDeletedObservation(contents) ? "historical" : "current"
+}
+
+function newestHistoricalOperation(infoOp: Operation, events: readonly Operation[]): Operation {
+  let newest = infoOp
+  for (const op of events) {
+    if (compareOperations(op, newest) > 0) {
+      newest = op
+    }
+  }
+  return newest
+}
+
+function historicalGhost(
+  name: string,
+  info: HistoricalEntityInfo,
+  contents: ReadonlyMap<string, HistoricalObservationEntry> | undefined,
+): HistoricalGhost | undefined {
+  const state = historicalEntityState(info, contents)
+  if (state === "current") {
+    return undefined
+  }
+  const events = historicalObservationEvents(contents)
+  const newest = newestHistoricalOperation(info.op, events)
+  return {
+    name,
+    entityType: info.entityType,
+    observations: historicalObservedContents(contents),
+    state,
+    version: newest.id,
+    node: newest.node,
+    ts: newest.ts,
+    ...(newest.actor === undefined ? {} : { actor: newest.actor }),
+  }
+}
+
 function collectHistorical(
   allOps: readonly Operation[],
   cutMs: number | undefined,
@@ -3629,88 +4353,18 @@ function collectHistorical(
   ghosts: HistoricalGhost[]
   relations: Relation[]
 } {
-  const ops = visibleOperations(allOps).visible
-  const entityInfo = new Map<string, { entityType: string; op: Operation }>()
-  const observations = new Map<string, Map<string, { added?: Operation; deleted?: Operation }>>()
-  const relations = new Map<string, { relation: Relation; op: Operation }>()
-  const sorted = [...ops]
-    .filter((op) => op.type !== "shard.compact")
-    .filter((op) => cutMs === undefined || hlcPhysicalMs(op) <= cutMs)
-    .sort(compareOperations)
-  for (const op of sorted) {
-    switch (op.type) {
-      case "entity.create": {
-        entityInfo.set(op.name, { entityType: op.entityType, op })
-        break
-      }
-      case "entity.delete": {
-        const info = entityInfo.get(op.name)
-        if (info !== undefined) {
-          entityInfo.set(op.name, { entityType: info.entityType, op })
-        }
-        break
-      }
-      case "observation.add": {
-        if (!entityInfo.has(op.entityName)) {
-          entityInfo.set(op.entityName, { entityType: "unknown", op })
-        }
-        const byContent =
-          observations.get(op.entityName) ??
-          new Map<string, { added?: Operation; deleted?: Operation }>()
-        const entry = byContent.get(op.content) ?? {}
-        entry.added = op
-        byContent.set(op.content, entry)
-        observations.set(op.entityName, byContent)
-        break
-      }
-      case "observation.delete": {
-        const byContent =
-          observations.get(op.entityName) ??
-          new Map<string, { added?: Operation; deleted?: Operation }>()
-        const entry = byContent.get(op.content) ?? {}
-        entry.deleted = op
-        byContent.set(op.content, entry)
-        observations.set(op.entityName, byContent)
-        break
-      }
-      case "relation.add":
-      case "relation.delete": {
-        const relation = { from: op.from, to: op.to, relationType: op.relationType }
-        relations.set(relationKey(relation), { relation, op })
-        break
-      }
-      default:
-        break
-    }
+  const entityInfo = new Map<string, HistoricalEntityInfo>()
+  const observations: HistoricalObservations = new Map()
+  const relations: HistoricalRelations = new Map()
+  for (const op of historicalOperations(allOps, cutMs)) {
+    applyHistoricalOperation(entityInfo, observations, relations, op)
   }
   const ghosts: HistoricalGhost[] = []
   for (const [name, info] of entityInfo) {
-    const contents = observations.get(name)
-    const events = [...(contents?.values() ?? [])].flatMap((entry) =>
-      [entry.added, entry.deleted].filter((op): op is Operation => op !== undefined),
-    )
-    const hasDeleted = [...(contents?.values() ?? [])].some((entry) => entry.deleted !== undefined)
-    const state =
-      info.op.type === "entity.delete" ? "deleted" : hasDeleted ? "historical" : "current"
-    if (state === "current") {
-      continue
+    const ghost = historicalGhost(name, info, observations.get(name))
+    if (ghost !== undefined) {
+      ghosts.push(ghost)
     }
-    const candidates = [info.op, ...events]
-    const newest = candidates.reduce((latest, op) =>
-      compareOperations(op, latest) > 0 ? op : latest,
-    )
-    ghosts.push({
-      name,
-      entityType: info.entityType,
-      observations: [...(contents?.entries() ?? [])]
-        .filter(([, entry]) => entry.added !== undefined)
-        .map(([content]) => content),
-      state,
-      version: newest.id,
-      node: newest.node,
-      ts: newest.ts,
-      ...(newest.actor === undefined ? {} : { actor: newest.actor }),
-    })
   }
   return {
     ghosts,
@@ -3718,15 +4372,36 @@ function collectHistorical(
   }
 }
 
-/** Add graph-proximity neighbours with a decaying boost that never overtakes a seed. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: proximity performs bounded breadth-first boosts over the graph
-function applyProximity(
-  entries: readonly { entity: Entity; score: number; components: Record<string, number> }[],
-  graph: KnowledgeGraph,
+function expandProximityFrontier(
+  frontier: readonly string[],
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
+  eligible: ReadonlyMap<string, Entity>,
+  visited: Set<string>,
+  boost: number,
+  proximity: Map<string, number>,
+): string[] {
+  const next: string[] = []
+  for (const name of frontier) {
+    for (const neighbour of adjacency.get(name) ?? []) {
+      if (!eligible.has(neighbour) || visited.has(neighbour)) {
+        continue
+      }
+      visited.add(neighbour)
+      next.push(neighbour)
+      if (boost > (proximity.get(neighbour) ?? 0)) {
+        proximity.set(neighbour, boost)
+      }
+    }
+  }
+  return next
+}
+
+function proximityBoosts(
+  entries: readonly ScoredEntity[],
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
   depth: number,
   eligible: ReadonlyMap<string, Entity>,
-): { entity: Entity; score: number; components: Record<string, number> }[] {
-  const adjacency = neighbourhoodIndex(graph).neighbours
+): Map<string, number> {
   const proximity = new Map<string, number>()
   for (const seed of entries) {
     if (seed.score <= 0) {
@@ -3736,37 +4411,35 @@ function applyProximity(
     let frontier: string[] = [seed.entity.name]
     for (let hop = 1; hop <= depth && frontier.length > 0; hop += 1) {
       const boost = seed.score * 0.5 ** hop
-      const next: string[] = []
-      for (const name of frontier) {
-        for (const neighbour of adjacency.get(name) ?? []) {
-          if (!eligible.has(neighbour) || visited.has(neighbour)) {
-            continue
-          }
-          visited.add(neighbour)
-          next.push(neighbour)
-          const current = proximity.get(neighbour) ?? 0
-          if (boost > current) {
-            proximity.set(neighbour, boost)
-          }
-        }
-      }
-      frontier = next
+      frontier = expandProximityFrontier(frontier, adjacency, eligible, visited, boost, proximity)
     }
   }
+  return proximity
+}
+
+function boostedProximityEntry(
+  entry: ScoredEntity,
+  proximity: ReadonlyMap<string, number>,
+): ScoredEntity {
+  const boost = proximity.get(entry.entity.name) ?? 0
+  const components: Record<string, number> = {
+    ...entry.components,
+    ...(boost > 0 ? { proximity: boost } : {}),
+  }
+  return {
+    entity: entry.entity,
+    score: Math.max(entry.score, boost),
+    components,
+  }
+}
+
+function mergeProximityEntries(
+  entries: readonly ScoredEntity[],
+  proximity: ReadonlyMap<string, number>,
+  eligible: ReadonlyMap<string, Entity>,
+): ScoredEntity[] {
   const byName = new Map(entries.map((entry) => [entry.entity.name, entry]))
-  const result: { entity: Entity; score: number; components: Record<string, number> }[] =
-    entries.map((entry) => {
-      const boost = proximity.get(entry.entity.name) ?? 0
-      const components: Record<string, number> = {
-        ...entry.components,
-        ...(boost > 0 ? { proximity: boost } : {}),
-      }
-      return {
-        entity: entry.entity,
-        score: Math.max(entry.score, boost),
-        components,
-      }
-    })
+  const result = entries.map((entry) => boostedProximityEntry(entry, proximity))
   for (const [name, boost] of proximity) {
     if (byName.has(name)) {
       continue
@@ -3782,6 +4455,18 @@ function applyProximity(
     })
   }
   return result
+}
+
+/** Add graph-proximity neighbours with a decaying boost that never overtakes a seed. */
+function applyProximity(
+  entries: readonly ScoredEntity[],
+  graph: KnowledgeGraph,
+  depth: number,
+  eligible: ReadonlyMap<string, Entity>,
+): ScoredEntity[] {
+  const adjacency = neighbourhoodIndex(graph).neighbours
+  const proximity = proximityBoosts(entries, adjacency, depth, eligible)
+  return mergeProximityEntries(entries, proximity, eligible)
 }
 
 /** True when the cache covers exactly the current shard set. */
@@ -4211,8 +4896,59 @@ function settleMarkerDraft(input: ResolveInput, spec: ElementSpec): OperationDra
   }
 }
 
+function validateResolveTargets(
+  spec: ElementSpec,
+  entities: ReadonlyMap<string, Entity>,
+  keep: boolean,
+): void {
+  const { observation, relation } = spec
+  if (observation !== undefined && !entities.has(observation.entityName)) {
+    throw new Error(`Entity with name ${observation.entityName} not found`)
+  }
+  if (relation !== undefined && keep) {
+    for (const name of [relation.from, relation.to]) {
+      if (!entities.has(name)) {
+        throw new Error(`Entity with name ${name} not found`)
+      }
+    }
+  }
+}
+
+function updatedResolveObservations(entity: Entity, content: string, keep: boolean): string[] {
+  return keep
+    ? [...entity.observations, content]
+    : entity.observations.filter((value) => value !== content)
+}
+
+function applySettleToWorking(
+  input: ResolveInput,
+  spec: ElementSpec,
+  entities: Map<string, Entity>,
+  relations: Set<string>,
+): void {
+  const { observation, relation } = spec
+  if (observation !== undefined) {
+    const entity = entities.get(observation.entityName)
+    if (entity === undefined) {
+      return
+    }
+    entities.set(observation.entityName, {
+      ...entity,
+      observations: updatedResolveObservations(entity, observation.content, input.keep),
+    })
+    return
+  }
+  if (relation !== undefined) {
+    const key = relationKey(relation)
+    if (input.keep) {
+      relations.add(key)
+    } else {
+      relations.delete(key)
+    }
+  }
+}
+
 /** Plan one settle: no draft when the fold already agrees, one draft otherwise. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: settle planning compares every observation occurrence and relation endpoint
 function planResolve(
   input: ResolveInput,
   entities: Map<string, Entity>,
@@ -4221,17 +4957,7 @@ function planResolve(
   contested: boolean,
 ): ResolvedElement {
   const spec = elementSpec(input)
-  const { observation, relation } = spec
-  if (observation !== undefined && !entities.has(observation.entityName)) {
-    throw new Error(`Entity with name ${observation.entityName} not found`)
-  }
-  if (relation !== undefined && input.keep) {
-    for (const name of [relation.from, relation.to]) {
-      if (!entities.has(name)) {
-        throw new Error(`Entity with name ${name} not found`)
-      }
-    }
-  }
+  validateResolveTargets(spec, entities, input.keep)
   const agrees = isPresent(spec, entities, relations) === input.keep
   if (agrees && !contested) {
     return { element: spec.element, keep: input.keep, changed: false }
@@ -4240,22 +4966,7 @@ function planResolve(
     const draft = settleDraft(input, spec)
     if (draft !== undefined) {
       drafts.push(draft)
-      if (observation !== undefined) {
-        const entity = entities.get(observation.entityName)
-        if (entity !== undefined) {
-          const observations = input.keep
-            ? [...entity.observations, observation.content]
-            : entity.observations.filter((content) => content !== observation.content)
-          entities.set(observation.entityName, { ...entity, observations })
-        }
-      } else if (relation !== undefined) {
-        const key = relationKey(relation)
-        if (input.keep) {
-          relations.add(key)
-        } else {
-          relations.delete(key)
-        }
-      }
+      applySettleToWorking(input, spec, entities, relations)
     }
   }
   if (contested) {
@@ -4517,13 +5228,10 @@ function metadataCopyDrafts(
   metadata.set(toEntity, byContent)
 }
 
-/** Plan one `key: value` write against the working view, and report what it did. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: observation set handles replace, merge and key/value forms
-function planObservationSet(
+function observationSetTarget(
   entry: ObservationSetInput,
   working: Map<string, string[]>,
-  drafts: OperationDraft[],
-): SetObservationResult {
+): string[] {
   if (entry.key.includes(": ")) {
     throw new Error(
       `a key must not contain a colon followed by a space (got ${JSON.stringify(entry.key)})`,
@@ -4534,6 +5242,15 @@ function planObservationSet(
   if (observations === undefined) {
     throw new Error(`Entity with name ${entry.entityName} not found`)
   }
+  return observations
+}
+
+function planObservationSetContent(
+  entry: ObservationSetInput,
+  observations: readonly string[],
+  working: Map<string, string[]>,
+  drafts: OperationDraft[],
+): { readonly content: string; readonly action: SetObservationResult["action"] } {
   const opening = drafts.length
   const prefix = `${entry.key}: `
   const owned = observations.filter(
@@ -4555,34 +5272,59 @@ function planObservationSet(
     ...(present ? [] : [content]),
   ])
   const action = owned.length === 0 ? "added" : drafts.length > opening ? "replaced" : "unchanged"
-  const hasAnnotation = entry.source !== undefined || entry.expiresAt !== undefined
-  const metadataDraft = (): OperationDraft =>
-    annotationDraft(entry.entityName, content, {
-      source: entry.source,
-      expiresAt: entry.expiresAt,
-    })
-  if (action === "unchanged") {
-    let confirmed = false
-    let metadataUpdated = false
-    if (entry.confirm === true) {
-      drafts.push(confirmationDraft(entry.entityName, content))
-      confirmed = true
-    }
-    if (hasAnnotation) {
-      drafts.push(metadataDraft())
-      metadataUpdated = true
-    }
-    return {
-      entityName: entry.entityName,
-      key: entry.key,
-      content,
-      action,
-      ...(confirmed ? { confirmed: true } : {}),
-      ...(metadataUpdated ? { metadataUpdated: true } : {}),
-    }
+  return { content, action }
+}
+
+function observationSetAnnotationDraft(
+  entry: ObservationSetInput,
+  content: string,
+): OperationDraft {
+  return annotationDraft(entry.entityName, content, {
+    source: entry.source,
+    expiresAt: entry.expiresAt,
+  })
+}
+
+function unchangedObservationSetResult(
+  entry: ObservationSetInput,
+  content: string,
+  hasAnnotation: boolean,
+  drafts: OperationDraft[],
+): SetObservationResult {
+  let confirmed = false
+  let metadataUpdated = false
+  if (entry.confirm === true) {
+    drafts.push(confirmationDraft(entry.entityName, content))
+    confirmed = true
   }
   if (hasAnnotation) {
-    drafts.push(metadataDraft())
+    drafts.push(observationSetAnnotationDraft(entry, content))
+    metadataUpdated = true
+  }
+  return {
+    entityName: entry.entityName,
+    key: entry.key,
+    content,
+    action: "unchanged",
+    ...(confirmed ? { confirmed: true } : {}),
+    ...(metadataUpdated ? { metadataUpdated: true } : {}),
+  }
+}
+
+/** Plan one `key: value` write against the working view, and report what it did. */
+function planObservationSet(
+  entry: ObservationSetInput,
+  working: Map<string, string[]>,
+  drafts: OperationDraft[],
+): SetObservationResult {
+  const observations = observationSetTarget(entry, working)
+  const { content, action } = planObservationSetContent(entry, observations, working, drafts)
+  const hasAnnotation = entry.source !== undefined || entry.expiresAt !== undefined
+  if (action === "unchanged") {
+    return unchangedObservationSetResult(entry, content, hasAnnotation, drafts)
+  }
+  if (hasAnnotation) {
+    drafts.push(observationSetAnnotationDraft(entry, content))
   }
   return {
     entityName: entry.entityName,
@@ -4590,6 +5332,97 @@ function planObservationSet(
     content,
     action,
   }
+}
+
+function compareReviewItems(left: ReviewItem, right: ReviewItem): number {
+  return (
+    compareStrings(left.kind, right.kind) ||
+    compareStrings(left.entityName ?? "", right.entityName ?? "") ||
+    compareStrings(left.content ?? "", right.content ?? "") ||
+    compareStrings(left.element ?? "", right.element ?? "")
+  )
+}
+
+function liveObservationContents(graph: KnowledgeGraph, entityName: string): Set<string> {
+  const entity = graph.entities.find((candidate) => candidate.name === entityName)
+  return new Set(entity?.observations ?? [])
+}
+
+function liveExpiry(
+  content: string,
+  expiry: string | undefined,
+  nowMs: number,
+  liveContents: ReadonlySet<string>,
+): string | undefined {
+  if (expiry === undefined) {
+    return undefined
+  }
+  const expiresMs = Date.parse(expiry)
+  return Number.isFinite(expiresMs) && expiresMs <= nowMs && liveContents.has(content)
+    ? expiry
+    : undefined
+}
+
+function expiredReviewItems(
+  metadata: MetadataView,
+  graph: KnowledgeGraph,
+  nowMs: number,
+): ReviewItem[] {
+  const items: ReviewItem[] = []
+  for (const [entityName, byContent] of metadata.observations) {
+    const liveContents = liveObservationContents(graph, entityName)
+    for (const [content, entry] of byContent) {
+      const expiry = liveExpiry(content, entry.expiresAt, nowMs, liveContents)
+      if (expiry === undefined) {
+        continue
+      }
+      items.push({
+        kind: "expired",
+        reason: `expired since ${expiry}`,
+        entityName,
+        content,
+        expiresAt: expiry,
+      })
+    }
+  }
+  return items
+}
+
+function unconfirmedReviewItem(
+  entityName: string,
+  days: number,
+  newest: string | undefined,
+): ReviewItem {
+  return {
+    kind: "unconfirmed",
+    reason: `not confirmed for ${days} days`,
+    entityName,
+    ...(newest === undefined ? {} : { lastTouched: newest }),
+  }
+}
+
+function unconfirmedReviewItems(
+  graph: KnowledgeGraph,
+  freshness: ReadonlyMap<string, string>,
+  cutoffMs: number,
+  days: number,
+): ReviewItem[] {
+  const items: ReviewItem[] = []
+  for (const entity of graph.entities) {
+    const newest = freshness.get(entity.name)
+    if (newest === undefined || Date.parse(newest) < cutoffMs) {
+      items.push(unconfirmedReviewItem(entity.name, days, newest))
+    }
+  }
+  return items
+}
+
+function contestedReviewItems(conflicts: readonly ConflictEntry[]): ReviewItem[] {
+  return conflicts.map((entry) => ({
+    kind: "contested",
+    reason: "contested by multiple authors",
+    element: entry.element,
+  }))
 }
 
 /**

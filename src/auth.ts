@@ -80,11 +80,9 @@ function validateExpiryValue(value: unknown, source: string): string | undefined
   return value
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: token file validation reports each field explicitly
-function parseBearerFile(path: string): BearerEntry[] {
-  let raw: string
+function readBearerFile(path: string): string {
   try {
-    raw = readSecretFile(path, process.env, {
+    return readSecretFile(path, process.env, {
       label: "auth.tokensFile",
       fileMode: "ownerOnly",
     }).toString("utf8")
@@ -96,12 +94,17 @@ function parseBearerFile(path: string): BearerEntry[] {
     }
     throw new Error(`cannot read auth.tokensFile ${path}: ${describe(error)}`)
   }
-  let parsed: unknown
+}
+
+function parseBearerJson(path: string, raw: string): unknown {
   try {
-    parsed = JSON.parse(raw)
+    return JSON.parse(raw)
   } catch (error) {
     throw new Error(`auth.tokensFile ${path} is not valid JSON: ${describe(error)}`)
   }
+}
+
+function tokenEntryList(path: string, parsed: unknown): unknown[] {
   const list = Array.isArray(parsed)
     ? parsed
     : isRecord(parsed) && Array.isArray(parsed["tokens"])
@@ -110,37 +113,41 @@ function parseBearerFile(path: string): BearerEntry[] {
   if (list === undefined) {
     throw new Error(`auth.tokensFile ${path} must contain an array of token entries`)
   }
-  const entries: BearerEntry[] = []
-  for (const value of list) {
-    if (!isRecord(value)) {
-      throw new Error(`auth.tokensFile ${path}: each token entry must be an object`)
-    }
-    const entry = value
-    const id = entry["id"]
-    const tokenHash = entry["tokenHash"]
-    const subject = entry["subject"]
-    const scopes = entry["scopes"]
-    const expiresAt = entry["expiresAt"]
-    if (typeof id !== "string" || id === "") {
-      throw new Error(`auth.tokensFile ${path}: id must be a non-empty string`)
-    }
-    if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/i.test(tokenHash)) {
-      throw new Error(`auth.tokensFile ${path}: tokenHash must be a SHA-256 hex digest`)
-    }
-    if (typeof subject !== "string" || subject === "") {
-      throw new Error(`auth.tokensFile ${path}: subject must be a non-empty string`)
-    }
-    const validatedScopes = validateScopes(scopes, `auth.tokensFile ${path}`)
-    const validatedExpiry = validateExpiryValue(expiresAt, `auth.tokensFile ${path}`)
-    entries.push({
-      id,
-      tokenHash: tokenHash.toLowerCase(),
-      subject,
-      scopes: validatedScopes,
-      ...(validatedExpiry === undefined ? {} : { expiresAt: validatedExpiry }),
-    })
+  return list
+}
+
+function parseBearerEntry(path: string, value: unknown): BearerEntry {
+  if (!isRecord(value)) {
+    throw new Error(`auth.tokensFile ${path}: each token entry must be an object`)
   }
-  return entries
+  const entry = value
+  const id = entry["id"]
+  const tokenHash = entry["tokenHash"]
+  const subject = entry["subject"]
+  if (typeof id !== "string" || id === "") {
+    throw new Error(`auth.tokensFile ${path}: id must be a non-empty string`)
+  }
+  if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/i.test(tokenHash)) {
+    throw new Error(`auth.tokensFile ${path}: tokenHash must be a SHA-256 hex digest`)
+  }
+  if (typeof subject !== "string" || subject === "") {
+    throw new Error(`auth.tokensFile ${path}: subject must be a non-empty string`)
+  }
+  const validatedScopes = validateScopes(entry["scopes"], `auth.tokensFile ${path}`)
+  const validatedExpiry = validateExpiryValue(entry["expiresAt"], `auth.tokensFile ${path}`)
+  return {
+    id,
+    tokenHash: tokenHash.toLowerCase(),
+    subject,
+    scopes: validatedScopes,
+    ...(validatedExpiry === undefined ? {} : { expiresAt: validatedExpiry }),
+  }
+}
+
+function parseBearerFile(path: string): BearerEntry[] {
+  const raw = readBearerFile(path)
+  const parsed = parseBearerJson(path, raw)
+  return tokenEntryList(path, parsed).map((value) => parseBearerEntry(path, value))
 }
 
 interface BearerSource {

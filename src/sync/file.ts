@@ -283,33 +283,7 @@ export class FileBackend implements SyncBackend {
   async listObjects(prefix: string): Promise<ObjectInfo[]> {
     assertObjectPrefix(prefix)
     const objects: ObjectInfo[] = []
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: recursive walk skips internal files and follows symlink policy
-    const walk = async (directory: string, relative: string): Promise<void> => {
-      const entries = await readDirectory(directory)
-      if (entries === undefined) {
-        return
-      }
-      for (const entry of entries) {
-        if (entry.name.startsWith(".noonien-") || entry.name === ".nooniend-peers.json") {
-          continue
-        }
-        if (entry.name.endsWith(".lock") || entry.name.endsWith(".tmp")) {
-          continue
-        }
-        const key = relative === "" ? entry.name : `${relative}/${entry.name}`
-        const path = join(directory, entry.name)
-        if (entry.isDirectory()) {
-          await walk(path, key)
-        } else if (entry.isFile()) {
-          if (!key.startsWith(prefix)) {
-            continue
-          }
-          const info = await stat(path)
-          objects.push({ key, ...objectStatOf(info) })
-        }
-      }
-    }
-    await walk(this.directory, "")
+    await walkObjects(this.directory, "", prefix, objects)
     objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects
   }
@@ -352,6 +326,56 @@ export class FileBackend implements SyncBackend {
 /** The object metadata of one filesystem stat. */
 function objectStatOf(info: Stats): ObjectStat {
   return { token: fileStatToken(info), size: info.size, modifiedAt: info.mtimeMs }
+}
+
+function isIgnoredStoreEntry(name: string): boolean {
+  return (
+    name.startsWith(".noonien-") ||
+    name === ".nooniend-peers.json" ||
+    name.endsWith(".lock") ||
+    name.endsWith(".tmp")
+  )
+}
+
+function relativeObjectKey(relative: string, name: string): string {
+  return relative === "" ? name : `${relative}/${name}`
+}
+
+async function collectFileObject(
+  path: string,
+  key: string,
+  prefix: string,
+  objects: ObjectInfo[],
+): Promise<void> {
+  if (!key.startsWith(prefix)) {
+    return
+  }
+  const info = await stat(path)
+  objects.push({ key, ...objectStatOf(info) })
+}
+
+async function walkObjects(
+  directory: string,
+  relative: string,
+  prefix: string,
+  objects: ObjectInfo[],
+): Promise<void> {
+  const entries = await readDirectory(directory)
+  if (entries === undefined) {
+    return
+  }
+  for (const entry of entries) {
+    if (isIgnoredStoreEntry(entry.name)) {
+      continue
+    }
+    const key = relativeObjectKey(relative, entry.name)
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      await walkObjects(path, key, prefix, objects)
+    } else if (entry.isFile()) {
+      await collectFileObject(path, key, prefix, objects)
+    }
+  }
 }
 
 /** The per-object lock name guarding conditional writes and deletes. */

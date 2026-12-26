@@ -209,215 +209,12 @@ export class FoldState {
   readonly idempotency = new Map<string, IdempotencyRecordView>()
   private graphCache: KnowledgeGraph | undefined
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: fold switch covers every operation type
   accumulate(op: Operation): void {
     this.graphCache = undefined
     if (op.idempotency !== undefined) {
-      const record: IdempotencyRecord = op.idempotency
-      const key = idempotencyRecordKey(record)
-      const current = this.idempotency.get(key)
-      const next: IdempotencyRecordView = {
-        order: stampOf(op),
-        at: record.createdAt ?? op.ts,
-        by: op.node,
-        node: op.node,
-        opId: op.id,
-        key: record.key,
-        actor: record.actor,
-        scope: record.scope,
-        requestHash: record.requestHash,
-        ...(record.result === undefined ? {} : { result: record.result }),
-        txId: record.txId,
-      }
-      if (current === undefined || compareStamps(next.order, current.order) > 0) {
-        this.idempotency.set(key, next)
-      }
+      accumulateIdempotency(this, op, op.idempotency)
     }
-    switch (op.type) {
-      case "entity.create":
-        keepLatest(this.entities, op.name, op, true)
-        return
-      case "entity.delete":
-        keepLatest(this.entities, op.name, op, false)
-        return
-      case "relation.add":
-        keepLatest(this.relations, relationKey(op), op, true)
-        return
-      case "relation.delete":
-        keepLatest(this.relations, relationKey(op), op, false)
-        return
-      case "observation.add": {
-        const group = observationGroup(this.observations, op.entityName, op.content)
-        const slot = op.slot ?? 0
-        const current = group.adds.get(slot)
-        if (current === undefined || compareOperations(op, current) > 0) {
-          group.adds.set(slot, op)
-        }
-        return
-      }
-      case "observation.delete": {
-        const group = observationGroup(this.observations, op.entityName, op.content)
-        if (group.lastDelete === undefined || compareOperations(op, group.lastDelete) > 0) {
-          group.lastDelete = op
-        }
-        return
-      }
-      case "shard.compact":
-        // A shard-owned metadata operation: it never affects the graph.
-        return
-      case "observation.annotate": {
-        const key = observationContentKey(op.entityName, op.content)
-        const record: AnnotationRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          entityName: op.entityName,
-          content: op.content,
-          ...(op.source === undefined ? {} : { source: op.source }),
-          ...(op.expiresAt === undefined ? {} : { expiresAt: op.expiresAt }),
-        }
-        keepMetaLatest(this.annotations, key, record)
-        return
-      }
-      case "observation.confirm": {
-        const key = observationContentKey(op.entityName, op.content)
-        const record: ConfirmationRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          entityName: op.entityName,
-          content: op.content,
-        }
-        keepMetaLatest(this.confirmations, key, record)
-        return
-      }
-      case "observation.attachment": {
-        const key = observationAttachmentKey(
-          observationContentKey(op.entityName, op.content),
-          op.hash,
-        )
-        const record: AttachmentRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          entityName: op.entityName,
-          content: op.content,
-          hash: op.hash,
-          mime: op.mime,
-          ...(op.name === undefined ? {} : { name: op.name }),
-        }
-        keepMetaLatest(this.attachments, key, record)
-        return
-      }
-      case "observation.metadata.clear": {
-        for (const field of op.fields) {
-          const key = observationClearKey(observationContentKey(op.entityName, op.content), field)
-          const record: ClearRecord = {
-            order: stampOf(op),
-            at: op.at ?? op.ts,
-            by: op.by ?? op.node,
-            entityName: op.entityName,
-            content: op.content,
-            field,
-          }
-          keepMetaLatest(this.clears, key, record)
-        }
-        return
-      }
-      case "conflict.settle": {
-        const key = settleTargetKey(op.target)
-        const record: ConflictSettleRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          target: op.target,
-          present: op.present,
-          value: op.value,
-        }
-        keepMetaLatest(this.conflictSettles, key, record)
-        return
-      }
-      case "entity.alias": {
-        const record: AliasRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          alias: op.alias,
-          target: op.target,
-          removed: false,
-        }
-        keepMetaLatest(this.aliases, op.alias, record)
-        return
-      }
-      case "entity.alias.remove": {
-        const record: AliasRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          alias: op.alias,
-          removed: true,
-        }
-        keepMetaLatest(this.aliases, op.alias, record)
-        return
-      }
-      case "purge.marker": {
-        const order = stampOf(op)
-        const existing = this.purgeMarkers.get(op.markerId)
-        if (existing === undefined || compareStamps(order, existing.order) > 0) {
-          this.purgeMarkers.set(op.markerId, {
-            order,
-            at: op.at ?? op.createdAt ?? op.ts,
-            by: op.by ?? op.node,
-            markerId: op.markerId,
-            targets: op.targets,
-            createdAt: op.createdAt,
-          })
-        }
-        return
-      }
-      case "purge.redacted": {
-        const key = purgeRedactionKey(op.markerId, op.targetOpId)
-        const record: PurgeRedactedRecord = {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          markerId: op.markerId,
-          targetOpId: op.targetOpId,
-          kind: op.kind,
-          opaqueRef: op.opaqueRef,
-          ...(op.preserve === undefined ? {} : { preserve: op.preserve }),
-          ...(op.on === undefined ? {} : { on: op.on }),
-        }
-        keepMetaLatest(this.purgeRedactions, key, record)
-        return
-      }
-      case "purge.ack": {
-        const key = purgeAckKey(op.markerId, op.ackingNode)
-        const existing = this.purgeAcks.get(key)
-        if (existing === undefined) {
-          this.purgeAcks.set(key, {
-            order: stampOf(op),
-            at: op.at ?? op.ts,
-            by: op.by ?? op.node,
-            markerId: op.markerId,
-            ackingNode: op.ackingNode,
-            shards: copyShardSequences(op.shards),
-            blobs: [...(op.blobs ?? [])],
-          })
-          return
-        }
-        const shards = mergeShardSequences(existing.shards, op.shards)
-        const blobs = [...new Set([...existing.blobs, ...(op.blobs ?? [])])].sort()
-        const newer = compareStamps(stampOf(op), existing.order) > 0
-        this.purgeAcks.set(key, {
-          ...existing,
-          shards,
-          blobs,
-          ...(newer ? { order: stampOf(op), at: op.at ?? op.ts, by: op.by ?? op.node } : {}),
-        })
-        return
-      }
-    }
+    accumulateOperation(this, op)
   }
 
   /** The visible knowledge graph of the current state. */
@@ -439,102 +236,413 @@ export class FoldState {
    * observation is present, after the observation's latest content-level
    * delete, and when no newer per-field clear shadows it.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: metadata view merges annotations, confirmations, attachments and settlements
   metadataView(nowMs: number = Date.now()): MetadataView {
-    const graph = this.graph()
-    const present = new Map<string, Set<string>>()
-    for (const entity of graph.entities) {
-      present.set(entity.name, new Set(entity.observations))
-    }
-    const result = new Map<string, Map<string, ObservationMetadataView>>()
-    const entryFor = (entityName: string, content: string): Record<string, unknown> | undefined => {
-      if (!(present.get(entityName)?.has(content) ?? false)) {
-        return undefined
-      }
-      let entityMap = result.get(entityName)
-      if (entityMap === undefined) {
-        entityMap = new Map()
-        result.set(entityName, entityMap)
-      }
-      let entry = entityMap.get(content) as Record<string, unknown> | undefined
-      if (entry === undefined) {
-        entry = {}
-        entityMap.set(content, entry as unknown as ObservationMetadataView)
-      }
-      return entry
-    }
-    const visible = (key: string, record: OrderedRecord, field: ClearRecord["field"]): boolean => {
-      const clear = this.clears.get(observationClearKey(key, field))
-      if (clear !== undefined && compareStamps(clear.order, record.order) > 0) {
-        return false
-      }
-      const group = this.observations.get(key)
-      if (
-        group?.lastDelete !== undefined &&
-        compareStamps(record.order, stampOf(group.lastDelete)) <= 0
-      ) {
-        return false
-      }
-      return true
-    }
-
-    for (const [key, record] of this.annotations) {
-      if (!visible(key, record, "annotation")) {
-        continue
-      }
-      const entry = entryFor(record.entityName, record.content)
-      if (entry === undefined) {
-        continue
-      }
-      if (record.source !== undefined) {
-        entry["source"] = record.source
-      }
-      if (record.expiresAt !== undefined) {
-        entry["expiresAt"] = record.expiresAt
-        entry["expired"] = Date.parse(record.expiresAt) <= nowMs
-      }
-    }
-    for (const [key, record] of this.confirmations) {
-      if (!visible(key, record, "confirmation")) {
-        continue
-      }
-      const entry = entryFor(record.entityName, record.content)
-      if (entry !== undefined) {
-        entry["confirmedAt"] = record.at
-        entry["confirmedBy"] = record.by
-      }
-    }
-    const attachmentRecords = [...this.attachments.values()].sort(
-      (left, right) =>
-        compareStamps(left.order, right.order) || compareStrings(left.hash, right.hash),
-    )
-    for (const record of attachmentRecords) {
-      const key = observationContentKey(record.entityName, record.content)
-      if (!visible(key, record, "attachment")) {
-        continue
-      }
-      const entry = entryFor(record.entityName, record.content)
-      if (entry === undefined) {
-        continue
-      }
-      const attachments =
-        (entry["attachments"] as { hash: string; mime: string; name?: string }[] | undefined) ?? []
-      attachments.push({
-        hash: record.hash,
-        mime: record.mime,
-        ...(record.name === undefined ? {} : { name: record.name }),
-      })
-      entry["attachments"] = attachments
-    }
-    const observationMaps = new Map<string, ReadonlyMap<string, ObservationMetadataView>>()
-    for (const [entityName, entityMap] of result) {
-      observationMaps.set(
-        entityName,
-        entityMap as unknown as ReadonlyMap<string, ObservationMetadataView>,
-      )
-    }
-    return { observations: observationMaps }
+    const context = metadataContext(this)
+    applyAnnotations(this, context, nowMs)
+    applyConfirmations(this, context)
+    applyAttachments(this, context)
+    return metadataResultView(context)
   }
+}
+
+interface MetadataContext {
+  readonly present: ReadonlyMap<string, ReadonlySet<string>>
+  readonly result: Map<string, Map<string, Record<string, unknown>>>
+}
+
+function metadataContext(state: FoldState): MetadataContext {
+  const present = new Map<string, Set<string>>()
+  for (const entity of state.graph().entities) {
+    present.set(entity.name, new Set(entity.observations))
+  }
+  return { present, result: new Map() }
+}
+
+function metadataEntryFor(
+  context: MetadataContext,
+  entityName: string,
+  content: string,
+): Record<string, unknown> | undefined {
+  if (!(context.present.get(entityName)?.has(content) ?? false)) {
+    return undefined
+  }
+  let entityMap = context.result.get(entityName)
+  if (entityMap === undefined) {
+    entityMap = new Map()
+    context.result.set(entityName, entityMap)
+  }
+  let entry = entityMap.get(content)
+  if (entry === undefined) {
+    entry = {}
+    entityMap.set(content, entry)
+  }
+  return entry
+}
+
+function isMetadataVisible(
+  state: FoldState,
+  key: string,
+  record: OrderedRecord,
+  field: ClearRecord["field"],
+): boolean {
+  const clear = state.clears.get(observationClearKey(key, field))
+  if (clear !== undefined && compareStamps(clear.order, record.order) > 0) {
+    return false
+  }
+  const group = state.observations.get(key)
+  return !(
+    group?.lastDelete !== undefined && compareStamps(record.order, stampOf(group.lastDelete)) <= 0
+  )
+}
+
+function applyAnnotations(state: FoldState, context: MetadataContext, nowMs: number): void {
+  for (const [key, record] of state.annotations) {
+    if (!isMetadataVisible(state, key, record, "annotation")) {
+      continue
+    }
+    const entry = metadataEntryFor(context, record.entityName, record.content)
+    if (entry === undefined) {
+      continue
+    }
+    if (record.source !== undefined) {
+      entry["source"] = record.source
+    }
+    if (record.expiresAt !== undefined) {
+      entry["expiresAt"] = record.expiresAt
+      entry["expired"] = Date.parse(record.expiresAt) <= nowMs
+    }
+  }
+}
+
+function applyConfirmations(state: FoldState, context: MetadataContext): void {
+  for (const [key, record] of state.confirmations) {
+    if (!isMetadataVisible(state, key, record, "confirmation")) {
+      continue
+    }
+    const entry = metadataEntryFor(context, record.entityName, record.content)
+    if (entry !== undefined) {
+      entry["confirmedAt"] = record.at
+      entry["confirmedBy"] = record.by
+    }
+  }
+}
+
+function compareAttachmentOrder(left: AttachmentRecord, right: AttachmentRecord): number {
+  return compareStamps(left.order, right.order) || compareStrings(left.hash, right.hash)
+}
+
+function appendAttachment(entry: Record<string, unknown>, record: AttachmentRecord): void {
+  const attachments =
+    (entry["attachments"] as { hash: string; mime: string; name?: string }[] | undefined) ?? []
+  attachments.push({
+    hash: record.hash,
+    mime: record.mime,
+    ...(record.name === undefined ? {} : { name: record.name }),
+  })
+  entry["attachments"] = attachments
+}
+
+function applyAttachments(state: FoldState, context: MetadataContext): void {
+  const records = [...state.attachments.values()].sort(compareAttachmentOrder)
+  for (const record of records) {
+    const key = observationContentKey(record.entityName, record.content)
+    if (!isMetadataVisible(state, key, record, "attachment")) {
+      continue
+    }
+    const entry = metadataEntryFor(context, record.entityName, record.content)
+    if (entry === undefined) {
+      continue
+    }
+    appendAttachment(entry, record)
+  }
+}
+
+function metadataResultView(context: MetadataContext): MetadataView {
+  const observationMaps = new Map<string, ReadonlyMap<string, ObservationMetadataView>>()
+  for (const [entityName, entityMap] of context.result) {
+    observationMaps.set(
+      entityName,
+      entityMap as unknown as ReadonlyMap<string, ObservationMetadataView>,
+    )
+  }
+  return { observations: observationMaps }
+}
+
+function accumulateIdempotency(state: FoldState, op: Operation, record: IdempotencyRecord): void {
+  const key = idempotencyRecordKey(record)
+  const current = state.idempotency.get(key)
+  const next: IdempotencyRecordView = {
+    order: stampOf(op),
+    at: record.createdAt ?? op.ts,
+    by: op.node,
+    node: op.node,
+    opId: op.id,
+    key: record.key,
+    actor: record.actor,
+    scope: record.scope,
+    requestHash: record.requestHash,
+    ...(record.result === undefined ? {} : { result: record.result }),
+    txId: record.txId,
+  }
+  if (current === undefined || compareStamps(next.order, current.order) > 0) {
+    state.idempotency.set(key, next)
+  }
+}
+
+function accumulateOperation(state: FoldState, op: Operation): void {
+  switch (op.type) {
+    case "entity.create":
+      keepLatest(state.entities, op.name, op, true)
+      return
+    case "entity.delete":
+      keepLatest(state.entities, op.name, op, false)
+      return
+    case "relation.add":
+      keepLatest(state.relations, relationKey(op), op, true)
+      return
+    case "relation.delete":
+      keepLatest(state.relations, relationKey(op), op, false)
+      return
+    case "observation.add":
+      accumulateObservationAdd(state, op)
+      return
+    case "observation.delete":
+      accumulateObservationDelete(state, op)
+      return
+    case "shard.compact":
+      // A shard-owned metadata operation: it never affects the graph.
+      return
+    case "observation.annotate":
+      accumulateAnnotation(state, op)
+      return
+    case "observation.confirm":
+      accumulateConfirmation(state, op)
+      return
+    case "observation.attachment":
+      accumulateAttachment(state, op)
+      return
+    case "observation.metadata.clear":
+      accumulateMetadataClear(state, op)
+      return
+    case "conflict.settle":
+      accumulateConflictSettle(state, op)
+      return
+    case "entity.alias":
+      accumulateAlias(state, op)
+      return
+    case "entity.alias.remove":
+      accumulateAliasRemove(state, op)
+      return
+    case "purge.marker":
+      accumulatePurgeMarker(state, op)
+      return
+    case "purge.redacted":
+      accumulatePurgeRedacted(state, op)
+      return
+    case "purge.ack":
+      accumulatePurgeAck(state, op)
+      return
+  }
+}
+
+function accumulateObservationAdd(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.add" }>,
+): void {
+  const group = observationGroup(state.observations, op.entityName, op.content)
+  const slot = op.slot ?? 0
+  const current = group.adds.get(slot)
+  if (current === undefined || compareOperations(op, current) > 0) {
+    group.adds.set(slot, op)
+  }
+}
+
+function accumulateObservationDelete(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.delete" }>,
+): void {
+  const group = observationGroup(state.observations, op.entityName, op.content)
+  if (group.lastDelete === undefined || compareOperations(op, group.lastDelete) > 0) {
+    group.lastDelete = op
+  }
+}
+
+function accumulateAnnotation(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.annotate" }>,
+): void {
+  const key = observationContentKey(op.entityName, op.content)
+  const record: AnnotationRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    entityName: op.entityName,
+    content: op.content,
+    ...(op.source === undefined ? {} : { source: op.source }),
+    ...(op.expiresAt === undefined ? {} : { expiresAt: op.expiresAt }),
+  }
+  keepMetaLatest(state.annotations, key, record)
+}
+
+function accumulateConfirmation(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.confirm" }>,
+): void {
+  const key = observationContentKey(op.entityName, op.content)
+  const record: ConfirmationRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    entityName: op.entityName,
+    content: op.content,
+  }
+  keepMetaLatest(state.confirmations, key, record)
+}
+
+function accumulateAttachment(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.attachment" }>,
+): void {
+  const key = observationAttachmentKey(observationContentKey(op.entityName, op.content), op.hash)
+  const record: AttachmentRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    entityName: op.entityName,
+    content: op.content,
+    hash: op.hash,
+    mime: op.mime,
+    ...(op.name === undefined ? {} : { name: op.name }),
+  }
+  keepMetaLatest(state.attachments, key, record)
+}
+
+function accumulateMetadataClear(
+  state: FoldState,
+  op: Extract<Operation, { type: "observation.metadata.clear" }>,
+): void {
+  for (const field of op.fields) {
+    const key = observationClearKey(observationContentKey(op.entityName, op.content), field)
+    const record: ClearRecord = {
+      order: stampOf(op),
+      at: op.at ?? op.ts,
+      by: op.by ?? op.node,
+      entityName: op.entityName,
+      content: op.content,
+      field,
+    }
+    keepMetaLatest(state.clears, key, record)
+  }
+}
+
+function accumulateConflictSettle(
+  state: FoldState,
+  op: Extract<Operation, { type: "conflict.settle" }>,
+): void {
+  const key = settleTargetKey(op.target)
+  const record: ConflictSettleRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    target: op.target,
+    present: op.present,
+    value: op.value,
+  }
+  keepMetaLatest(state.conflictSettles, key, record)
+}
+
+function accumulateAlias(state: FoldState, op: Extract<Operation, { type: "entity.alias" }>): void {
+  const record: AliasRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    alias: op.alias,
+    target: op.target,
+    removed: false,
+  }
+  keepMetaLatest(state.aliases, op.alias, record)
+}
+
+function accumulateAliasRemove(
+  state: FoldState,
+  op: Extract<Operation, { type: "entity.alias.remove" }>,
+): void {
+  const record: AliasRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    alias: op.alias,
+    removed: true,
+  }
+  keepMetaLatest(state.aliases, op.alias, record)
+}
+
+function accumulatePurgeMarker(
+  state: FoldState,
+  op: Extract<Operation, { type: "purge.marker" }>,
+): void {
+  const order = stampOf(op)
+  const existing = state.purgeMarkers.get(op.markerId)
+  if (existing !== undefined && compareStamps(order, existing.order) <= 0) {
+    return
+  }
+  state.purgeMarkers.set(op.markerId, {
+    order,
+    at: op.at ?? op.createdAt ?? op.ts,
+    by: op.by ?? op.node,
+    markerId: op.markerId,
+    targets: op.targets,
+    createdAt: op.createdAt,
+  })
+}
+
+function accumulatePurgeRedacted(
+  state: FoldState,
+  op: Extract<Operation, { type: "purge.redacted" }>,
+): void {
+  const key = purgeRedactionKey(op.markerId, op.targetOpId)
+  const record: PurgeRedactedRecord = {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    markerId: op.markerId,
+    targetOpId: op.targetOpId,
+    kind: op.kind,
+    opaqueRef: op.opaqueRef,
+    ...(op.preserve === undefined ? {} : { preserve: op.preserve }),
+    ...(op.on === undefined ? {} : { on: op.on }),
+  }
+  keepMetaLatest(state.purgeRedactions, key, record)
+}
+
+function initialPurgeAckRecord(op: Extract<Operation, { type: "purge.ack" }>): PurgeAckRecord {
+  return {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    markerId: op.markerId,
+    ackingNode: op.ackingNode,
+    shards: copyShardSequences(op.shards),
+    blobs: [...(op.blobs ?? [])],
+  }
+}
+
+function accumulatePurgeAck(state: FoldState, op: Extract<Operation, { type: "purge.ack" }>): void {
+  const key = purgeAckKey(op.markerId, op.ackingNode)
+  const existing = state.purgeAcks.get(key)
+  if (existing === undefined) {
+    state.purgeAcks.set(key, initialPurgeAckRecord(op))
+    return
+  }
+  const shards = mergeShardSequences(existing.shards, op.shards)
+  const blobs = [...new Set([...existing.blobs, ...(op.blobs ?? [])])].sort()
+  const newer = compareStamps(stampOf(op), existing.order) > 0
+  state.purgeAcks.set(key, {
+    ...existing,
+    shards,
+    blobs,
+    ...(newer ? { order: stampOf(op), at: op.at ?? op.ts, by: op.by ?? op.node } : {}),
+  })
 }
 
 /** Same-key concurrent writes visible in a view, with the canonical winner and losers. */

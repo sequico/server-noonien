@@ -121,8 +121,202 @@ export interface MemoryHealth {
   readonly warnings: readonly string[]
 }
 
+async function peerKnowledgeForHealth(
+  hasDaemon: boolean,
+  scopeDirectory: string,
+  keyFile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<{ readonly peerNodes: string[]; readonly peersKnown: boolean }> {
+  if (!hasDaemon) {
+    return { peerNodes: [], peersKnown: true }
+  }
+  try {
+    return {
+      peerNodes: (await loadPeerKnowledgeForScope(scopeDirectory, keyFile, env)).nodes(),
+      peersKnown: true,
+    }
+  } catch {
+    return { peerNodes: [], peersKnown: false }
+  }
+}
+
+async function foreignShardsOf(
+  backend: MemoryGraph["storeBackend"],
+  nodeId: string | undefined,
+): Promise<string[]> {
+  if (backend === undefined) {
+    return []
+  }
+  return (await backend.list()).filter((shard) => !isOwnShardFile(nodeId ?? "", shard))
+}
+
+async function inspectHealthCheckpoint(
+  graph: MemoryGraph,
+  backend: MemoryGraph["storeBackend"],
+  localShards: readonly string[],
+  generations: ReadonlyMap<string, number>,
+) {
+  if (backend === undefined || graph.checkpointStore === undefined) {
+    return undefined
+  }
+  return graph.checkpointStore.inspect(
+    await Promise.all(
+      localShards.map(async (shard) => {
+        const info = await backend.stat(shard)
+        return {
+          name: shard,
+          token: info?.token ?? "",
+          size: info?.size ?? 0,
+          generation: generations.get(nodeOfShard(shard)) ?? 0,
+        }
+      }),
+    ),
+  )
+}
+
+function latestSequencesByNode(ops: readonly Operation[]): Record<string, number> {
+  const localWatermarks = nullProtoRecord<number>()
+  for (const op of ops) {
+    if (op.seq > (localWatermarks[op.node] ?? -1)) {
+      localWatermarks[op.node] = op.seq
+    }
+  }
+  return localWatermarks
+}
+
+function buildMeshView(
+  syncView: SyncView | undefined,
+  localShards: readonly string[],
+  localWatermarks: Record<string, number>,
+  lastMutation: string | undefined,
+): MemoryHealth["mesh"] {
+  if (syncView === undefined) {
+    return {
+      available: false,
+      blockers: [] as readonly string[],
+      store: {
+        shards: localShards,
+        watermarks: localWatermarks,
+        lastMutation,
+      },
+    }
+  }
+  return {
+    available: true,
+    peers: syncView.peers,
+    blockers: syncView.blockers,
+    watermark: syncView.watermark,
+  }
+}
+
+function graphStateWarnings(
+  graph: MemoryGraph,
+  view: GraphView,
+  conflicts: ReturnType<MemoryGraph["conflictsOfView"]>,
+): string[] {
+  const warnings: string[] = []
+  const migrationHint = legacySettingsMigrationHint(graph.sourceEnv)
+  if (migrationHint !== undefined) {
+    warnings.push(migrationHint)
+  }
+  if (conflicts.idempotencyConflicts !== undefined) {
+    warnings.push(
+      `${conflicts.idempotencyConflicts.length} idempotency key conflict(s) from concurrent writes`,
+    )
+  }
+  const incompleteTransactions = incompleteTransactionGroups(view.rawOps)
+  if (incompleteTransactions.length > 0) {
+    warnings.push(
+      `${incompleteTransactions.length} incomplete transaction(s) are unapplied until repaired`,
+    )
+  }
+  return warnings
+}
+
+function purgeBackupWarnings(
+  purge: ReturnType<typeof collectPurgeState>,
+  pendingPurges: number,
+  lastVerified: ReturnType<typeof latestVerifiedMarker>,
+  markers: ReadonlyMap<string, ExportMarker>,
+): string[] {
+  const warnings: string[] = []
+  if (pendingPurges > 0) {
+    warnings.push(`${pendingPurges} purge marker(s) still pending acknowledgement`)
+  }
+  if (lastVerified !== undefined && lastVerified.result !== "ok") {
+    warnings.push(
+      `last backup verification ${lastVerified.result === "failed" ? "failed" : "was unverified"}: ${lastVerified.file}`,
+    )
+  }
+  const retainedSnapshots = [...markers.values()].flatMap((marker) => marker.retained)
+  if (purge.markers.size > 0 && retainedSnapshots.length > 0) {
+    warnings.push(
+      `purge markers are present and exported snapshots remain outside the store: ${retainedSnapshots.join(", ")}`,
+    )
+  }
+  return warnings
+}
+
+async function sealedPeerWarnings(
+  scopeDirectory: string,
+  keyFile: string | undefined,
+  hasDaemon: boolean,
+  env: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  if (keyFile === undefined) {
+    return []
+  }
+  if (!hasDaemon && !(await hasPeerKnowledge(scopeDirectory))) {
+    return []
+  }
+  try {
+    const knowledge = await loadPeerKnowledgeForScope(scopeDirectory, keyFile, env)
+    const warnings: string[] = []
+    for (const node of knowledge.nodes()) {
+      const capabilities = knowledge.capabilities(node)
+      if (capabilities === undefined || !capabilities.includes("v2")) {
+        warnings.push(
+          `sealed store observed v1 peer ${node}: a sealed shared area requires every writer to be v2`,
+        )
+      }
+    }
+    return warnings
+  } catch {
+    // A corrupt knowledge file is reported by doctor; health stays readable.
+    return []
+  }
+}
+
+function danglingAliasWarnings(aliases: ReturnType<MemoryGraph["aliasListOfView"]>): string[] {
+  const danglingAliases = aliases.filter((alias) => alias.dangling)
+  if (danglingAliases.length === 0) {
+    return []
+  }
+  return [
+    `dangling aliases: ${danglingAliases.map((alias) => `${alias.alias} -> ${alias.target ?? "?"}`).join(", ")}`,
+  ]
+}
+
+function hygieneIssueCount(folded: GraphView["graph"]): number {
+  let hygiene = 0
+  // Hygiene inspection: control characters, bidi overrides and invisible format
+  // characters that the permissive mode accepted and flagged.
+  for (const entity of folded.entities) {
+    for (const text of [entity.name, entity.entityType, ...entity.observations]) {
+      if (hasHygieneIssue(text)) {
+        hygiene += 1
+      }
+    }
+  }
+  for (const relation of folded.relations) {
+    if (hasHygieneIssue(relation.relationType)) {
+      hygiene += 1
+    }
+  }
+  return hygiene
+}
+
 /** Compute the health view from the current fold and the scope's metadata. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: health gathers review, purge, backup, quota and mesh warnings
 export async function healthFor(
   graph: MemoryGraph,
   options: {
@@ -154,20 +348,13 @@ export async function healthFor(
   )
   const backend = graph.storeBackend
   const { scopeDirectory, keyFile, hasDaemon } = await scopeContext(graph)
-  let peerNodes: string[] = []
-  let peersKnown = true
-  if (hasDaemon) {
-    try {
-      peerNodes = (await loadPeerKnowledgeForScope(scopeDirectory, keyFile, graph.env)).nodes()
-    } catch {
-      peerNodes = []
-      peersKnown = false
-    }
-  }
-  const foreignShards =
-    backend === undefined
-      ? []
-      : (await backend.list()).filter((shard) => !isOwnShardFile(graph.nodeId ?? "", shard))
+  const { peerNodes, peersKnown } = await peerKnowledgeForHealth(
+    hasDaemon,
+    scopeDirectory,
+    keyFile,
+    graph.env,
+  )
+  const foreignShards = await foreignShardsOf(backend, graph.nodeId)
   const pendingPurges = purgeMarkerStatuses(purge, {
     hasDaemon,
     peerNodes,
@@ -176,125 +363,31 @@ export async function healthFor(
   }).filter((entry) => entry.status !== "complete").length
   const markers = backend === undefined ? new Map() : await readAllExportMarkers(backend)
   const lastVerified = latestVerifiedMarker(markers)
-  const warnings: string[] = []
-  const migrationHint = legacySettingsMigrationHint(graph.sourceEnv)
-  if (migrationHint !== undefined) {
-    warnings.push(migrationHint)
-  }
-  if (conflicts.idempotencyConflicts !== undefined) {
-    warnings.push(
-      `${conflicts.idempotencyConflicts.length} idempotency key conflict(s) from concurrent writes`,
-    )
-  }
-  const incompleteTransactions = incompleteTransactionGroups(view.rawOps)
-  if (incompleteTransactions.length > 0) {
-    warnings.push(
-      `${incompleteTransactions.length} incomplete transaction(s) are unapplied until repaired`,
-    )
-  }
-  if (pendingPurges > 0) {
-    warnings.push(`${pendingPurges} purge marker(s) still pending acknowledgement`)
-  }
-  if (lastVerified !== undefined && lastVerified.result !== "ok") {
-    warnings.push(
-      `last backup verification ${lastVerified.result === "failed" ? "failed" : "was unverified"}: ${lastVerified.file}`,
-    )
-  }
-  const retainedSnapshots = [...markers.values()].flatMap((marker) => marker.retained)
-  if (purge.markers.size > 0 && retainedSnapshots.length > 0) {
-    warnings.push(
-      `purge markers are present and exported snapshots remain outside the store: ${retainedSnapshots.join(", ")}`,
-    )
-  }
   const quota = options.quota ?? (await quotaUsage(graph, { view }))
-  warnings.push(...quota.warnings, ...quota.overQuota.map((entry) => `over quota: ${entry}`))
-  if (keyFile !== undefined) {
-    if (hasDaemon || (await hasPeerKnowledge(scopeDirectory))) {
-      try {
-        const knowledge = await loadPeerKnowledgeForScope(scopeDirectory, keyFile, graph.env)
-        for (const node of knowledge.nodes()) {
-          const capabilities = knowledge.capabilities(node)
-          if (capabilities === undefined || !capabilities.includes("v2")) {
-            warnings.push(
-              `sealed store observed v1 peer ${node}: a sealed shared area requires every writer to be v2`,
-            )
-          }
-        }
-      } catch {
-        // A corrupt knowledge file is reported by doctor; health stays readable.
-      }
-    }
-  }
-  const danglingAliases = graph.aliasListOfView(view).filter((alias) => alias.dangling)
-  if (danglingAliases.length > 0) {
-    warnings.push(
-      `dangling aliases: ${danglingAliases.map((alias) => `${alias.alias} -> ${alias.target ?? "?"}`).join(", ")}`,
-    )
-  }
+  const sealedWarnings = await sealedPeerWarnings(scopeDirectory, keyFile, hasDaemon, graph.env)
+  const danglingWarnings = danglingAliasWarnings(graph.aliasListOfView(view))
   const missingBlobs = (await graph.missingBlobsOfView(view)).length
   const syncView = await fetchLocalSync(graph.env)
   const localShards = backend === undefined ? [] : await backend.list()
   const generations = generationsByNode(ops)
-  const checkpoint =
-    backend === undefined || graph.checkpointStore === undefined
-      ? undefined
-      : await graph.checkpointStore.inspect(
-          await Promise.all(
-            localShards.map(async (shard) => {
-              const info = await backend.stat(shard)
-              return {
-                name: shard,
-                token: info?.token ?? "",
-                size: info?.size ?? 0,
-                generation: generations.get(nodeOfShard(shard)) ?? 0,
-              }
-            }),
-          ),
-        )
+  const checkpoint = await inspectHealthCheckpoint(graph, backend, localShards, generations)
   const shardCeiling = MAX_HELD_SHARDS
   const nearShardCeiling = localShards.length >= Math.ceil(shardCeiling * 0.8)
+  const localWatermarks = latestSequencesByNode(ops)
+  const mesh = buildMeshView(syncView, localShards, localWatermarks, stats.lastMutation)
+  const hygiene = hygieneIssueCount(folded)
+  const warnings = [
+    ...graphStateWarnings(graph, view, conflicts),
+    ...purgeBackupWarnings(purge, pendingPurges, lastVerified, markers),
+    ...quota.warnings,
+    ...quota.overQuota.map((entry) => `over quota: ${entry}`),
+    ...sealedWarnings,
+    ...danglingWarnings,
+  ]
   if (nearShardCeiling) {
     warnings.push(
       `shard count ${localShards.length} is near the daemon ceiling of ${shardCeiling}: keep one graph small or partition with scopes`,
     )
-  }
-  const localWatermarks = nullProtoRecord<number>()
-  for (const op of ops) {
-    if (op.seq > (localWatermarks[op.node] ?? -1)) {
-      localWatermarks[op.node] = op.seq
-    }
-  }
-  const mesh =
-    syncView === undefined
-      ? {
-          available: false,
-          blockers: [] as readonly string[],
-          store: {
-            shards: localShards,
-            watermarks: localWatermarks,
-            lastMutation: stats.lastMutation,
-          },
-        }
-      : {
-          available: true,
-          peers: syncView.peers,
-          blockers: syncView.blockers,
-          watermark: syncView.watermark,
-        }
-  // Hygiene inspection: control characters, bidi overrides and invisible format
-  // characters that the permissive mode accepted and flagged.
-  let hygiene = 0
-  for (const entity of folded.entities) {
-    for (const text of [entity.name, entity.entityType, ...entity.observations]) {
-      if (hasHygieneIssue(text)) {
-        hygiene += 1
-      }
-    }
-  }
-  for (const relation of folded.relations) {
-    if (hasHygieneIssue(relation.relationType)) {
-      hygiene += 1
-    }
   }
   return {
     staleEntities: stats.stale.length,

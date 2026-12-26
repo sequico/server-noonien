@@ -4,6 +4,8 @@
 
 import { compareStrings } from "./canonical.js"
 import {
+  type AliasRecord,
+  type ConflictSettleRecord,
   type FoldState,
   foldState,
   type ObservationMetadataView,
@@ -370,8 +372,256 @@ function emitMetadataDiff(
   }
 }
 
+function metadataEntriesEqual(
+  left: ObservationMetadataView | undefined,
+  right: ObservationMetadataView | undefined,
+): boolean {
+  return (
+    annotationOf(left) === annotationOf(right) &&
+    confirmationOf(left) === confirmationOf(right) &&
+    attachmentsOf(left) === attachmentsOf(right)
+  )
+}
+
+function countContentOccurrences(contents: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const content of contents) {
+    counts.set(content, (counts.get(content) ?? 0) + 1)
+  }
+  return counts
+}
+
+function inverseDeletedEntity(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  now: Entity,
+): void {
+  drafts.push({ type: "entity.delete", name })
+  elements.push(`entity ${name}`)
+  for (const content of new Set(now.observations)) {
+    drafts.push({ type: "observation.delete", entityName: name, content })
+  }
+}
+
+function inverseCreatedEntity(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  wanted: Entity,
+  currentState: FoldState,
+): void {
+  drafts.push({ type: "entity.create", name: wanted.name, entityType: wanted.entityType })
+  for (const group of currentState.observations.values()) {
+    if (
+      group.entityName === name &&
+      survivingObservationSlots(currentState, group.entityName, group.content).length > 0
+    ) {
+      drafts.push({ type: "observation.delete", entityName: name, content: group.content })
+    }
+  }
+  for (const [content, count] of countContentOccurrences(wanted.observations)) {
+    for (let slot = 0; slot < count; slot += 1) {
+      drafts.push({ type: "observation.add", entityName: name, content, slot })
+      elements.push(`observation ${name}: ${content}`)
+    }
+  }
+  elements.push(`entity ${name}`)
+}
+
+function addMissingObservationSlots(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  content: string,
+  missing: number,
+  currentSlots: ReadonlySet<number>,
+  targetSlots: readonly number[],
+): void {
+  let remaining = missing
+  for (const slot of targetSlots) {
+    if (remaining <= 0) {
+      break
+    }
+    if (currentSlots.has(slot)) {
+      continue
+    }
+    drafts.push({ type: "observation.add", entityName: name, content, slot })
+    elements.push(`observation ${name}: ${content}`)
+    remaining -= 1
+  }
+  let nextSlot = Math.max(-1, ...currentSlots, ...targetSlots) + 1
+  while (remaining > 0) {
+    drafts.push({ type: "observation.add", entityName: name, content, slot: nextSlot })
+    elements.push(`observation ${name}: ${content}`)
+    nextSlot += 1
+    remaining -= 1
+  }
+}
+
+function raiseObservationCount(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  content: string,
+  currentCount: number,
+  targetCount: number,
+  currentState: FoldState,
+  stateAtTarget: FoldState,
+): void {
+  const currentSlots = new Set(survivingObservationSlots(currentState, name, content))
+  const targetSlots = survivingObservationSlots(stateAtTarget, name, content)
+  addMissingObservationSlots(
+    drafts,
+    elements,
+    name,
+    content,
+    targetCount - currentCount,
+    currentSlots,
+    targetSlots,
+  )
+}
+
+function lowerObservationCount(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  content: string,
+  targetCount: number,
+  replacedContents: Set<string>,
+  stateAtTarget: FoldState,
+): void {
+  drafts.push({ type: "observation.delete", entityName: name, content })
+  replacedContents.add(content)
+  elements.push(`observation ${name}: ${content}`)
+  for (const slot of survivingObservationSlots(stateAtTarget, name, content).slice(
+    0,
+    targetCount,
+  )) {
+    drafts.push({ type: "observation.add", entityName: name, content, slot })
+    elements.push(`observation ${name}: ${content}`)
+  }
+}
+
+function inverseObservationDiffs(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  now: Entity,
+  wanted: Entity,
+  currentState: FoldState,
+  stateAtTarget: FoldState,
+): Set<string> {
+  const replacedContents = new Set<string>()
+  const currentCounts = countContentOccurrences(now.observations)
+  const targetCounts = countContentOccurrences(wanted.observations)
+  for (const [content, targetCount] of targetCounts) {
+    const currentCount = currentCounts.get(content) ?? 0
+    if (targetCount > currentCount) {
+      raiseObservationCount(
+        drafts,
+        elements,
+        name,
+        content,
+        currentCount,
+        targetCount,
+        currentState,
+        stateAtTarget,
+      )
+    } else if (targetCount < currentCount) {
+      lowerObservationCount(
+        drafts,
+        elements,
+        name,
+        content,
+        targetCount,
+        replacedContents,
+        stateAtTarget,
+      )
+    }
+  }
+  for (const [content, currentCount] of currentCounts) {
+    if (currentCount > 0 && (targetCounts.get(content) ?? 0) === 0) {
+      drafts.push({ type: "observation.delete", entityName: name, content })
+      replacedContents.add(content)
+      elements.push(`observation ${name}: ${content}`)
+    }
+  }
+  return replacedContents
+}
+
+function inverseMetadataDiffs(
+  drafts: OperationDraft[],
+  elements: string[],
+  name: string,
+  now: Entity | undefined,
+  wanted: Entity | undefined,
+  currentState: FoldState,
+  stateAtTarget: FoldState,
+  replacedContents: ReadonlySet<string>,
+  handledMetadata?: Set<string>,
+): void {
+  const metadataCurrent = currentState.metadataView()
+  const metadataTarget = stateAtTarget.metadataView()
+  const contents = new Set([...(now?.observations ?? []), ...(wanted?.observations ?? [])])
+  for (const content of contents) {
+    handledMetadata?.add(observationContentKey(name, content))
+    const currentEntry = replacedContents.has(content)
+      ? undefined
+      : metadataCurrent.observations.get(name)?.get(content)
+    const targetEntry = metadataTarget.observations.get(name)?.get(content)
+    if (metadataEntriesEqual(currentEntry, targetEntry)) {
+      continue
+    }
+    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry, currentState, stateAtTarget)
+    elements.push(`metadata ${name}: ${content}`)
+  }
+}
+
+function entityExistsIn(graph: KnowledgeGraph, name: string): boolean {
+  return graph.entities.some((entity) => entity.name === name)
+}
+
+function addInverseRelations(
+  drafts: OperationDraft[],
+  elements: string[],
+  currentKeys: ReadonlySet<string>,
+  targetKeys: ReadonlyMap<string, Relation>,
+  target: KnowledgeGraph,
+  seenRelations: Set<string>,
+): void {
+  for (const [key, relation] of targetKeys) {
+    if (currentKeys.has(key) || seenRelations.has(key)) {
+      continue
+    }
+    if (!entityExistsIn(target, relation.from) || !entityExistsIn(target, relation.to)) {
+      continue
+    }
+    seenRelations.add(key)
+    drafts.push({ type: "relation.add", ...relation })
+    elements.push(`relation ${key}`)
+  }
+}
+
+function deleteInverseRelations(
+  drafts: OperationDraft[],
+  elements: string[],
+  currentRelations: readonly Relation[],
+  targetKeys: ReadonlyMap<string, Relation>,
+  seenRelations: Set<string>,
+): void {
+  for (const relation of currentRelations) {
+    const key = relationKey(relation)
+    if (targetKeys.has(key) || seenRelations.has(key)) {
+      continue
+    }
+    seenRelations.add(key)
+    drafts.push({ type: "relation.delete", ...relation })
+    elements.push(`relation ${key}`)
+  }
+}
+
 /** The draft batch changing `current` to `target` for one entity and its relations. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: inverse batch restores entities, observations, relations and metadata
 function graphInverseDrafts(
   current: KnowledgeGraph,
   target: KnowledgeGraph,
@@ -383,142 +633,115 @@ function graphInverseDrafts(
   handledMetadata?: Set<string>,
 ): string[] {
   const elements: string[] = []
-  const replacedContents = new Set<string>()
   const now = entityStateAt(current, name)
   const wanted = entityStateAt(target, name)
+  let replacedContents = new Set<string>()
   if (wanted === undefined && now !== undefined) {
-    drafts.push({ type: "entity.delete", name })
-    elements.push(`entity ${name}`)
-    for (const content of new Set(now.observations)) {
-      drafts.push({ type: "observation.delete", entityName: name, content })
-    }
+    inverseDeletedEntity(drafts, elements, name, now)
   } else if (wanted !== undefined && now === undefined) {
-    drafts.push({ type: "entity.create", name: wanted.name, entityType: wanted.entityType })
-    for (const group of currentState.observations.values()) {
-      if (
-        group.entityName === name &&
-        survivingObservationSlots(currentState, group.entityName, group.content).length > 0
-      ) {
-        drafts.push({ type: "observation.delete", entityName: name, content: group.content })
-      }
-    }
-    const counts = new Map<string, number>()
-    for (const content of wanted.observations) {
-      counts.set(content, (counts.get(content) ?? 0) + 1)
-    }
-    for (const [content, count] of counts) {
-      for (let slot = 0; slot < count; slot += 1) {
-        drafts.push({ type: "observation.add", entityName: name, content, slot })
-        elements.push(`observation ${name}: ${content}`)
-      }
-    }
-    elements.push(`entity ${name}`)
+    inverseCreatedEntity(drafts, elements, name, wanted, currentState)
   } else if (wanted !== undefined && now !== undefined) {
     if (wanted.entityType !== now.entityType) {
       drafts.push({ type: "entity.create", name, entityType: wanted.entityType })
       elements.push(`entity type ${name}`)
     }
-    const currentCounts = new Map<string, number>()
-    for (const content of now.observations) {
-      currentCounts.set(content, (currentCounts.get(content) ?? 0) + 1)
-    }
-    const targetCounts = new Map<string, number>()
-    for (const content of wanted.observations) {
-      targetCounts.set(content, (targetCounts.get(content) ?? 0) + 1)
-    }
-    for (const [content, targetCount] of targetCounts) {
-      const currentCount = currentCounts.get(content) ?? 0
-      if (targetCount > currentCount) {
-        const currentSlots = new Set(survivingObservationSlots(currentState, name, content))
-        const targetSlots = survivingObservationSlots(stateAtTarget, name, content)
-        let remaining = targetCount - currentCount
-        for (const slot of targetSlots) {
-          if (remaining <= 0) {
-            break
-          }
-          if (currentSlots.has(slot)) {
-            continue
-          }
-          drafts.push({ type: "observation.add", entityName: name, content, slot })
-          elements.push(`observation ${name}: ${content}`)
-          remaining -= 1
-        }
-        let nextSlot = Math.max(-1, ...currentSlots, ...targetSlots) + 1
-        while (remaining > 0) {
-          drafts.push({ type: "observation.add", entityName: name, content, slot: nextSlot })
-          elements.push(`observation ${name}: ${content}`)
-          nextSlot += 1
-          remaining -= 1
-        }
-      } else if (targetCount < currentCount) {
-        drafts.push({ type: "observation.delete", entityName: name, content })
-        replacedContents.add(content)
-        elements.push(`observation ${name}: ${content}`)
-        for (const slot of survivingObservationSlots(stateAtTarget, name, content).slice(
-          0,
-          targetCount,
-        )) {
-          drafts.push({ type: "observation.add", entityName: name, content, slot })
-          elements.push(`observation ${name}: ${content}`)
-        }
-      }
-    }
-    for (const [content, currentCount] of currentCounts) {
-      if (currentCount > 0 && (targetCounts.get(content) ?? 0) === 0) {
-        drafts.push({ type: "observation.delete", entityName: name, content })
-        replacedContents.add(content)
-        elements.push(`observation ${name}: ${content}`)
-      }
-    }
+    replacedContents = inverseObservationDiffs(
+      drafts,
+      elements,
+      name,
+      now,
+      wanted,
+      currentState,
+      stateAtTarget,
+    )
   }
-  const metadataCurrent = currentState.metadataView()
-  const metadataTarget = stateAtTarget.metadataView()
-  const contents = new Set([...(now?.observations ?? []), ...(wanted?.observations ?? [])])
-  for (const content of contents) {
-    handledMetadata?.add(observationContentKey(name, content))
-    const currentEntry = replacedContents.has(content)
-      ? undefined
-      : metadataCurrent.observations.get(name)?.get(content)
-    const targetEntry = metadataTarget.observations.get(name)?.get(content)
-    if (
-      annotationOf(currentEntry) === annotationOf(targetEntry) &&
-      confirmationOf(currentEntry) === confirmationOf(targetEntry) &&
-      attachmentsOf(currentEntry) === attachmentsOf(targetEntry)
-    ) {
-      continue
-    }
-    emitMetadataDiff(drafts, name, content, currentEntry, targetEntry, currentState, stateAtTarget)
-    elements.push(`metadata ${name}: ${content}`)
-  }
+  inverseMetadataDiffs(
+    drafts,
+    elements,
+    name,
+    now,
+    wanted,
+    currentState,
+    stateAtTarget,
+    replacedContents,
+    handledMetadata,
+  )
   // Relations touching the entity.
   const currentRelations = current.relations.filter((relation) => relationTouches(relation, name))
   const targetRelations = target.relations.filter((relation) => relationTouches(relation, name))
   const currentKeys = new Set(currentRelations.map(relationKey))
   const targetKeys = new Map(targetRelations.map((relation) => [relationKey(relation), relation]))
-  for (const [key, relation] of targetKeys) {
-    if (!currentKeys.has(key) && !seenRelations.has(key)) {
-      const endpointsPresent =
-        target.entities.some((entity) => entity.name === relation.from) &&
-        target.entities.some((entity) => entity.name === relation.to)
-      if (endpointsPresent) {
-        seenRelations.add(key)
-        drafts.push({ type: "relation.add", ...relation })
-        elements.push(`relation ${key}`)
-      }
-    }
-  }
-  for (const relation of currentRelations) {
-    const key = relationKey(relation)
-    if (!targetKeys.has(key) && !seenRelations.has(key)) {
-      seenRelations.add(key)
-      drafts.push({ type: "relation.delete", ...relation })
-      elements.push(`relation ${key}`)
-    }
-  }
+  addInverseRelations(drafts, elements, currentKeys, targetKeys, target, seenRelations)
+  deleteInverseRelations(drafts, elements, currentRelations, targetKeys, seenRelations)
   return elements
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: alias reversal compares current and target chains with cycle checks
+function collectTouchedAliases(state: FoldState, name: string, aliases: Set<string>): void {
+  for (const [alias, record] of state.aliases) {
+    if (alias === name || record.target === name) {
+      aliases.add(alias)
+    }
+  }
+}
+
+function aliasStampMatches(
+  current: AliasRecord | undefined,
+  target: AliasRecord | undefined,
+): boolean {
+  if (target === undefined) {
+    return true
+  }
+  return current !== undefined && current.at === target.at && current.by === target.by
+}
+
+function aliasAlreadyDesired(
+  current: AliasRecord | undefined,
+  desired: string,
+  targetStampMatches: boolean,
+): boolean {
+  return (
+    current !== undefined && !current.removed && current.target === desired && targetStampMatches
+  )
+}
+
+function aliasAlreadyRemoved(
+  current: AliasRecord | undefined,
+  target: AliasRecord | undefined,
+  targetStampMatches: boolean,
+): boolean {
+  return current === undefined || (current.removed && (target === undefined || targetStampMatches))
+}
+
+function applyAliasInverseDraft(
+  currentState: FoldState,
+  targetState: FoldState,
+  alias: string,
+  drafts: OperationDraft[],
+  elements: string[],
+): void {
+  const current = currentState.aliases.get(alias)
+  const target = targetState.aliases.get(alias)
+  const desired =
+    target !== undefined && !target.removed && target.target !== undefined
+      ? target.target
+      : undefined
+  const stamp = target === undefined ? undefined : { at: target.at, by: target.by }
+  const targetStampMatches = aliasStampMatches(current, target)
+  if (desired !== undefined) {
+    if (aliasAlreadyDesired(current, desired, targetStampMatches)) {
+      return
+    }
+    drafts.push({ type: "entity.alias", alias, target: desired, ...(stamp ?? {}) })
+    elements.push(`alias ${alias}`)
+    return
+  }
+  if (aliasAlreadyRemoved(current, target, targetStampMatches)) {
+    return
+  }
+  drafts.push({ type: "entity.alias.remove", alias, ...(stamp ?? {}) })
+  elements.push(`alias ${alias}`)
+}
+
 function aliasInverseDrafts(
   currentState: FoldState,
   targetState: FoldState,
@@ -527,54 +750,46 @@ function aliasInverseDrafts(
 ): string[] {
   const elements: string[] = []
   const aliases = new Set<string>()
-  for (const [alias, record] of currentState.aliases) {
-    if (alias === name || record.target === name) {
-      aliases.add(alias)
-    }
-  }
-  for (const [alias, record] of targetState.aliases) {
-    if (alias === name || record.target === name) {
-      aliases.add(alias)
-    }
-  }
+  collectTouchedAliases(currentState, name, aliases)
+  collectTouchedAliases(targetState, name, aliases)
   for (const alias of [...aliases].sort()) {
-    const current = currentState.aliases.get(alias)
-    const target = targetState.aliases.get(alias)
-    const desired =
-      target !== undefined && !target.removed && target.target !== undefined
-        ? target.target
-        : undefined
-    const stamp = target === undefined ? undefined : { at: target.at, by: target.by }
-    const targetStampMatches =
-      target === undefined ||
-      (current !== undefined && current.at === target.at && current.by === target.by)
-    if (desired !== undefined) {
-      if (
-        current !== undefined &&
-        !current.removed &&
-        current.target === desired &&
-        targetStampMatches
-      ) {
-        continue
-      }
-      drafts.push({ type: "entity.alias", alias, target: desired, ...(stamp ?? {}) })
-      elements.push(`alias ${alias}`)
-    } else {
-      if (
-        current === undefined ||
-        (current.removed && (target === undefined || targetStampMatches))
-      ) {
-        continue
-      }
-      drafts.push({ type: "entity.alias.remove", alias, ...(stamp ?? {}) })
-      elements.push(`alias ${alias}`)
-    }
+    applyAliasInverseDraft(currentState, targetState, alias, drafts, elements)
   }
   return elements
 }
 
+function resolveEntityTargetState(
+  ops: readonly Operation[],
+  name: string,
+  to: { readonly version?: string | undefined; readonly iso?: string | undefined },
+): FoldState {
+  if (to.iso !== undefined) {
+    const parsedCut = parseIsoTimestamp(to.iso)
+    if (parsedCut === undefined) {
+      throw new Error(`invalid ISO timestamp ${JSON.stringify(to.iso)}`)
+    }
+    return foldState(ops, { cutMs: parsedCut })
+  }
+  const matching = ops.find((op) => op.id === to.version)
+  if (matching === undefined) {
+    throw new Error(`unknown version ${JSON.stringify(to.version)}`)
+  }
+  if (!operationTouchesEntity(matching, name)) {
+    throw new Error(
+      `version ${JSON.stringify(to.version)} is not a graph version of entity ${JSON.stringify(name)}`,
+    )
+  }
+  return foldState(operationsThrough(ops, matching))
+}
+
+function rethrowPreconditionFailure(error: unknown, message: string): never {
+  if (error instanceof PreconditionFailedError) {
+    throw new Error(message)
+  }
+  throw error
+}
+
 /** F34: revert one entity to a captured version id or an ISO as-of cut. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: entity revert rebuilds observations, relations, metadata and aliases
 export async function revertEntity(
   graph: MemoryGraph,
   name: string,
@@ -585,25 +800,7 @@ export async function revertEntity(
     throw new Error("revert --entity requires exactly one of --version or --to <ISO>")
   }
   const ops = visibleOperations(await graph.readOperations()).visible
-  let targetState: FoldState
-  if (to.iso !== undefined) {
-    const parsedCut = parseIsoTimestamp(to.iso)
-    if (parsedCut === undefined) {
-      throw new Error(`invalid ISO timestamp ${JSON.stringify(to.iso)}`)
-    }
-    targetState = foldState(ops, { cutMs: parsedCut })
-  } else {
-    const matching = ops.find((op) => op.id === to.version)
-    if (matching === undefined) {
-      throw new Error(`unknown version ${JSON.stringify(to.version)}`)
-    }
-    if (!operationTouchesEntity(matching, name)) {
-      throw new Error(
-        `version ${JSON.stringify(to.version)} is not a graph version of entity ${JSON.stringify(name)}`,
-      )
-    }
-    targetState = foldState(operationsThrough(ops, matching))
-  }
+  const targetState = resolveEntityTargetState(ops, name, to)
   const targetGraph = targetState.graph()
   const currentState = foldState(ops)
   const currentGraph = currentState.graph()
@@ -632,10 +829,10 @@ export async function revertEntity(
   try {
     await graph.appendDraftsWithPreconditions([{ kind: "entity", name, expected }], drafts)
   } catch (error) {
-    if (error instanceof PreconditionFailedError) {
-      throw new Error(`revert refused: entity ${JSON.stringify(name)} moved since the plan`)
-    }
-    throw error
+    rethrowPreconditionFailure(
+      error,
+      `revert refused: entity ${JSON.stringify(name)} moved since the plan`,
+    )
   }
   return {
     target: { entity: name, to: to.version ?? to.iso },
@@ -654,35 +851,31 @@ const NON_INVERTIBLE_TYPES = new Set([
   "shard.compact",
 ])
 
-/** F34: revert the operations authored in one session (optionally by one node). */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: session revert inverts every operation kind and reports non-invertible ones
-export async function revertSession(
-  graph: MemoryGraph,
+interface MetadataContentRef {
+  readonly entityName: string
+  readonly content: string
+}
+
+function selectSessionOperations(
+  complete: readonly Operation[],
   session: string,
-  options: { readonly node?: string | undefined; readonly apply: boolean },
-): Promise<RevertReport> {
-  const target = {
-    session,
-    ...(options.node === undefined ? {} : { node: options.node }),
-  }
-  const rawOps = await graph.readOperations()
-  const { complete, visible: ops } = visibleOperations(rawOps)
-  const purge = collectPurgeState(rawOps)
-  const sessionOps = complete.filter(
+  node: string | undefined,
+): Operation[] {
+  return complete.filter(
     (op) =>
       (op.session === session || op.tx?.id === session || op.idempotency?.txId === session) &&
-      (options.node === undefined || op.node === options.node),
+      (node === undefined || op.node === node),
   )
-  if (sessionOps.length === 0) {
-    return {
-      target,
-      changed: false,
-      applied: false,
-      elements: [],
-      nonInvertible: [],
-      skipped: [],
-    }
-  }
+}
+
+function partitionSessionOperations(
+  sessionOps: readonly Operation[],
+  purge: ReturnType<typeof collectPurgeState>,
+): {
+  readonly nonInvertible: string[]
+  readonly skipped: string[]
+  readonly revertable: Operation[]
+} {
   const nonInvertible: string[] = []
   const skipped: string[] = []
   const revertable: Operation[] = []
@@ -697,64 +890,59 @@ export async function revertSession(
     }
     revertable.push(op)
   }
-  const revertableIds = new Set(revertable.map((op) => op.id))
-  const targetOps = ops.filter((op) => !revertableIds.has(op.id))
-  const targetState = foldState(targetOps)
-  const targetGraph = targetState.graph()
-  const currentState = foldState(ops)
-  const currentGraph = currentState.graph()
-  const drafts: OperationDraft[] = []
-  const elements: string[] = []
-  const touchedEntities = new Set<string>()
-  const seenRelations = new Set<string>()
-  const handledMetadata = new Set<string>()
+  return { nonInvertible, skipped, revertable }
+}
+
+function addSettleTargetEntities(
+  target: Extract<Operation, { type: "conflict.settle" }>["target"],
+  touched: Set<string>,
+): void {
+  if (target.entityName !== undefined) {
+    touched.add(target.entityName)
+  }
+  if (target.from !== undefined) {
+    touched.add(target.from)
+  }
+  if (target.to !== undefined) {
+    touched.add(target.to)
+  }
+}
+
+function addOperationEntities(op: Operation, touched: Set<string>): void {
+  switch (op.type) {
+    case "entity.create":
+    case "entity.delete":
+      touched.add(op.name)
+      return
+    case "observation.add":
+    case "observation.delete":
+      touched.add(op.entityName)
+      return
+    case "relation.add":
+    case "relation.delete":
+      touched.add(op.from)
+      touched.add(op.to)
+      return
+    case "conflict.settle":
+      addSettleTargetEntities(op.target, touched)
+      return
+    default:
+      return
+  }
+}
+
+function collectTouchedEntities(revertable: readonly Operation[]): Set<string> {
+  const touched = new Set<string>()
   for (const op of revertable) {
-    switch (op.type) {
-      case "entity.create":
-      case "entity.delete":
-        touchedEntities.add(op.name)
-        break
-      case "observation.add":
-      case "observation.delete":
-        touchedEntities.add(op.entityName)
-        break
-      case "relation.add":
-      case "relation.delete":
-        touchedEntities.add(op.from)
-        touchedEntities.add(op.to)
-        break
-      case "conflict.settle":
-        if (op.target.entityName !== undefined) {
-          touchedEntities.add(op.target.entityName)
-        }
-        if (op.target.from !== undefined) {
-          touchedEntities.add(op.target.from)
-        }
-        if (op.target.to !== undefined) {
-          touchedEntities.add(op.target.to)
-        }
-        break
-      default:
-        break
-    }
+    addOperationEntities(op, touched)
   }
-  for (const name of touchedEntities) {
-    elements.push(
-      ...graphInverseDrafts(
-        currentGraph,
-        targetGraph,
-        name,
-        currentState,
-        targetState,
-        drafts,
-        seenRelations,
-        handledMetadata,
-      ),
-    )
-  }
-  const metadataCurrent = currentState.metadataView()
-  const metadataTarget = targetState.metadataView()
-  const metadataContents = new Map<string, { entityName: string; content: string }>()
+  return touched
+}
+
+function collectSessionMetadataContents(
+  revertable: readonly Operation[],
+): Map<string, MetadataContentRef> {
+  const metadataContents = new Map<string, MetadataContentRef>()
   for (const op of revertable) {
     if (
       op.type === "observation.annotate" ||
@@ -768,17 +956,26 @@ export async function revertSession(
       })
     }
   }
+  return metadataContents
+}
+
+function applySessionMetadataDiffs(
+  drafts: OperationDraft[],
+  elements: string[],
+  metadataContents: ReadonlyMap<string, MetadataContentRef>,
+  handledMetadata: ReadonlySet<string>,
+  currentState: FoldState,
+  targetState: FoldState,
+): void {
+  const metadataCurrent = currentState.metadataView()
+  const metadataTarget = targetState.metadataView()
   for (const { entityName, content } of metadataContents.values()) {
     if (handledMetadata.has(observationContentKey(entityName, content))) {
       continue
     }
     const currentEntry = metadataCurrent.observations.get(entityName)?.get(content)
     const targetEntry = metadataTarget.observations.get(entityName)?.get(content)
-    if (
-      annotationOf(currentEntry) === annotationOf(targetEntry) &&
-      confirmationOf(currentEntry) === confirmationOf(targetEntry) &&
-      attachmentsOf(currentEntry) === attachmentsOf(targetEntry)
-    ) {
+    if (metadataEntriesEqual(currentEntry, targetEntry)) {
       continue
     }
     emitMetadataDiff(
@@ -792,86 +989,128 @@ export async function revertSession(
     )
     elements.push(`metadata ${entityName}: ${content}`)
   }
-  const seenSettleTargets = new Set<string>()
-  const seenAliases = new Set<string>()
-  for (const op of revertable) {
-    if (op.type === "conflict.settle") {
-      const targetKey = settleTargetKey(op.target)
-      if (seenSettleTargets.has(targetKey)) {
-        continue
-      }
-      seenSettleTargets.add(targetKey)
-      const prior = targetState.conflictSettles.get(targetKey)
-      const currentSettle = currentState.conflictSettles.get(targetKey)
-      const presence = settleTargetPresent(targetGraph, op.target)
-      const present = prior === undefined ? !presence : prior.present
-      const value = prior === undefined ? "" : prior.value
-      const sameStamp =
-        prior === undefined ||
-        (currentSettle !== undefined &&
-          currentSettle.at === prior.at &&
-          currentSettle.by === prior.by)
-      if (
-        currentSettle !== undefined &&
-        currentSettle.present === present &&
-        currentSettle.value === value &&
-        sameStamp
-      ) {
-        continue
-      }
-      drafts.push({
-        type: "conflict.settle",
-        target: op.target,
-        present,
-        value,
-        ...(prior === undefined ? {} : { at: prior.at, by: prior.by }),
-      })
-      elements.push(`conflict.settle ${JSON.stringify(op.target)}`)
-    }
-    if (op.type === "entity.alias" || op.type === "entity.alias.remove") {
-      if (seenAliases.has(op.alias)) {
-        continue
-      }
-      seenAliases.add(op.alias)
-      const prior = targetState.aliases.get(op.alias)
-      const currentAlias = currentState.aliases.get(op.alias)
-      const desiredRemoved = prior === undefined || prior.removed || prior.target === undefined
-      const sameStamp =
-        prior === undefined ||
-        (currentAlias !== undefined && currentAlias.at === prior.at && currentAlias.by === prior.by)
-      const same = desiredRemoved
-        ? currentAlias === undefined || (currentAlias.removed && (prior === undefined || sameStamp))
-        : currentAlias !== undefined &&
-          !currentAlias.removed &&
-          currentAlias.target === prior.target &&
-          sameStamp
-      if (same) {
-        continue
-      }
-      const stamp = prior === undefined ? {} : { at: prior.at, by: prior.by }
-      if (desiredRemoved) {
-        drafts.push({ type: "entity.alias.remove", alias: op.alias, ...stamp })
-      } else {
-        drafts.push({ type: "entity.alias", alias: op.alias, target: prior.target, ...stamp })
-      }
-      elements.push(`alias ${op.alias}`)
-    }
+}
+
+function settleInverseState(
+  prior: ConflictSettleRecord | undefined,
+  presence: boolean,
+): { readonly present: boolean; readonly value: string } {
+  if (prior === undefined) {
+    return { present: !presence, value: "" }
   }
-  if (purge.markers.size > 0) {
-    if (skipped.length === 0) {
-      skipped.push("purge markers present: erased content is not resurrected")
-    }
+  return { present: prior.present, value: prior.value }
+}
+
+function settleStampMatches(
+  prior: ConflictSettleRecord | undefined,
+  currentSettle: ConflictSettleRecord | undefined,
+): boolean {
+  if (prior === undefined) {
+    return true
   }
-  if (!options.apply || drafts.length === 0) {
-    return {
-      target,
-      changed: drafts.length > 0,
-      applied: false,
-      elements,
-      nonInvertible,
-      skipped,
-    }
+  return (
+    currentSettle !== undefined && currentSettle.at === prior.at && currentSettle.by === prior.by
+  )
+}
+
+function settleAlreadyCurrent(
+  currentSettle: ConflictSettleRecord | undefined,
+  present: boolean,
+  value: string,
+  sameStamp: boolean,
+): boolean {
+  return (
+    currentSettle !== undefined &&
+    currentSettle.present === present &&
+    currentSettle.value === value &&
+    sameStamp
+  )
+}
+
+function emitSettleInverseDraft(
+  op: Extract<Operation, { type: "conflict.settle" }>,
+  targetState: FoldState,
+  currentState: FoldState,
+  targetGraph: KnowledgeGraph,
+  seenSettleTargets: Set<string>,
+  drafts: OperationDraft[],
+  elements: string[],
+): void {
+  const targetKey = settleTargetKey(op.target)
+  if (seenSettleTargets.has(targetKey)) {
+    return
   }
+  seenSettleTargets.add(targetKey)
+  const prior = targetState.conflictSettles.get(targetKey)
+  const currentSettle = currentState.conflictSettles.get(targetKey)
+  const presence = settleTargetPresent(targetGraph, op.target)
+  const { present, value } = settleInverseState(prior, presence)
+  const sameStamp = settleStampMatches(prior, currentSettle)
+  if (settleAlreadyCurrent(currentSettle, present, value, sameStamp)) {
+    return
+  }
+  drafts.push({
+    type: "conflict.settle",
+    target: op.target,
+    present,
+    value,
+    ...(prior === undefined ? {} : { at: prior.at, by: prior.by }),
+  })
+  elements.push(`conflict.settle ${JSON.stringify(op.target)}`)
+}
+
+function sessionAliasUnchanged(
+  currentAlias: AliasRecord | undefined,
+  prior: AliasRecord | undefined,
+  sameStamp: boolean,
+): boolean {
+  if (prior === undefined || prior.removed || prior.target === undefined) {
+    return (
+      currentAlias === undefined || (currentAlias.removed && (prior === undefined || sameStamp))
+    )
+  }
+  return (
+    currentAlias !== undefined &&
+    !currentAlias.removed &&
+    currentAlias.target === prior.target &&
+    sameStamp
+  )
+}
+
+function emitAliasInverseDraft(
+  op: Extract<Operation, { type: "entity.alias" | "entity.alias.remove" }>,
+  targetState: FoldState,
+  currentState: FoldState,
+  seenAliases: Set<string>,
+  drafts: OperationDraft[],
+  elements: string[],
+): void {
+  if (seenAliases.has(op.alias)) {
+    return
+  }
+  seenAliases.add(op.alias)
+  const prior = targetState.aliases.get(op.alias)
+  const currentAlias = currentState.aliases.get(op.alias)
+  const desiredRemoved = prior === undefined || prior.removed || prior.target === undefined
+  const sameStamp = aliasStampMatches(currentAlias, prior)
+  if (sessionAliasUnchanged(currentAlias, prior, sameStamp)) {
+    return
+  }
+  const stamp = prior === undefined ? {} : { at: prior.at, by: prior.by }
+  if (desiredRemoved) {
+    drafts.push({ type: "entity.alias.remove", alias: op.alias, ...stamp })
+  } else {
+    drafts.push({ type: "entity.alias", alias: op.alias, target: prior.target, ...stamp })
+  }
+  elements.push(`alias ${op.alias}`)
+}
+
+async function appendSessionRevertDrafts(
+  graph: MemoryGraph,
+  touchedEntities: ReadonlySet<string>,
+  metadataContents: ReadonlyMap<string, MetadataContentRef>,
+  drafts: OperationDraft[],
+): Promise<void> {
   const versions = await graph.graphVersions()
   const preconditionNames = new Set([
     ...touchedEntities,
@@ -890,6 +1129,99 @@ export async function revertSession(
     }
     throw error
   }
+}
+
+/** F34: revert the operations authored in one session (optionally by one node). */
+export async function revertSession(
+  graph: MemoryGraph,
+  session: string,
+  options: { readonly node?: string | undefined; readonly apply: boolean },
+): Promise<RevertReport> {
+  const target = {
+    session,
+    ...(options.node === undefined ? {} : { node: options.node }),
+  }
+  const rawOps = await graph.readOperations()
+  const { complete, visible: ops } = visibleOperations(rawOps)
+  const purge = collectPurgeState(rawOps)
+  const sessionOps = selectSessionOperations(complete, session, options.node)
+  if (sessionOps.length === 0) {
+    return {
+      target,
+      changed: false,
+      applied: false,
+      elements: [],
+      nonInvertible: [],
+      skipped: [],
+    }
+  }
+  const { nonInvertible, skipped, revertable } = partitionSessionOperations(sessionOps, purge)
+  const revertableIds = new Set(revertable.map((op) => op.id))
+  const targetOps = ops.filter((op) => !revertableIds.has(op.id))
+  const targetState = foldState(targetOps)
+  const targetGraph = targetState.graph()
+  const currentState = foldState(ops)
+  const currentGraph = currentState.graph()
+  const drafts: OperationDraft[] = []
+  const elements: string[] = []
+  const touchedEntities = collectTouchedEntities(revertable)
+  const seenRelations = new Set<string>()
+  const handledMetadata = new Set<string>()
+  for (const name of touchedEntities) {
+    elements.push(
+      ...graphInverseDrafts(
+        currentGraph,
+        targetGraph,
+        name,
+        currentState,
+        targetState,
+        drafts,
+        seenRelations,
+        handledMetadata,
+      ),
+    )
+  }
+  const metadataContents = collectSessionMetadataContents(revertable)
+  applySessionMetadataDiffs(
+    drafts,
+    elements,
+    metadataContents,
+    handledMetadata,
+    currentState,
+    targetState,
+  )
+  const seenSettleTargets = new Set<string>()
+  const seenAliases = new Set<string>()
+  for (const op of revertable) {
+    if (op.type === "conflict.settle") {
+      emitSettleInverseDraft(
+        op,
+        targetState,
+        currentState,
+        targetGraph,
+        seenSettleTargets,
+        drafts,
+        elements,
+      )
+    }
+    if (op.type === "entity.alias" || op.type === "entity.alias.remove") {
+      emitAliasInverseDraft(op, targetState, currentState, seenAliases, drafts, elements)
+    }
+  }
+  if (purge.markers.size > 0 && skipped.length === 0) {
+    skipped.push("purge markers present: erased content is not resurrected")
+  }
+  if (!options.apply || drafts.length === 0) {
+    return {
+      target,
+      changed: drafts.length > 0,
+      applied: false,
+      elements,
+      nonInvertible,
+      skipped,
+    }
+  }
+  await appendSessionRevertDrafts(graph, touchedEntities, metadataContents, drafts)
   return {
     target,
     changed: true,

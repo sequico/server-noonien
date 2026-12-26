@@ -5,7 +5,7 @@
 import { cliActor, withAuthoringContext } from "./actor.js"
 import { canonicalJson, compareStrings, isRecord, sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
-import type { FoldState } from "./graph/fold.js"
+import type { FoldState, PurgeAckRecord, PurgeMarkerRecord } from "./graph/fold.js"
 import {
   observationAttachmentKey,
   observationClearKey,
@@ -36,6 +36,7 @@ import type { KnowledgeGraph } from "./graph/types.js"
 import {
   compareEntity,
   compareRelation,
+  type Entity,
   EntitySchema,
   KnowledgeGraphSchema,
   RelationSchema,
@@ -461,155 +462,144 @@ export function buildSnapshot(
   return { ...unsiged, foldDigest: snapshotFoldDigest(unsiged) }
 }
 
-/** Parse a snapshot file, accepting the untagged legacy graph shape as unversioned. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: snapshot parsing validates graph, metadata, blobs and legacy shapes
-export function parseSnapshot(raw: unknown): Snapshot {
-  if (!isRecord(raw)) {
-    throw new Error("snapshot must be a JSON object")
+function objectField(value: unknown, path: string): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new Error(`${path} must be an object`)
   }
-  const record = raw
-  if (record["format"] === undefined && record["formatVersion"] === undefined) {
-    const legacy = KnowledgeGraphSchema.parse(record)
-    return {
-      format: "unversioned",
-      formatVersion: 0,
-      graph: canonicalGraph(legacy),
-      metadata: {
-        annotations: [],
-        confirmations: [],
-        attachments: [],
-        clears: [],
-        aliases: [],
-        conflictSettles: [],
-        purgeMarkers: [],
-        purgeRedactions: [],
-        purgeAcks: [],
-      },
-    }
+  return value
+}
+
+function metadataList(
+  metadata: Record<string, unknown>,
+  key: string,
+): readonly Record<string, unknown>[] {
+  const value = metadata[key]
+  if (value === undefined) {
+    return []
   }
-  if (record["format"] !== SNAPSHOT_FORMAT) {
-    throw new Error(
-      `unknown snapshot format ${JSON.stringify(record["format"])}; expected ${SNAPSHOT_FORMAT}`,
-    )
+  if (!Array.isArray(value)) {
+    throw new Error(`snapshot metadata.${key} must be an array`)
   }
-  const version = record["formatVersion"]
-  if (
-    typeof version !== "number" ||
-    !(SUPPORTED_SNAPSHOT_VERSIONS as readonly number[]).includes(version)
-  ) {
-    throw new Error(
-      `unsupported snapshot formatVersion ${String(version)}; this build reads ${SUPPORTED_SNAPSHOT_VERSIONS.join("-")}`,
-    )
+  return value.map((entry, index) => objectField(entry, `snapshot metadata.${key}[${index}]`))
+}
+
+function stringField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string {
+  const value = record[field]
+  if (typeof value !== "string") {
+    throw new Error(`${path} field ${field} must be a string`)
   }
-  const graph = KnowledgeGraphSchema.parse(record["graph"])
-  const metadataRaw = record["metadata"]
-  if (!isRecord(metadataRaw)) {
-    throw new Error("snapshot metadata must be an object")
+  return value
+}
+
+function nonEmptyStringField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string {
+  const value = stringField(record, field, path)
+  if (value === "") {
+    throw new Error(`${path} field ${field} must be a non-empty string`)
   }
-  const metadata = metadataRaw
-  const objectField = (value: unknown, path: string): Record<string, unknown> => {
-    if (!isRecord(value)) {
-      throw new Error(`${path} must be an object`)
-    }
-    return value
+  return value
+}
+
+function optionalStringField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string | undefined {
+  return record[field] === undefined ? undefined : stringField(record, field, path)
+}
+
+function isoTimestampField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string {
+  const value = stringField(record, field, path)
+  if (!isIsoTimestamp(value)) {
+    throw new Error(`${path} field ${field} must be an ISO-8601 timestamp`)
   }
-  const list = (key: string): readonly Record<string, unknown>[] => {
-    const value = metadata[key]
-    if (value === undefined) {
-      return []
-    }
-    if (!Array.isArray(value)) {
-      throw new Error(`snapshot metadata.${key} must be an array`)
-    }
-    return value.map((entry, index) => objectField(entry, `snapshot metadata.${key}[${index}]`))
+  return value
+}
+
+function optionalIsoTimestampField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string | undefined {
+  return record[field] === undefined ? undefined : isoTimestampField(record, field, path)
+}
+
+function canonicalTimestampField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string {
+  const value = stringField(record, field, path)
+  const parsed = parseIsoTimestamp(value)
+  if (parsed === undefined) {
+    throw new Error(`${path} field ${field} must be an ISO-8601 timestamp`)
   }
-  const stringField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string => {
-    const value = record[field]
-    if (typeof value !== "string") {
-      throw new Error(`${path} field ${field} must be a string`)
-    }
-    return value
+  return new Date(parsed).toISOString()
+}
+
+function optionalCanonicalTimestampField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): string | undefined {
+  return record[field] === undefined ? undefined : canonicalTimestampField(record, field, path)
+}
+
+function optionalBooleanField(
+  record: Record<string, unknown>,
+  field: string,
+  path = "snapshot metadata",
+): boolean | undefined {
+  const value = record[field]
+  if (value === undefined) {
+    return undefined
   }
-  const nonEmptyStringField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string => {
-    const value = stringField(record, field, path)
-    if (value === "") {
-      throw new Error(`${path} field ${field} must be a non-empty string`)
-    }
-    return value
+  if (typeof value !== "boolean") {
+    throw new Error(`${path} field ${field} must be a boolean`)
   }
-  const optionalStringField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string | undefined => {
-    return record[field] === undefined ? undefined : stringField(record, field, path)
+  return value
+}
+
+function stringArrayField(value: unknown, path: string): string[] {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`${path} must be an array of strings`)
   }
-  const isoTimestampField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string => {
-    const value = stringField(record, field, path)
-    if (!isIsoTimestamp(value)) {
-      throw new Error(`${path} field ${field} must be an ISO-8601 timestamp`)
-    }
-    return value
+  return [...(value as string[])]
+}
+
+function parseLegacySnapshot(record: Record<string, unknown>): Snapshot {
+  const legacy = KnowledgeGraphSchema.parse(record)
+  return {
+    format: "unversioned",
+    formatVersion: 0,
+    graph: canonicalGraph(legacy),
+    metadata: {
+      annotations: [],
+      confirmations: [],
+      attachments: [],
+      clears: [],
+      aliases: [],
+      conflictSettles: [],
+      purgeMarkers: [],
+      purgeRedactions: [],
+      purgeAcks: [],
+    },
   }
-  const optionalIsoTimestampField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string | undefined => {
-    return record[field] === undefined ? undefined : isoTimestampField(record, field, path)
-  }
-  const canonicalTimestampField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string => {
-    const value = stringField(record, field, path)
-    const parsed = parseIsoTimestamp(value)
-    if (parsed === undefined) {
-      throw new Error(`${path} field ${field} must be an ISO-8601 timestamp`)
-    }
-    return new Date(parsed).toISOString()
-  }
-  const optionalCanonicalTimestampField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): string | undefined => {
-    return record[field] === undefined ? undefined : canonicalTimestampField(record, field, path)
-  }
-  const optionalBooleanField = (
-    record: Record<string, unknown>,
-    field: string,
-    path = "snapshot metadata",
-  ): boolean | undefined => {
-    const value = record[field]
-    if (value === undefined) {
-      return undefined
-    }
-    if (typeof value !== "boolean") {
-      throw new Error(`${path} field ${field} must be a boolean`)
-    }
-    return value
-  }
-  const stringArrayField = (value: unknown, path: string): string[] => {
-    if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-      throw new Error(`${path} must be an array of strings`)
-    }
-    return [...(value as string[])]
-  }
-  const annotations: SnapshotAnnotation[] = list("annotations").map((entry) => {
+}
+
+function parseSnapshotAnnotations(metadata: Record<string, unknown>): SnapshotAnnotation[] {
+  return metadataList(metadata, "annotations").map((entry) => {
     const expiresAt = optionalIsoTimestampField(entry, "expiresAt")
     return {
       entityName: stringField(entry, "entityName"),
@@ -620,13 +610,19 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by"),
     }
   })
-  const confirmations: SnapshotConfirmation[] = list("confirmations").map((entry) => ({
+}
+
+function parseSnapshotConfirmations(metadata: Record<string, unknown>): SnapshotConfirmation[] {
+  return metadataList(metadata, "confirmations").map((entry) => ({
     entityName: stringField(entry, "entityName"),
     content: stringField(entry, "content"),
     at: canonicalTimestampField(entry, "at"),
     by: stringField(entry, "by"),
   }))
-  const attachments: SnapshotAttachment[] = list("attachments").map((entry) => ({
+}
+
+function parseSnapshotAttachments(metadata: Record<string, unknown>): SnapshotAttachment[] {
+  return metadataList(metadata, "attachments").map((entry) => ({
     entityName: stringField(entry, "entityName"),
     content: stringField(entry, "content"),
     hash: stringField(entry, "hash"),
@@ -635,7 +631,10 @@ export function parseSnapshot(raw: unknown): Snapshot {
     at: canonicalTimestampField(entry, "at"),
     by: stringField(entry, "by"),
   }))
-  const clears: SnapshotClear[] = list("clears").map((entry) => {
+}
+
+function parseSnapshotClears(metadata: Record<string, unknown>): SnapshotClear[] {
+  return metadataList(metadata, "clears").map((entry) => {
     const field = stringField(entry, "field")
     if (field !== "annotation" && field !== "confirmation" && field !== "attachment") {
       throw new Error(`snapshot metadata.clears has unknown field ${JSON.stringify(field)}`)
@@ -648,7 +647,10 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by"),
     }
   })
-  const aliases: SnapshotAlias[] = list("aliases").map((entry, index) => {
+}
+
+function parseSnapshotAliases(metadata: Record<string, unknown>): SnapshotAlias[] {
+  return metadataList(metadata, "aliases").map((entry, index) => {
     const path = `snapshot metadata.aliases[${index}]`
     const target = optionalStringField(entry, "target", path)
     const removed = optionalBooleanField(entry, "removed", path)
@@ -660,7 +662,33 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by", path),
     }
   })
-  const conflictSettles: SnapshotConflictSettle[] = list("conflictSettles").map((entry, index) => {
+}
+
+function parseConflictTarget(
+  targetRecord: Record<string, unknown>,
+  targetPath: string,
+): SnapshotConflictSettle["target"] {
+  return {
+    ...(targetRecord["entityName"] === undefined
+      ? {}
+      : { entityName: stringField(targetRecord, "entityName", targetPath) }),
+    ...(targetRecord["content"] === undefined
+      ? {}
+      : { content: stringField(targetRecord, "content", targetPath) }),
+    ...(targetRecord["from"] === undefined
+      ? {}
+      : { from: stringField(targetRecord, "from", targetPath) }),
+    ...(targetRecord["to"] === undefined
+      ? {}
+      : { to: stringField(targetRecord, "to", targetPath) }),
+    ...(targetRecord["relationType"] === undefined
+      ? {}
+      : { relationType: stringField(targetRecord, "relationType", targetPath) }),
+  }
+}
+
+function parseSnapshotConflictSettles(metadata: Record<string, unknown>): SnapshotConflictSettle[] {
+  return metadataList(metadata, "conflictSettles").map((entry, index) => {
     const path = `snapshot metadata.conflictSettles[${index}]`
     const targetPath = `${path}.target`
     const targetRecord = objectField(entry["target"], targetPath)
@@ -669,30 +697,36 @@ export function parseSnapshot(raw: unknown): Snapshot {
       throw new Error(`${path} field present must be a boolean`)
     }
     return {
-      target: {
-        ...(targetRecord["entityName"] === undefined
-          ? {}
-          : { entityName: stringField(targetRecord, "entityName", targetPath) }),
-        ...(targetRecord["content"] === undefined
-          ? {}
-          : { content: stringField(targetRecord, "content", targetPath) }),
-        ...(targetRecord["from"] === undefined
-          ? {}
-          : { from: stringField(targetRecord, "from", targetPath) }),
-        ...(targetRecord["to"] === undefined
-          ? {}
-          : { to: stringField(targetRecord, "to", targetPath) }),
-        ...(targetRecord["relationType"] === undefined
-          ? {}
-          : { relationType: stringField(targetRecord, "relationType", targetPath) }),
-      },
+      target: parseConflictTarget(targetRecord, targetPath),
       present,
       value: stringField(entry, "value", path),
       at: canonicalTimestampField(entry, "at", path),
       by: stringField(entry, "by", path),
     }
   })
-  const purgeMarkers: SnapshotPurgeMarker[] = list("purgeMarkers").map((entry, index) => {
+}
+
+function parsePurgeDigestTargets(
+  digestsRaw: readonly unknown[],
+  path: string,
+): PurgeDigestTarget[] {
+  return digestsRaw.map((digestRaw, digestIndex) => {
+    const digestPath = `${path}.targets.digests[${digestIndex}]`
+    const digest = objectField(digestRaw, digestPath)
+    const kind = stringField(digest, "kind", digestPath)
+    if (!isPurgeDigestKind(kind)) {
+      throw new Error(`${digestPath} has unknown kind ${JSON.stringify(kind)}`)
+    }
+    return {
+      kind,
+      salt: nonEmptyStringField(digest, "salt", digestPath),
+      sha256: nonEmptyStringField(digest, "sha256", digestPath),
+    }
+  })
+}
+
+function parseSnapshotPurgeMarkers(metadata: Record<string, unknown>): SnapshotPurgeMarker[] {
+  return metadataList(metadata, "purgeMarkers").map((entry, index) => {
     const path = `snapshot metadata.purgeMarkers[${index}]`
     const targetsRecord = objectField(entry["targets"], `${path}.targets`)
     const opIdsRaw = targetsRecord["opIds"]
@@ -703,19 +737,7 @@ export function parseSnapshot(raw: unknown): Snapshot {
     if (!Array.isArray(digestsRaw)) {
       throw new Error(`${path}.targets.digests must be an array`)
     }
-    const digests: PurgeDigestTarget[] = digestsRaw.map((digestRaw, digestIndex) => {
-      const digestPath = `${path}.targets.digests[${digestIndex}]`
-      const digest = objectField(digestRaw, digestPath)
-      const kind = stringField(digest, "kind", digestPath)
-      if (!isPurgeDigestKind(kind)) {
-        throw new Error(`${digestPath} has unknown kind ${JSON.stringify(kind)}`)
-      }
-      return {
-        kind,
-        salt: nonEmptyStringField(digest, "salt", digestPath),
-        sha256: nonEmptyStringField(digest, "sha256", digestPath),
-      }
-    })
+    const digests = parsePurgeDigestTargets(digestsRaw, path)
     return {
       markerId: nonEmptyStringField(entry, "markerId", path),
       targets: { opIds: [...(opIdsRaw as string[])], digests },
@@ -724,7 +746,10 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by", path),
     }
   })
-  const purgeRedactions: SnapshotPurgeRedacted[] = list("purgeRedactions").map((entry, index) => {
+}
+
+function parseSnapshotPurgeRedactions(metadata: Record<string, unknown>): SnapshotPurgeRedacted[] {
+  return metadataList(metadata, "purgeRedactions").map((entry, index) => {
     const path = `snapshot metadata.purgeRedactions[${index}]`
     const on = optionalCanonicalTimestampField(entry, "on", path)
     return {
@@ -738,7 +763,10 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by", path),
     }
   })
-  const purgeAcks: SnapshotPurgeAck[] = list("purgeAcks").map((entry, index) => {
+}
+
+function parseSnapshotPurgeAcks(metadata: Record<string, unknown>): SnapshotPurgeAck[] {
+  return metadataList(metadata, "purgeAcks").map((entry, index) => {
     const path = `snapshot metadata.purgeAcks[${index}]`
     const shardsRecord = objectField(entry["shards"], `${path}.shards`)
     const shards = shardSequences()
@@ -759,28 +787,75 @@ export function parseSnapshot(raw: unknown): Snapshot {
       by: stringField(entry, "by", path),
     }
   })
-  let blobs: SnapshotBlob[] | undefined
-  if (record["blobs"] !== undefined) {
-    if (!Array.isArray(record["blobs"])) {
-      throw new Error("snapshot blobs must be an array")
-    }
-    blobs = record["blobs"].map((rawBlob, index) => {
-      const path = `snapshot blobs[${index}]`
-      const blob = objectField(rawBlob, path)
-      return {
-        hash: stringField(blob, "hash", path),
-        mime: stringField(blob, "mime", path),
-        ...(blob["name"] === undefined ? {} : { name: stringField(blob, "name", path) }),
-        data: stringField(blob, "data", path),
-      }
-    })
+}
+
+function parseSnapshotMetadata(raw: unknown): SnapshotMetadata {
+  if (!isRecord(raw)) {
+    throw new Error("snapshot metadata must be an object")
   }
-  const blobHashes =
-    record["blobHashes"] === undefined
-      ? undefined
-      : stringArrayField(record["blobHashes"], "snapshot blobHashes")
-  const foldDigest =
-    record["foldDigest"] === undefined ? undefined : stringField(record, "foldDigest", "snapshot")
+  const metadata = raw
+  const annotations = parseSnapshotAnnotations(metadata)
+  const confirmations = parseSnapshotConfirmations(metadata)
+  const attachments = parseSnapshotAttachments(metadata)
+  const clears = parseSnapshotClears(metadata)
+  const aliases = parseSnapshotAliases(metadata)
+  const conflictSettles = parseSnapshotConflictSettles(metadata)
+  const purgeMarkers = parseSnapshotPurgeMarkers(metadata)
+  const purgeRedactions = parseSnapshotPurgeRedactions(metadata)
+  const purgeAcks = parseSnapshotPurgeAcks(metadata)
+  return {
+    annotations,
+    confirmations,
+    attachments,
+    clears,
+    aliases,
+    conflictSettles,
+    purgeMarkers,
+    purgeRedactions,
+    purgeAcks,
+  }
+}
+
+function parseSnapshotBlobs(record: Record<string, unknown>): SnapshotBlob[] | undefined {
+  if (record["blobs"] === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(record["blobs"])) {
+    throw new Error("snapshot blobs must be an array")
+  }
+  return record["blobs"].map((rawBlob, index) => {
+    const path = `snapshot blobs[${index}]`
+    const blob = objectField(rawBlob, path)
+    return {
+      hash: stringField(blob, "hash", path),
+      mime: stringField(blob, "mime", path),
+      ...(blob["name"] === undefined ? {} : { name: stringField(blob, "name", path) }),
+      data: stringField(blob, "data", path),
+    }
+  })
+}
+
+function parseSnapshotFormatVersion(version: unknown): number {
+  if (
+    typeof version !== "number" ||
+    !(SUPPORTED_SNAPSHOT_VERSIONS as readonly number[]).includes(version)
+  ) {
+    throw new Error(
+      `unsupported snapshot formatVersion ${String(version)}; this build reads ${SUPPORTED_SNAPSHOT_VERSIONS.join("-")}`,
+    )
+  }
+  return version
+}
+
+function buildParsedSnapshot(
+  record: Record<string, unknown>,
+  version: number,
+  graph: KnowledgeGraph,
+  metadata: SnapshotMetadata,
+  blobs: SnapshotBlob[] | undefined,
+  blobHashes: string[] | undefined,
+  foldDigest: string | undefined,
+): Snapshot {
   return {
     format: SNAPSHOT_FORMAT,
     formatVersion: version,
@@ -790,21 +865,38 @@ export function parseSnapshot(raw: unknown): Snapshot {
     ...(record["node"] === undefined ? {} : { node: stringField(record, "node") }),
     ...(record["scope"] === undefined ? {} : { scope: stringField(record, "scope") }),
     graph,
-    metadata: {
-      annotations,
-      confirmations,
-      attachments,
-      clears,
-      aliases,
-      conflictSettles,
-      purgeMarkers,
-      purgeRedactions,
-      purgeAcks,
-    },
+    metadata,
     ...(blobs === undefined ? {} : { blobs }),
     ...(blobHashes === undefined ? {} : { blobHashes }),
     ...(foldDigest === undefined ? {} : { foldDigest }),
   }
+}
+
+/** Parse a snapshot file, accepting the untagged legacy graph shape as unversioned. */
+export function parseSnapshot(raw: unknown): Snapshot {
+  if (!isRecord(raw)) {
+    throw new Error("snapshot must be a JSON object")
+  }
+  const record = raw
+  if (record["format"] === undefined && record["formatVersion"] === undefined) {
+    return parseLegacySnapshot(record)
+  }
+  if (record["format"] !== SNAPSHOT_FORMAT) {
+    throw new Error(
+      `unknown snapshot format ${JSON.stringify(record["format"])}; expected ${SNAPSHOT_FORMAT}`,
+    )
+  }
+  const version = parseSnapshotFormatVersion(record["formatVersion"])
+  const graph = KnowledgeGraphSchema.parse(record["graph"])
+  const metadata = parseSnapshotMetadata(record["metadata"])
+  const blobs = parseSnapshotBlobs(record)
+  const blobHashes =
+    record["blobHashes"] === undefined
+      ? undefined
+      : stringArrayField(record["blobHashes"], "snapshot blobHashes")
+  const foldDigest =
+    record["foldDigest"] === undefined ? undefined : stringField(record, "foldDigest", "snapshot")
+  return buildParsedSnapshot(record, version, graph, metadata, blobs, blobHashes, foldDigest)
 }
 
 /** Logical stamp comparison: `at` first, then `by`. */
@@ -856,80 +948,119 @@ function liveMetadataVisible(
   return clear === undefined || compareStamps(clear.order, order) <= 0
 }
 
-/** Plan the per-element restore drafts (F8) and replay metadata monotonically. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: restore planning merges graph, metadata, aliases and purge records
-export function planRestoreDrafts(
-  current: KnowledgeGraph,
+function contentCounts(contents: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const content of contents) {
+    counts.set(content, (counts.get(content) ?? 0) + 1)
+  }
+  return counts
+}
+
+function restoreNewEntity(
+  entity: Entity,
   liveState: FoldState,
-  snapshot: Snapshot,
-): { readonly drafts: OperationDraft[]; readonly report: RestoreReport } {
-  const drafts: OperationDraft[] = []
-  const currentByName = new Map(current.entities.map((entity) => [entity.name, entity]))
-  let entitiesCreated = 0
-  let observationsAdded = 0
-  let relationsCreated = 0
-  const present = new Set(current.entities.map((entity) => entity.name))
-  for (const entity of snapshot.graph.entities) {
-    const existing = currentByName.get(entity.name)
-    if (existing === undefined) {
-      drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
-      present.add(entity.name)
-      entitiesCreated += 1
-      // A deleted entity can still have observation adds that survived its
-      // content-level tombstone. Tombstone those before re-adding so they
-      // cannot combine with the restored occurrences.
-      for (const group of liveState.observations.values()) {
-        if (
-          group.entityName === entity.name &&
-          survivingObservationSlots(liveState, group.entityName, group.content).length > 0
-        ) {
-          drafts.push({
-            type: "observation.delete",
-            entityName: entity.name,
-            content: group.content,
-          })
-        }
-      }
-      const counts = new Map<string, number>()
-      for (const content of entity.observations) {
-        counts.set(content, (counts.get(content) ?? 0) + 1)
-      }
-      for (const [content, count] of counts) {
-        for (let slot = 0; slot < count; slot += 1) {
-          drafts.push({ type: "observation.add", entityName: entity.name, content, slot })
-          observationsAdded += 1
-        }
-      }
-      continue
-    }
-    if (existing.entityType !== entity.entityType) {
-      drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
-    }
-    const currentCounts = new Map<string, number>()
-    for (const content of existing.observations) {
-      currentCounts.set(content, (currentCounts.get(content) ?? 0) + 1)
-    }
-    const wantedCounts = new Map<string, number>()
-    for (const content of entity.observations) {
-      wantedCounts.set(content, (wantedCounts.get(content) ?? 0) + 1)
-    }
-    for (const [content, wanted] of wantedCounts) {
-      const have = currentCounts.get(content) ?? 0
-      const taken = new Set(survivingObservationSlots(liveState, entity.name, content))
-      let nextSlot = Math.max(-1, ...taken) + 1
-      for (let count = have; count < wanted; count += 1) {
-        while (taken.has(nextSlot)) {
-          nextSlot += 1
-        }
-        drafts.push({ type: "observation.add", entityName: entity.name, content, slot: nextSlot })
-        taken.add(nextSlot)
-        nextSlot += 1
-        observationsAdded += 1
-      }
+  drafts: OperationDraft[],
+  present: Set<string>,
+): number {
+  drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
+  present.add(entity.name)
+  // A deleted entity can still have observation adds that survived its
+  // content-level tombstone. Tombstone those before re-adding so they
+  // cannot combine with the restored occurrences.
+  for (const group of liveState.observations.values()) {
+    if (
+      group.entityName === entity.name &&
+      survivingObservationSlots(liveState, group.entityName, group.content).length > 0
+    ) {
+      drafts.push({
+        type: "observation.delete",
+        entityName: entity.name,
+        content: group.content,
+      })
     }
   }
+  let added = 0
+  for (const [content, count] of contentCounts(entity.observations)) {
+    for (let slot = 0; slot < count; slot += 1) {
+      drafts.push({ type: "observation.add", entityName: entity.name, content, slot })
+      added += 1
+    }
+  }
+  return added
+}
+
+function restoreObservationSlots(
+  entityName: string,
+  content: string,
+  have: number,
+  wanted: number,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  const taken = new Set(survivingObservationSlots(liveState, entityName, content))
+  let nextSlot = Math.max(-1, ...taken) + 1
+  let added = 0
+  for (let count = have; count < wanted; count += 1) {
+    while (taken.has(nextSlot)) {
+      nextSlot += 1
+    }
+    drafts.push({ type: "observation.add", entityName, content, slot: nextSlot })
+    taken.add(nextSlot)
+    nextSlot += 1
+    added += 1
+  }
+  return added
+}
+
+function restoreExistingEntity(
+  entity: Entity,
+  existing: Entity,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  if (existing.entityType !== entity.entityType) {
+    drafts.push({ type: "entity.create", name: entity.name, entityType: entity.entityType })
+  }
+  const currentCounts = contentCounts(existing.observations)
+  const wantedCounts = contentCounts(entity.observations)
+  let added = 0
+  for (const [content, wanted] of wantedCounts) {
+    const have = currentCounts.get(content) ?? 0
+    added += restoreObservationSlots(entity.name, content, have, wanted, liveState, drafts)
+  }
+  return added
+}
+
+function restoreEntities(
+  graph: KnowledgeGraph,
+  currentByName: ReadonlyMap<string, Entity>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+  present: Set<string>,
+): { readonly entitiesCreated: number; readonly observationsAdded: number } {
+  let entitiesCreated = 0
+  let observationsAdded = 0
+  for (const entity of graph.entities) {
+    const existing = currentByName.get(entity.name)
+    if (existing === undefined) {
+      observationsAdded += restoreNewEntity(entity, liveState, drafts, present)
+      entitiesCreated += 1
+    } else {
+      observationsAdded += restoreExistingEntity(entity, existing, liveState, drafts)
+    }
+  }
+  return { entitiesCreated, observationsAdded }
+}
+
+function restoreRelations(
+  graph: KnowledgeGraph,
+  current: KnowledgeGraph,
+  present: ReadonlySet<string>,
+  drafts: OperationDraft[],
+): number {
   const currentRelations = new Set(current.relations.map(relationKey))
-  for (const relation of snapshot.graph.relations) {
+  let created = 0
+  for (const relation of graph.relations) {
     if (!present.has(relation.from) || !present.has(relation.to)) {
       continue
     }
@@ -944,33 +1075,40 @@ export function planRestoreDrafts(
       to: relation.to,
       relationType: relation.relationType,
     })
-    relationsCreated += 1
+    created += 1
   }
+  return created
+}
 
-  let metadataReplayed = 0
-  const metadataStart = drafts.length
-  const metadata = snapshot.metadata
-  const shouldReplayMetadata = (
-    obsKey: string,
-    field: SnapshotClear["field"],
-    live: { readonly at: string; readonly by: string; readonly order: Stamp } | undefined,
-    at: string,
-    by: string,
-  ): boolean => {
-    if (
-      live !== undefined &&
-      liveMetadataVisible(liveState, obsKey, live.order, field) &&
-      !logicalNewer(at, by, live.at, live.by)
-    ) {
-      return false
-    }
-    const clear = latestClear(liveState, obsKey, field)
-    return clear === undefined || logicalNewer(at, by, clear.at, clear.by)
+function shouldReplayMetadata(
+  liveState: FoldState,
+  obsKey: string,
+  field: SnapshotClear["field"],
+  live: { readonly at: string; readonly by: string; readonly order: Stamp } | undefined,
+  at: string,
+  by: string,
+): boolean {
+  if (
+    live !== undefined &&
+    liveMetadataVisible(liveState, obsKey, live.order, field) &&
+    !logicalNewer(at, by, live.at, live.by)
+  ) {
+    return false
   }
-  for (const entry of metadata.annotations) {
+  const clear = latestClear(liveState, obsKey, field)
+  return clear === undefined || logicalNewer(at, by, clear.at, clear.by)
+}
+
+function replayAnnotations(
+  entries: SnapshotMetadata["annotations"],
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.annotations.get(obsKey)
-    if (!shouldReplayMetadata(obsKey, "annotation", live, entry.at, entry.by)) {
+    if (!shouldReplayMetadata(liveState, obsKey, "annotation", live, entry.at, entry.by)) {
       continue
     }
     drafts.push(
@@ -981,21 +1119,39 @@ export function planRestoreDrafts(
         by: entry.by,
       }),
     )
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.confirmations) {
+  return replayed
+}
+
+function replayConfirmations(
+  entries: SnapshotMetadata["confirmations"],
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.confirmations.get(obsKey)
-    if (!shouldReplayMetadata(obsKey, "confirmation", live, entry.at, entry.by)) {
+    if (!shouldReplayMetadata(liveState, obsKey, "confirmation", live, entry.at, entry.by)) {
       continue
     }
     drafts.push(confirmationDraft(entry.entityName, entry.content, { at: entry.at, by: entry.by }))
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.attachments) {
+  return replayed
+}
+
+function replayAttachments(
+  entries: SnapshotMetadata["attachments"],
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const live = liveState.attachments.get(observationAttachmentKey(obsKey, entry.hash))
-    if (!shouldReplayMetadata(obsKey, "attachment", live, entry.at, entry.by)) {
+    if (!shouldReplayMetadata(liveState, obsKey, "attachment", live, entry.at, entry.by)) {
       continue
     }
     drafts.push(
@@ -1007,43 +1163,75 @@ export function planRestoreDrafts(
         by: entry.by,
       }),
     )
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.clears) {
+  return replayed
+}
+
+function latestVisibleAttachment(
+  liveState: FoldState,
+  obsKey: string,
+  entry: SnapshotClear,
+): { at: string; by: string } | undefined {
+  let liveValue: { at: string; by: string } | undefined
+  for (const record of liveState.attachments.values()) {
+    if (
+      record.entityName === entry.entityName &&
+      record.content === entry.content &&
+      liveMetadataVisible(liveState, obsKey, record.order, "attachment")
+    ) {
+      if (
+        liveValue === undefined ||
+        logicalNewer(record.at, record.by, liveValue.at, liveValue.by)
+      ) {
+        liveValue = record
+      }
+    }
+  }
+  return liveValue
+}
+
+function liveClearValue(
+  liveState: FoldState,
+  obsKey: string,
+  entry: SnapshotClear,
+): { at: string; by: string } | undefined {
+  if (entry.field === "annotation") {
+    const record = liveState.annotations.get(obsKey)
+    if (
+      record === undefined ||
+      !liveMetadataVisible(liveState, obsKey, record.order, "annotation")
+    ) {
+      return undefined
+    }
+    return record
+  }
+  if (entry.field === "confirmation") {
+    const record = liveState.confirmations.get(obsKey)
+    if (
+      record === undefined ||
+      !liveMetadataVisible(liveState, obsKey, record.order, "confirmation")
+    ) {
+      return undefined
+    }
+    return record
+  }
+  return latestVisibleAttachment(liveState, obsKey, entry)
+}
+
+function replayClears(
+  entries: SnapshotMetadata["clears"],
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const obsKey = observationContentKey(entry.entityName, entry.content)
     const liveClear = latestClear(liveState, obsKey, entry.field)
     if (liveClear !== undefined && !logicalNewer(entry.at, entry.by, liveClear.at, liveClear.by)) {
       continue
     }
-    let liveValue: { at: string; by: string } | undefined
-    if (entry.field === "annotation") {
-      const record = liveState.annotations.get(obsKey)
-      liveValue =
-        record !== undefined && liveMetadataVisible(liveState, obsKey, record.order, "annotation")
-          ? record
-          : undefined
-    } else if (entry.field === "confirmation") {
-      const record = liveState.confirmations.get(obsKey)
-      liveValue =
-        record !== undefined && liveMetadataVisible(liveState, obsKey, record.order, "confirmation")
-          ? record
-          : undefined
-    } else {
-      for (const record of liveState.attachments.values()) {
-        if (
-          record.entityName === entry.entityName &&
-          record.content === entry.content &&
-          liveMetadataVisible(liveState, obsKey, record.order, "attachment")
-        ) {
-          if (
-            liveValue === undefined ||
-            logicalNewer(record.at, record.by, liveValue.at, liveValue.by)
-          ) {
-            liveValue = record
-          }
-        }
-      }
-    }
+    const liveValue = liveClearValue(liveState, obsKey, entry)
     if (liveValue !== undefined && !logicalNewer(entry.at, entry.by, liveValue.at, liveValue.by)) {
       continue
     }
@@ -1053,10 +1241,18 @@ export function planRestoreDrafts(
         by: entry.by,
       }),
     )
-    metadataReplayed += 1
+    replayed += 1
   }
-  // F12 conflict settles, F28 aliases, F18 purge.
-  for (const entry of metadata.conflictSettles ?? []) {
+  return replayed
+}
+
+function replayConflictSettles(
+  entries: NonNullable<SnapshotMetadata["conflictSettles"]>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const target = entry.target as {
       entityName?: string
       content?: string
@@ -1077,9 +1273,18 @@ export function planRestoreDrafts(
       at: entry.at,
       by: entry.by,
     })
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.aliases ?? []) {
+  return replayed
+}
+
+function replayAliases(
+  entries: NonNullable<SnapshotMetadata["aliases"]>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const live = liveState.aliases.get(entry.alias)
     if (live !== undefined && !logicalNewer(entry.at, entry.by, live.at, live.by)) {
       continue
@@ -1095,9 +1300,18 @@ export function planRestoreDrafts(
         by: entry.by,
       })
     }
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.purgeMarkers ?? []) {
+  return replayed
+}
+
+function replayPurgeMarkers(
+  entries: NonNullable<SnapshotMetadata["purgeMarkers"]>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     if (liveState.purgeMarkers.has(entry.markerId)) {
       continue
     }
@@ -1112,9 +1326,18 @@ export function planRestoreDrafts(
       at: entry.at,
       by: entry.by,
     })
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.purgeRedactions ?? []) {
+  return replayed
+}
+
+function replayPurgeRedactions(
+  entries: NonNullable<SnapshotMetadata["purgeRedactions"]>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const key = purgeRedactionKey(entry.markerId, entry.targetOpId)
     if (liveState.purgeRedactions.has(key)) {
       continue
@@ -1130,17 +1353,34 @@ export function planRestoreDrafts(
       at: entry.at,
       by: entry.by,
     })
-    metadataReplayed += 1
+    replayed += 1
   }
-  for (const entry of metadata.purgeAcks ?? []) {
+  return replayed
+}
+
+function purgeAckNeedsUpdate(entry: SnapshotPurgeAck, live: PurgeAckRecord | undefined): boolean {
+  if (live === undefined) {
+    return true
+  }
+  if (Object.entries(entry.shards).some(([shard, seq]) => seq > (live.shards[shard] ?? -1))) {
+    return true
+  }
+  if ((entry.blobs ?? []).some((blob) => !live.blobs.includes(blob))) {
+    return true
+  }
+  return logicalNewer(entry.at, entry.by, live.at, live.by)
+}
+
+function replayPurgeAcks(
+  entries: NonNullable<SnapshotMetadata["purgeAcks"]>,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  for (const entry of entries) {
     const key = purgeAckKey(entry.markerId, entry.ackingNode)
     const live = liveState.purgeAcks.get(key)
-    const needsUpdate =
-      live === undefined ||
-      Object.entries(entry.shards).some(([shard, seq]) => seq > (live.shards[shard] ?? -1)) ||
-      (entry.blobs ?? []).some((blob) => !live.blobs.includes(blob)) ||
-      logicalNewer(entry.at, entry.by, live.at, live.by)
-    if (!needsUpdate) {
+    if (!purgeAckNeedsUpdate(entry, live)) {
       continue
     }
     drafts.push({
@@ -1152,9 +1392,30 @@ export function planRestoreDrafts(
       at: entry.at,
       by: entry.by,
     })
-    metadataReplayed += 1
+    replayed += 1
   }
-  const metadataDrafts = drafts.splice(metadataStart)
+  return replayed
+}
+
+function replayMetadata(
+  metadata: SnapshotMetadata,
+  liveState: FoldState,
+  drafts: OperationDraft[],
+): number {
+  let replayed = 0
+  replayed += replayAnnotations(metadata.annotations, liveState, drafts)
+  replayed += replayConfirmations(metadata.confirmations, liveState, drafts)
+  replayed += replayAttachments(metadata.attachments, liveState, drafts)
+  replayed += replayClears(metadata.clears, liveState, drafts)
+  replayed += replayConflictSettles(metadata.conflictSettles ?? [], liveState, drafts)
+  replayed += replayAliases(metadata.aliases ?? [], liveState, drafts)
+  replayed += replayPurgeMarkers(metadata.purgeMarkers ?? [], liveState, drafts)
+  replayed += replayPurgeRedactions(metadata.purgeRedactions ?? [], liveState, drafts)
+  replayed += replayPurgeAcks(metadata.purgeAcks ?? [], liveState, drafts)
+  return replayed
+}
+
+function sortRestoreMetadataDrafts(metadataDrafts: OperationDraft[]): void {
   metadataDrafts.sort((left, right) => {
     const leftOrder = restoreMetadataOrder(left)
     const rightOrder = restoreMetadataOrder(right)
@@ -1164,6 +1425,29 @@ export function planRestoreDrafts(
       leftOrder.clearRank - rightOrder.clearRank
     )
   })
+}
+
+/** Plan the per-element restore drafts (F8) and replay metadata monotonically. */
+export function planRestoreDrafts(
+  current: KnowledgeGraph,
+  liveState: FoldState,
+  snapshot: Snapshot,
+): { readonly drafts: OperationDraft[]; readonly report: RestoreReport } {
+  const drafts: OperationDraft[] = []
+  const currentByName = new Map(current.entities.map((entity) => [entity.name, entity]))
+  const present = new Set(current.entities.map((entity) => entity.name))
+  const { entitiesCreated, observationsAdded } = restoreEntities(
+    snapshot.graph,
+    currentByName,
+    liveState,
+    drafts,
+    present,
+  )
+  const relationsCreated = restoreRelations(snapshot.graph, current, present, drafts)
+  const metadataStart = drafts.length
+  const metadataReplayed = replayMetadata(snapshot.metadata, liveState, drafts)
+  const metadataDrafts = drafts.splice(metadataStart)
+  sortRestoreMetadataDrafts(metadataDrafts)
   drafts.push(...metadataDrafts)
   return {
     drafts,
@@ -1253,14 +1537,11 @@ function markdownOpDetail(op: Operation): string {
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Markdown rendering formats graph, metadata and operation history sections
-export function renderSnapshotMarkdown(
+function snapshotPurgeMarkers(
   snapshot: Snapshot,
-  options: { readonly operations?: readonly Operation[]; readonly compacted?: boolean } = {},
-): string {
-  const rawOperations = options.operations ?? []
-  const purgeFromOps = collectPurgeState(rawOperations)
-  const markers = new Map(purgeFromOps.markers)
+  purge: ReturnType<typeof collectPurgeState>,
+): Map<string, PurgeMarkerRecord> {
+  const markers = new Map(purge.markers)
   for (const marker of snapshot.metadata.purgeMarkers ?? []) {
     if (!markers.has(marker.markerId)) {
       markers.set(marker.markerId, {
@@ -1273,7 +1554,14 @@ export function renderSnapshotMarkdown(
       })
     }
   }
-  const acks = new Map(purgeFromOps.acks)
+  return markers
+}
+
+function snapshotPurgeAcks(
+  snapshot: Snapshot,
+  purge: ReturnType<typeof collectPurgeState>,
+): Map<string, PurgeAckRecord> {
+  const acks = new Map(purge.acks)
   for (const ack of snapshot.metadata.purgeAcks ?? []) {
     const key = purgeAckKey(ack.markerId, ack.ackingNode)
     const existing = acks.get(key)
@@ -1287,8 +1575,10 @@ export function renderSnapshotMarkdown(
       blobs: [...new Set([...(existing?.blobs ?? []), ...(ack.blobs ?? [])])].sort(),
     })
   }
-  const operations = visibleOperations(rawOperations, { markers, acks }).visible
-  const lines: string[] = []
+  return acks
+}
+
+function appendMarkdownHeader(snapshot: Snapshot, lines: string[]): void {
   lines.push(`# Knowledge graph snapshot`)
   lines.push("")
   lines.push(`- format: ${snapshot.format} v${snapshot.formatVersion}`)
@@ -1299,6 +1589,83 @@ export function renderSnapshotMarkdown(
     lines.push(`- fold digest: ${snapshot.foldDigest}`)
   }
   lines.push("")
+}
+
+function appendEntityAnnotations(
+  annotations: SnapshotMetadata["annotations"],
+  entityName: string,
+  lines: string[],
+): void {
+  for (const annotation of annotations) {
+    if (annotation.entityName !== entityName) {
+      continue
+    }
+    const parts: string[] = []
+    if (annotation.source !== undefined) {
+      parts.push(`source ${visibleText(annotation.source)}`)
+    }
+    if (annotation.expiresAt !== undefined) {
+      parts.push(`expires ${visibleText(annotation.expiresAt)}`)
+    }
+    lines.push(
+      `  - metadata "${visibleText(annotation.content)}": ${parts.join(", ")} (at ${visibleText(annotation.at)}, by ${visibleText(annotation.by)})`,
+    )
+  }
+}
+
+function appendEntityConfirmations(
+  confirmations: SnapshotMetadata["confirmations"],
+  entityName: string,
+  lines: string[],
+): void {
+  for (const confirmation of confirmations) {
+    if (confirmation.entityName !== entityName) {
+      continue
+    }
+    lines.push(
+      `  - confirmed "${visibleText(confirmation.content)}" (at ${visibleText(confirmation.at)}, by ${visibleText(confirmation.by)})`,
+    )
+  }
+}
+
+function appendEntityAttachments(
+  attachments: SnapshotMetadata["attachments"],
+  entityName: string,
+  lines: string[],
+): void {
+  for (const attachment of attachments) {
+    if (attachment.entityName !== entityName) {
+      continue
+    }
+    lines.push(
+      `  - attachment "${visibleText(attachment.content)}": ${visibleText(attachment.name ?? attachment.hash)} (${visibleText(attachment.mime)})`,
+    )
+  }
+}
+
+function appendEntityHistory(
+  entityName: string,
+  options: { readonly operations?: readonly Operation[] },
+  operations: readonly Operation[],
+  lines: string[],
+): void {
+  if (options.operations === undefined) {
+    return
+  }
+  const timeline = operations
+    .filter((op) => namesIn(op).includes(entityName))
+    .sort(compareHistoryOperation)
+  for (const op of timeline) {
+    lines.push(`  - history ${markdownOperationLine(op, "")}`)
+  }
+}
+
+function appendMarkdownEntities(
+  snapshot: Snapshot,
+  options: { readonly operations?: readonly Operation[] },
+  operations: readonly Operation[],
+  lines: string[],
+): void {
   lines.push("## Entities")
   lines.push("")
   for (const entity of snapshot.graph.entities) {
@@ -1308,44 +1675,15 @@ export function renderSnapshotMarkdown(
     for (const content of entity.observations) {
       lines.push(`- observation: ${visibleText(content)}`)
     }
-    for (const annotation of snapshot.metadata.annotations) {
-      if (annotation.entityName === entity.name) {
-        const parts: string[] = []
-        if (annotation.source !== undefined) {
-          parts.push(`source ${visibleText(annotation.source)}`)
-        }
-        if (annotation.expiresAt !== undefined) {
-          parts.push(`expires ${visibleText(annotation.expiresAt)}`)
-        }
-        lines.push(
-          `  - metadata "${visibleText(annotation.content)}": ${parts.join(", ")} (at ${visibleText(annotation.at)}, by ${visibleText(annotation.by)})`,
-        )
-      }
-    }
-    for (const confirmation of snapshot.metadata.confirmations) {
-      if (confirmation.entityName === entity.name) {
-        lines.push(
-          `  - confirmed "${visibleText(confirmation.content)}" (at ${visibleText(confirmation.at)}, by ${visibleText(confirmation.by)})`,
-        )
-      }
-    }
-    for (const attachment of snapshot.metadata.attachments) {
-      if (attachment.entityName === entity.name) {
-        lines.push(
-          `  - attachment "${visibleText(attachment.content)}": ${visibleText(attachment.name ?? attachment.hash)} (${visibleText(attachment.mime)})`,
-        )
-      }
-    }
-    if (options.operations !== undefined) {
-      const timeline = operations
-        .filter((op) => namesIn(op).includes(entity.name))
-        .sort(compareHistoryOperation)
-      for (const op of timeline) {
-        lines.push(`  - history ${markdownOperationLine(op, "")}`)
-      }
-    }
+    appendEntityAnnotations(snapshot.metadata.annotations, entity.name, lines)
+    appendEntityConfirmations(snapshot.metadata.confirmations, entity.name, lines)
+    appendEntityAttachments(snapshot.metadata.attachments, entity.name, lines)
+    appendEntityHistory(entity.name, options, operations, lines)
     lines.push("")
   }
+}
+
+function appendMarkdownRelations(snapshot: Snapshot, lines: string[]): void {
   lines.push("## Relations")
   lines.push("")
   for (const relation of snapshot.graph.relations) {
@@ -1354,40 +1692,60 @@ export function renderSnapshotMarkdown(
     )
   }
   lines.push("")
-  if ((snapshot.metadata.aliases ?? []).length > 0) {
-    lines.push("## Aliases")
-    lines.push("")
-    for (const alias of snapshot.metadata.aliases ?? []) {
-      lines.push(
-        `- ${visibleText(alias.alias)} -> ${alias.removed === true ? "(removed)" : visibleText(alias.target ?? "")} (at ${visibleText(alias.at)}, by ${visibleText(alias.by)})`,
-      )
-    }
-    lines.push("")
+}
+
+function appendMarkdownAliases(snapshot: Snapshot, lines: string[]): void {
+  const aliases = snapshot.metadata.aliases ?? []
+  if (aliases.length === 0) {
+    return
   }
-  if (
-    (snapshot.metadata.purgeMarkers ?? []).length > 0 ||
-    (snapshot.metadata.purgeRedactions ?? []).length > 0 ||
-    (snapshot.metadata.purgeAcks ?? []).length > 0
-  ) {
-    lines.push("## Purges")
-    lines.push("")
-    for (const marker of snapshot.metadata.purgeMarkers ?? []) {
-      lines.push(
-        `- marker ${visibleText(marker.markerId)} (${visibleText(JSON.stringify(marker.targets))}) (at ${visibleText(marker.at)}, by ${visibleText(marker.by)})`,
-      )
-    }
-    for (const redaction of snapshot.metadata.purgeRedactions ?? []) {
-      lines.push(
-        `- redaction ${visibleText(redaction.opaqueRef)} for ${visibleText(redaction.targetOpId)} (${visibleText(redaction.kind)}) (at ${visibleText(redaction.at)}, by ${visibleText(redaction.by)})`,
-      )
-    }
-    for (const ack of snapshot.metadata.purgeAcks ?? []) {
-      lines.push(
-        `- ack ${visibleText(ack.markerId)} by ${visibleText(ack.ackingNode)} (at ${visibleText(ack.at)}, by ${visibleText(ack.by)})`,
-      )
-    }
-    lines.push("")
+  lines.push("## Aliases")
+  lines.push("")
+  for (const alias of aliases) {
+    lines.push(
+      `- ${visibleText(alias.alias)} -> ${alias.removed === true ? "(removed)" : visibleText(alias.target ?? "")} (at ${visibleText(alias.at)}, by ${visibleText(alias.by)})`,
+    )
   }
+  lines.push("")
+}
+
+function hasPurgeMetadata(metadata: SnapshotMetadata): boolean {
+  return (
+    (metadata.purgeMarkers ?? []).length > 0 ||
+    (metadata.purgeRedactions ?? []).length > 0 ||
+    (metadata.purgeAcks ?? []).length > 0
+  )
+}
+
+function appendMarkdownPurges(snapshot: Snapshot, lines: string[]): void {
+  if (!hasPurgeMetadata(snapshot.metadata)) {
+    return
+  }
+  lines.push("## Purges")
+  lines.push("")
+  for (const marker of snapshot.metadata.purgeMarkers ?? []) {
+    lines.push(
+      `- marker ${visibleText(marker.markerId)} (${visibleText(JSON.stringify(marker.targets))}) (at ${visibleText(marker.at)}, by ${visibleText(marker.by)})`,
+    )
+  }
+  for (const redaction of snapshot.metadata.purgeRedactions ?? []) {
+    lines.push(
+      `- redaction ${visibleText(redaction.opaqueRef)} for ${visibleText(redaction.targetOpId)} (${visibleText(redaction.kind)}) (at ${visibleText(redaction.at)}, by ${visibleText(redaction.by)})`,
+    )
+  }
+  for (const ack of snapshot.metadata.purgeAcks ?? []) {
+    lines.push(
+      `- ack ${visibleText(ack.markerId)} by ${visibleText(ack.ackingNode)} (at ${visibleText(ack.at)}, by ${visibleText(ack.by)})`,
+    )
+  }
+  lines.push("")
+}
+
+function appendMarkdownHistory(
+  options: { readonly operations?: readonly Operation[]; readonly compacted?: boolean },
+  operations: readonly Operation[],
+  lines: string[],
+): void {
   lines.push("## History")
   lines.push("")
   if (options.compacted === true) {
@@ -1403,6 +1761,24 @@ export function renderSnapshotMarkdown(
     }
   }
   lines.push("")
+}
+
+export function renderSnapshotMarkdown(
+  snapshot: Snapshot,
+  options: { readonly operations?: readonly Operation[]; readonly compacted?: boolean } = {},
+): string {
+  const rawOperations = options.operations ?? []
+  const purgeFromOps = collectPurgeState(rawOperations)
+  const markers = snapshotPurgeMarkers(snapshot, purgeFromOps)
+  const acks = snapshotPurgeAcks(snapshot, purgeFromOps)
+  const operations = visibleOperations(rawOperations, { markers, acks }).visible
+  const lines: string[] = []
+  appendMarkdownHeader(snapshot, lines)
+  appendMarkdownEntities(snapshot, options, operations, lines)
+  appendMarkdownRelations(snapshot, lines)
+  appendMarkdownAliases(snapshot, lines)
+  appendMarkdownPurges(snapshot, lines)
+  appendMarkdownHistory(options, operations, lines)
   return `${lines.join("\n")}`
 }
 
@@ -1414,10 +1790,10 @@ export interface SnapshotVerification {
   readonly reason?: string
 }
 
-/** Verify a JSON snapshot by restoring it into a temporary empty store and comparing digests. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: verification checks digest, blobs, version and legacy shapes
-export async function verifySnapshotObject(snapshot: Snapshot): Promise<SnapshotVerification> {
-  const digest = snapshotFoldDigest(snapshot)
+function verifySnapshotDigest(
+  snapshot: Snapshot,
+  digest: string,
+): SnapshotVerification | undefined {
   if (snapshot.foldDigest === undefined) {
     return {
       ok: true,
@@ -1434,26 +1810,38 @@ export async function verifySnapshotObject(snapshot: Snapshot): Promise<Snapshot
       reason: "snapshot foldDigest does not match its content",
     }
   }
-  if (snapshot.blobs !== undefined) {
-    const bundled = new Set<string>()
-    for (const blob of snapshot.blobs) {
-      const actual = sha256Hex(Buffer.from(blob.data, "base64"))
-      if (actual !== blob.hash) {
-        return { ok: false, verified: false, digest, reason: `blob ${blob.hash} hash mismatch` }
-      }
-      bundled.add(blob.hash)
+  return undefined
+}
+
+function verifySnapshotBlobs(snapshot: Snapshot, digest: string): SnapshotVerification | undefined {
+  if (snapshot.blobs === undefined) {
+    return undefined
+  }
+  const bundled = new Set<string>()
+  for (const blob of snapshot.blobs) {
+    const actual = sha256Hex(Buffer.from(blob.data, "base64"))
+    if (actual !== blob.hash) {
+      return { ok: false, verified: false, digest, reason: `blob ${blob.hash} hash mismatch` }
     }
-    for (const hash of snapshot.blobHashes ?? []) {
-      if (!bundled.has(hash)) {
-        return {
-          ok: false,
-          verified: false,
-          digest,
-          reason: `blob ${hash} is missing from the bundled snapshot blobs`,
-        }
+    bundled.add(blob.hash)
+  }
+  for (const hash of snapshot.blobHashes ?? []) {
+    if (!bundled.has(hash)) {
+      return {
+        ok: false,
+        verified: false,
+        digest,
+        reason: `blob ${hash} is missing from the bundled snapshot blobs`,
       }
     }
   }
+  return undefined
+}
+
+async function verifySnapshotRestore(
+  snapshot: Snapshot,
+  digest: string,
+): Promise<SnapshotVerification> {
   const [{ MemoryGraph }, { ShardLog }, { MemoryBackend }] = await Promise.all([
     import("./graph/graph.js"),
     import("./store/log.js"),
@@ -1484,6 +1872,20 @@ export async function verifySnapshotObject(snapshot: Snapshot): Promise<Snapshot
       reason: describe(error),
     }
   }
+}
+
+/** Verify a JSON snapshot by restoring it into a temporary empty store and comparing digests. */
+export async function verifySnapshotObject(snapshot: Snapshot): Promise<SnapshotVerification> {
+  const digest = snapshotFoldDigest(snapshot)
+  const digestFailure = verifySnapshotDigest(snapshot, digest)
+  if (digestFailure !== undefined) {
+    return digestFailure
+  }
+  const blobFailure = verifySnapshotBlobs(snapshot, digest)
+  if (blobFailure !== undefined) {
+    return blobFailure
+  }
+  return verifySnapshotRestore(snapshot, digest)
 }
 
 export { EntitySchema, RelationSchema }

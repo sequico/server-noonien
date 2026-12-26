@@ -6,6 +6,7 @@ import type { Implementation, ServerContext } from "@modelcontextprotocol/server
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import {
+  type AuthoringContext,
   currentAuthoringContext,
   type OperationActor,
   stdioActor,
@@ -372,6 +373,80 @@ function limitObservations(graph: KnowledgeGraph, limit: number | undefined): Kn
     })),
     relations: graph.relations,
   }
+}
+
+type BlobStoreHandle = NonNullable<ReturnType<MemoryGraph["blobStore"]>>
+
+async function storePreparedBlob(
+  graph: MemoryGraph,
+  store: BlobStoreHandle,
+  bytes: Uint8Array,
+  input: { readonly mime: string; readonly name: string | undefined; readonly prepared: BlobMeta },
+): Promise<BlobMeta> {
+  const existed = (await store.stat(input.prepared.hash)) !== undefined
+  let meta: BlobMeta
+  try {
+    meta = await store.put(bytes, input.mime, input.name)
+  } catch (error) {
+    if (!existed) {
+      await store.delete(input.prepared.hash).catch(() => false)
+    }
+    throw error
+  }
+  if (!existed) {
+    const hashToDelete = meta.hash
+    currentAuthoringContext()?.rollbackActions?.push(async () => {
+      const referenced = new Set(await graph.referencedBlobs())
+      if (!referenced.has(hashToDelete)) {
+        await store.delete(hashToDelete)
+      }
+    })
+  }
+  return meta
+}
+
+async function prepareDataBlob(
+  graph: MemoryGraph,
+  store: BlobStoreHandle,
+  input: {
+    readonly data: string
+    readonly mime: string | undefined
+    readonly name: string | undefined
+    readonly dryRun: boolean | undefined
+  },
+): Promise<BlobMeta> {
+  if (input.mime === undefined || input.mime.trim() === "") {
+    throw new Error("attach_blob with data requires a mime type")
+  }
+  const bytes = decodeBlobBase64(input.data, blobLimitsFromEnv(graph.env).maxBytes)
+  const prepared = store.prepare(bytes, input.mime, input.name)
+  if (input.dryRun === true) {
+    return prepared
+  }
+  return storePreparedBlob(graph, store, bytes, {
+    mime: input.mime,
+    name: input.name,
+    prepared,
+  })
+}
+
+async function resolveExistingBlob(
+  store: BlobStoreHandle,
+  hash: string,
+  name: string | undefined,
+): Promise<BlobMeta> {
+  // Verify the content hash before linking: stat alone trusts the stored name.
+  const existing = await store.get(hash)
+  if (existing === undefined) {
+    throw new Error(`blob ${hash} not found`)
+  }
+  const base: BlobMeta = {
+    hash: existing.hash,
+    mime: existing.mime,
+    size: existing.size,
+    ...(existing.name === undefined ? {} : { name: existing.name }),
+  }
+  return name === undefined ? base : { ...base, name }
 }
 
 /**
@@ -924,7 +999,6 @@ function registerMemoryToolDefinitions(
       ...TOOL_SCHEMAS.attach_blob,
       annotations: annotationsUpdate,
     },
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: attach_blob validates blob limits, store availability and metadata linkage
     async ({ entityName, content, data, hash, mime, name, dryRun }) => {
       const store = graph.blobStore()
       if (store === undefined) {
@@ -936,49 +1010,10 @@ function registerMemoryToolDefinitions(
       // Validate the target before storing any bytes, so a refused attachment leaves no
       // unreferenced blob behind.
       await graph.requireObservation(entityName, content)
-      let meta: BlobMeta
-      if (data !== undefined) {
-        if (mime === undefined || mime.trim() === "") {
-          throw new Error("attach_blob with data requires a mime type")
-        }
-        const bytes = decodeBlobBase64(data, blobLimitsFromEnv(graph.env).maxBytes)
-        const prepared = store.prepare(bytes, mime, name)
-        if (dryRun === true) {
-          meta = prepared
-        } else {
-          const existed = (await store.stat(prepared.hash)) !== undefined
-          try {
-            meta = await store.put(bytes, mime, name)
-          } catch (error) {
-            if (!existed) {
-              await store.delete(prepared.hash).catch(() => false)
-            }
-            throw error
-          }
-          if (!existed) {
-            const hashToDelete = meta.hash
-            currentAuthoringContext()?.rollbackActions?.push(async () => {
-              const referenced = new Set(await graph.referencedBlobs())
-              if (!referenced.has(hashToDelete)) {
-                await store.delete(hashToDelete)
-              }
-            })
-          }
-        }
-      } else {
-        // Verify the content hash before linking: stat alone trusts the stored name.
-        const existing = await store.get(hash as string)
-        if (existing === undefined) {
-          throw new Error(`blob ${hash} not found`)
-        }
-        const base: BlobMeta = {
-          hash: existing.hash,
-          mime: existing.mime,
-          size: existing.size,
-          ...(existing.name === undefined ? {} : { name: existing.name }),
-        }
-        meta = name === undefined ? base : { ...base, name }
-      }
+      const meta =
+        data !== undefined
+          ? await prepareDataBlob(graph, store, { data, mime, name, dryRun })
+          : await resolveExistingBlob(store, hash as string, name)
       await graph.attachBlob(
         {
           entityName,
@@ -1283,6 +1318,163 @@ function structuredPayload(structured: unknown): Record<string, unknown> {
   return structured === undefined ? {} : { result: structured }
 }
 
+interface GroupedCallContext {
+  readonly groupName: string
+  readonly action: string
+  readonly dry: boolean
+  readonly argumentsObject: Record<string, unknown>
+  readonly batch: unknown
+  readonly spec: CollectedExtensionTool
+  readonly allowedBatchActions: ReadonlySet<string>
+  readonly collected: ReadonlyMap<string, CollectedExtensionTool>
+  readonly ctx: ServerContext
+}
+
+interface ValidatedBatchEntry {
+  readonly entryRecord: Record<string, unknown>
+  readonly entryAction: string
+  readonly entrySpec: CollectedExtensionTool
+}
+
+function requireNonEmptyBatch(batch: unknown, groupName: string): readonly unknown[] {
+  if (!Array.isArray(batch) || batch.length === 0) {
+    throw new Error(`${groupName} batch must be a non-empty array of actions`)
+  }
+  return batch
+}
+
+function validateBatchEntry(context: GroupedCallContext, entry: unknown): ValidatedBatchEntry {
+  if (!isRecord(entry)) {
+    throw new Error(`${context.groupName} batch entries must be objects with an action`)
+  }
+  const entryAction = entry["action"]
+  if (typeof entryAction !== "string" || !context.allowedBatchActions.has(entryAction)) {
+    throw new Error(
+      `${context.groupName} batch action ${JSON.stringify(entryAction)} is not a write action of ${context.groupName}`,
+    )
+  }
+  const entrySpec = context.collected.get(entryAction)
+  if (entrySpec === undefined) {
+    throw new Error(`unknown ${context.groupName} action ${JSON.stringify(entryAction)}`)
+  }
+  return { entryRecord: entry, entryAction, entrySpec }
+}
+
+function batchEntryArguments(entryRecord: Record<string, unknown>): Record<string, unknown> {
+  const {
+    action: _entryAction,
+    dryRun: _entryDryRun,
+    idempotencyKey: _entryKey,
+    batch: _entryBatch,
+    ...entryArguments
+  } = entryRecord
+  return entryArguments
+}
+
+async function runBatchEntry(
+  context: GroupedCallContext,
+  entry: unknown,
+): Promise<{ readonly action: string; readonly output: unknown }> {
+  const { entryRecord, entryAction, entrySpec } = validateBatchEntry(context, entry)
+  const entryArguments = batchEntryArguments(entryRecord)
+  const entrySchema = toolSchemaFor(entryAction).inputSchema as {
+    safeParse(
+      value: unknown,
+    ):
+      | { readonly success: true; readonly data: unknown }
+      | { readonly success: false; readonly error: { readonly message: string } }
+  }
+  const parsedEntry = entrySchema.safeParse(entryArguments)
+  if (!parsedEntry.success) {
+    throw new Error(
+      `${context.groupName} batch ${entryAction} entry is invalid: ${parsedEntry.error.message}`,
+    )
+  }
+  const validatedEntry = isRecord(parsedEntry.data) ? parsedEntry.data : entryArguments
+  const entryOutput = await entrySpec.handler(
+    context.dry ? { ...validatedEntry, dryRun: true } : validatedEntry,
+    context.ctx,
+  )
+  if (entryOutput.isError === true) {
+    throw new BatchEntryRefusal(entryOutput)
+  }
+  const payload = structuredPayload(entryOutput.structuredContent)
+  return { action: entryAction, output: { action: entryAction, ...payload } }
+}
+
+async function runExtensionBatch(context: GroupedCallContext, batch: unknown): Promise<unknown> {
+  const entries = requireNonEmptyBatch(batch, context.groupName)
+  const results: { readonly action: string; readonly output: unknown }[] = []
+  for (const entry of entries) {
+    results.push(await runBatchEntry(context, entry))
+  }
+  const outputs = results.map((entry) => entry.output)
+  return {
+    content: [textResult(JSON.stringify(outputs, null, 2))],
+    structuredContent: { action: context.action, results: outputs },
+  }
+}
+
+function executeGroupedAction(context: GroupedCallContext): Promise<unknown> {
+  if (Array.isArray(context.batch)) {
+    return runExtensionBatch(context, context.batch)
+  }
+  return context.spec.handler(
+    context.dry ? { ...context.argumentsObject, dryRun: true } : context.argumentsObject,
+    context.ctx,
+  )
+}
+
+function usesWriteWrapper(context: GroupedCallContext, key: string | undefined): boolean {
+  return (
+    (WRITE_ACTIONS.has(context.action) || Array.isArray(context.batch)) &&
+    (context.dry || key !== undefined || context.batch !== undefined)
+  )
+}
+
+function writeRequestFor(
+  context: GroupedCallContext,
+  key: string | undefined,
+): {
+  readonly dryRun?: true
+  readonly idempotencyKey?: string
+  readonly request: unknown
+} {
+  return {
+    ...(context.dry ? { dryRun: true } : {}),
+    ...(key === undefined ? {} : { idempotencyKey: key }),
+    request: Array.isArray(context.batch)
+      ? { action: context.action, batch: context.batch }
+      : { action: context.action, arguments: context.argumentsObject },
+  }
+}
+
+type GroupedActionResult =
+  | { readonly direct: true; readonly value: unknown }
+  | { readonly direct: false; readonly value: unknown }
+
+async function invokeGroupedAction(
+  graph: MemoryGraph,
+  context: GroupedCallContext,
+  key: string | undefined,
+): Promise<GroupedActionResult> {
+  const execute = (): Promise<unknown> => executeGroupedAction(context)
+  try {
+    if (usesWriteWrapper(context, key)) {
+      return { direct: false, value: await graph.runWrite(writeRequestFor(context, key), execute) }
+    }
+    return { direct: false, value: await execute() }
+  } catch (error) {
+    if (error instanceof IdempotencyConflictError) {
+      return { direct: true, value: idempotencyRefusal(error) }
+    }
+    if (error instanceof BatchEntryRefusal) {
+      return { direct: true, value: error.result }
+    }
+    throw error
+  }
+}
+
 /**
  * Register the official nine as themselves, and fold the extension definitions into the
  * multi-action noonien_find, noonien_edit and noonien_decide tools.
@@ -1331,7 +1523,6 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
         outputSchema: schema.outputSchema,
         annotations: group.annotations,
       },
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: grouped write handler owns dry-run, batch, idempotency and action echo
       async (input, ctx) => {
         const record = input as { action: string } & Record<string, unknown>
         const action = record.action
@@ -1342,104 +1533,22 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
         const { action: _discard, dryRun, idempotencyKey, batch, ...argumentsObject } = record
         const dry = dryRun === true
         const key = typeof idempotencyKey === "string" ? idempotencyKey : undefined
-        // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: batch runner validates entries, preserves order and shapes results
-        const runBatch = async (): Promise<unknown> => {
-          if (!Array.isArray(batch) || batch.length === 0) {
-            throw new Error(`${group.name} batch must be a non-empty array of actions`)
-          }
-          const results: { action: string; output: unknown }[] = []
-          for (const entry of batch) {
-            if (!isRecord(entry)) {
-              throw new Error(`${group.name} batch entries must be objects with an action`)
-            }
-            const entryRecord = entry
-            const entryAction = entryRecord["action"]
-            if (typeof entryAction !== "string" || !allowedBatchActions.has(entryAction)) {
-              throw new Error(
-                `${group.name} batch action ${JSON.stringify(entryAction)} is not a write action of ${group.name}`,
-              )
-            }
-            const entrySpec = collected.get(entryAction)
-            if (entrySpec === undefined) {
-              throw new Error(`unknown ${group.name} action ${JSON.stringify(entryAction)}`)
-            }
-            const {
-              action: _entryAction,
-              dryRun: _entryDryRun,
-              idempotencyKey: _entryKey,
-              batch: _entryBatch,
-              ...entryArguments
-            } = entryRecord
-            const entrySchema = toolSchemaFor(entryAction).inputSchema as {
-              safeParse(
-                value: unknown,
-              ):
-                | { readonly success: true; readonly data: unknown }
-                | { readonly success: false; readonly error: { readonly message: string } }
-            }
-            const parsedEntry = entrySchema.safeParse(entryArguments)
-            if (!parsedEntry.success) {
-              throw new Error(
-                `${group.name} batch ${entryAction} entry is invalid: ${parsedEntry.error.message}`,
-              )
-            }
-            const validatedEntry = isRecord(parsedEntry.data) ? parsedEntry.data : entryArguments
-            const entryOutput = await entrySpec.handler(
-              dry ? { ...validatedEntry, dryRun: true } : validatedEntry,
-              ctx,
-            )
-            if (entryOutput.isError === true) {
-              throw new BatchEntryRefusal(entryOutput)
-            }
-            const payload = structuredPayload(entryOutput.structuredContent)
-            results.push({ action: entryAction, output: { action: entryAction, ...payload } })
-          }
-          return {
-            content: [
-              textResult(
-                JSON.stringify(
-                  results.map((entry) => entry.output),
-                  null,
-                  2,
-                ),
-              ),
-            ],
-            structuredContent: { action, results: results.map((entry) => entry.output) },
-          }
+        const context: GroupedCallContext = {
+          groupName: group.name,
+          action,
+          dry,
+          argumentsObject,
+          batch,
+          spec,
+          allowedBatchActions,
+          collected,
+          ctx,
         }
-        const execute = async () => {
-          if (Array.isArray(batch)) {
-            return runBatch()
-          }
-          return spec.handler(dry ? { ...argumentsObject, dryRun: true } : argumentsObject, ctx)
+        const invocation = await invokeGroupedAction(graph, context, key)
+        if (invocation.direct) {
+          return invocation.value as never
         }
-        const useWriteWrapper =
-          (WRITE_ACTIONS.has(action) || Array.isArray(batch)) &&
-          (dry || key !== undefined || batch !== undefined)
-        let result: unknown
-        try {
-          result = useWriteWrapper
-            ? await graph.runWrite(
-                {
-                  ...(dry ? { dryRun: true } : {}),
-                  ...(key === undefined ? {} : { idempotencyKey: key }),
-                  request: Array.isArray(batch)
-                    ? { action, batch }
-                    : { action, arguments: argumentsObject },
-                },
-                execute,
-              )
-            : await execute()
-        } catch (error) {
-          if (error instanceof IdempotencyConflictError) {
-            return idempotencyRefusal(error) as never
-          }
-          if (error instanceof BatchEntryRefusal) {
-            return error.result as never
-          }
-          throw error
-        }
-        const output = result as {
+        const output = invocation.value as {
           content?: unknown
           structuredContent?: unknown
           isError?: boolean
@@ -1531,47 +1640,114 @@ function registerGraphSubscriptions(
     }
     // Notification is best effort: a closed or failing transport must not surface
     // as an unhandled rejection and crash the server process.
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: notification fan-out resolves each subscription against the mutation hint
-    void (async () => {
-      const targets: string[] = []
-      for (const uri of uris) {
-        let resolved: ReturnType<ResourceDispatcher["resolve"]>
-        try {
-          resolved = dispatcher.resolve(uri)
-        } catch {
-          continue
-        }
-        if (resolved === undefined) {
-          continue
-        }
-        const route = resolved.route.name
-        if (route === "knowledge-graph") {
-          if (hint.metadataOnly !== true) {
-            targets.push(uri)
-          }
-          continue
-        }
-        if (route === "changes" || route === "changes-window") {
-          if (await matchesChangesSubscription(graph, resolved.query, hint)) {
-            targets.push(uri)
-          }
-        }
-      }
-      for (const uri of targets) {
-        if (externalNotify !== undefined) {
-          externalNotify(uri)
-        } else {
-          void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
-        }
-      }
-    })().catch((error: unknown) => {
-      warn(`resource notification failed: ${describe(error)}`)
-    })
+    void subscriptionTargets(graph, dispatcher, uris, hint)
+      .then((targets) => deliverResourceUpdates(server, targets, externalNotify))
+      .catch((error: unknown) => {
+        warn(`resource notification failed: ${describe(error)}`)
+      })
+  }
+}
+
+async function subscriptionMatchesHint(
+  graph: MemoryGraph,
+  dispatcher: ResourceDispatcher,
+  uri: string,
+  hint: MutationHint,
+): Promise<boolean> {
+  let resolved: ReturnType<ResourceDispatcher["resolve"]>
+  try {
+    resolved = dispatcher.resolve(uri)
+  } catch {
+    return false
+  }
+  if (resolved === undefined) {
+    return false
+  }
+  const route = resolved.route.name
+  if (route === "knowledge-graph") {
+    return hint.metadataOnly !== true
+  }
+  if (route === "changes" || route === "changes-window") {
+    return matchesChangesSubscription(graph, resolved.query, hint)
+  }
+  return false
+}
+
+async function subscriptionTargets(
+  graph: MemoryGraph,
+  dispatcher: ResourceDispatcher,
+  uris: readonly string[],
+  hint: MutationHint,
+): Promise<string[]> {
+  const targets: string[] = []
+  for (const uri of uris) {
+    if (await subscriptionMatchesHint(graph, dispatcher, uri, hint)) {
+      targets.push(uri)
+    }
+  }
+  return targets
+}
+
+function deliverResourceUpdates(
+  server: McpServer,
+  targets: readonly string[],
+  externalNotify?: (uri: string) => void,
+): void {
+  for (const uri of targets) {
+    if (externalNotify !== undefined) {
+      externalNotify(uri)
+    } else {
+      void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
+    }
   }
 }
 
 /** Evaluate F2's filter parameters of one changes subscription against a mutation hint. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: subscription filter checks every changes query parameter against the hint
+function deletedMatchesEntity(deleted: ReadonlySet<string>, entity: unknown): boolean {
+  return [...deleted].some((name) => typeof entity !== "string" || name === entity)
+}
+
+function matchesEntityCandidate(
+  name: string,
+  query: { readonly entity: unknown; readonly entityType: unknown; readonly relation: unknown },
+  types: ReadonlyMap<string, string>,
+): boolean {
+  if (typeof query.entity === "string" && name !== query.entity) {
+    return false
+  }
+  if (typeof query.entityType === "string" && types.get(name) !== query.entityType) {
+    return false
+  }
+  if (typeof query.relation === "string" && !types.has(name)) {
+    return false
+  }
+  return true
+}
+
+async function matchesEntityScopedChanges(
+  graph: MemoryGraph,
+  entities: readonly string[],
+  deleted: ReadonlySet<string>,
+  query: Readonly<Record<string, unknown>>,
+): Promise<boolean> {
+  const entity = query["entity"]
+  const entityType = query["entityType"]
+  const relation = query["relation"]
+  const current = await graph.readGraph()
+  const types = new Map(current.entities.map((entry) => [entry.name, entry.entityType]))
+  const candidates = entities.filter((name) => !deleted.has(name) || types.has(name))
+  const matched = candidates.some((name) =>
+    matchesEntityCandidate(name, { entity, entityType, relation }, types),
+  )
+  if (matched) {
+    return true
+  }
+  if (typeof entityType !== "string" && typeof relation !== "string") {
+    return deletedMatchesEntity(deleted, entity)
+  }
+  return false
+}
+
 async function matchesChangesSubscription(
   graph: MemoryGraph,
   query: Readonly<Record<string, unknown>>,
@@ -1591,33 +1767,275 @@ async function matchesChangesSubscription(
   const entity = query["entity"]
   const entityType = query["entityType"]
   if (typeof entity === "string" || typeof entityType === "string") {
-    const current = await graph.readGraph()
-    const types = new Map(current.entities.map((entry) => [entry.name, entry.entityType]))
-    const candidates = entities.filter((name) => !deleted.has(name) || types.has(name))
-    const matched = candidates.some((name) => {
-      if (typeof entity === "string" && name !== entity) {
-        return false
-      }
-      if (typeof entityType === "string" && types.get(name) !== entityType) {
-        return false
-      }
-      if (typeof relation === "string" && !types.has(name)) {
-        return false
-      }
-      return true
-    })
-    if (matched) {
-      return true
-    }
-    if (typeof entityType !== "string" && typeof relation !== "string") {
-      return [...deleted].some((name) => typeof entity !== "string" || name === entity)
-    }
-    return false
+    return matchesEntityScopedChanges(graph, entities, deleted, query)
   }
   if (typeof relation === "string") {
     return relationTypes.has(relation) && (entities.length > 0 || deleted.size > 0)
   }
   return entities.length > 0 || deleted.size > 0 || relationTypes.size > 0
+}
+
+interface ToolUsage {
+  readonly entities: number
+  readonly observations: number
+  readonly entityNames: ReadonlySet<string>
+  readonly observationsByEntity: ReadonlyMap<string, ReadonlySet<string>>
+}
+
+interface ToolCallRequestInfo<T> {
+  readonly tool: string
+  readonly effectiveRequest: T
+  readonly rawWriteArguments: Record<string, unknown> | undefined
+}
+
+interface ToolCallAuthoringParams {
+  readonly options: MemoryServerOptions
+  readonly actor: OperationActor
+  readonly callSignal: AbortSignal
+  readonly requestedDryRun: boolean
+  readonly deferredNotifications: MutationHint[]
+  readonly rollbackActions: (() => Promise<void> | void)[]
+  readonly ctx: unknown
+}
+
+type LimitRefusal = ReturnType<typeof limitRefusal>
+
+type ToolCallGate =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly refusal: LimitRefusal; readonly message: string }
+
+const GROWING_TOOLS = new Set([
+  "create_entities",
+  "add_observations",
+  "set_observations",
+  "resolve_conflict",
+  "update_entities",
+])
+
+function batchGrows(batch: unknown): boolean {
+  if (!Array.isArray(batch)) {
+    return false
+  }
+  return batch.some((entry) => {
+    if (!isRecord(entry)) {
+      return false
+    }
+    const action = entry["action"]
+    return (
+      action === "set_observations" || action === "resolve_conflict" || action === "update_entities"
+    )
+  })
+}
+
+function growsCounts(
+  tool: string,
+  effectiveArguments: Record<string, unknown> | undefined,
+): boolean {
+  if (GROWING_TOOLS.has(tool)) {
+    return true
+  }
+  const action = effectiveArguments?.["action"]
+  if (tool === "noonien_edit" && (action === "set_observations" || action === "update_entities")) {
+    return true
+  }
+  if (tool === "noonien_decide" && action === "resolve_conflict") {
+    return true
+  }
+  return batchGrows(effectiveArguments?.["batch"])
+}
+
+function readToolCallParams<T extends { params?: unknown }>(request: T): ToolCallRequestInfo<T> {
+  const params = request.params as
+    | { readonly name?: unknown; readonly arguments?: Record<string, unknown> }
+    | undefined
+  const rawName = params?.name
+  const tool = typeof rawName === "string" ? rawName : "unknown"
+  const rawArgumentsValue = params?.arguments as unknown
+  const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
+  const effectiveRequest =
+    params !== undefined && rawArgumentsValue !== undefined && !isRecord(rawArgumentsValue)
+      ? ({ ...request, params: { ...params, arguments: {} } } as T)
+      : request
+  return { tool, effectiveRequest, rawWriteArguments }
+}
+
+function toolCallArguments(request: { params?: unknown }): Record<string, unknown> | undefined {
+  const value = (request.params as { arguments?: unknown } | undefined)?.arguments
+  return isRecord(value) ? value : undefined
+}
+
+async function graphUsage(graph: MemoryGraph): Promise<ToolUsage> {
+  const current = await graph.readGraph()
+  const entityNames = new Set(current.entities.map((entity) => entity.name))
+  const observationsByEntity = new Map(
+    current.entities.map((entity) => [entity.name, new Set(entity.observations)] as const),
+  )
+  return {
+    entities: entityNames.size,
+    observations: current.entities.reduce((total, entity) => total + entity.observations.length, 0),
+    entityNames,
+    observationsByEntity,
+  }
+}
+
+async function checkCallLimits(
+  graph: MemoryGraph,
+  tool: string,
+  effectiveRequest: { params?: unknown },
+  activeLimits: ServerLimits,
+): Promise<void> {
+  const effectiveArguments = toolCallArguments(effectiveRequest)
+  const usage = growsCounts(tool, effectiveArguments) ? await graphUsage(graph) : undefined
+  checkToolCallLimits(tool, effectiveArguments, activeLimits, usage)
+}
+
+async function beginToolCall(
+  graph: MemoryGraph,
+  rateLimiter: CallRateLimiter,
+  tool: string,
+  effectiveRequest: { params?: unknown },
+  activeLimits: ServerLimits,
+  scope: string,
+  actor: OperationActor,
+  onRelease: (release: () => void) => void,
+): Promise<ToolCallGate> {
+  try {
+    const release = rateLimiter.acquire(
+      `${scope}:${actor.subject ?? actor.client?.name ?? "anonymous"}`,
+    )
+    onRelease(release)
+    await checkCallLimits(graph, tool, effectiveRequest, activeLimits)
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof LimitError) {
+      return {
+        ok: false,
+        refusal: limitRefusal(error.limit, error.message),
+        message: error.message,
+      }
+    }
+    throw error
+  }
+}
+
+function logToolNotice(ctx: unknown, level: "warning" | "error", message: string): boolean {
+  const log = (
+    ctx as {
+      mcpReq?: { log?: (level: string, data: unknown) => Promise<void> }
+    }
+  ).mcpReq?.log
+  if (typeof log !== "function") {
+    return false
+  }
+  void log(level, message).catch(() => undefined)
+  return true
+}
+
+function toolCallAuthoringContext(params: ToolCallAuthoringParams): AuthoringContext {
+  return {
+    actor: params.actor,
+    ...(params.options.session === undefined ? {} : { session: params.options.session }),
+    signal: params.callSignal,
+    ...(params.requestedDryRun ? { dryRun: true } : {}),
+    deferredNotifications: params.deferredNotifications,
+    rollbackActions: params.rollbackActions,
+    notice: (level, message) => logToolNotice(params.ctx, level, message),
+  }
+}
+
+function mcpSignalOf(ctx: unknown): AbortSignal | undefined {
+  return (ctx as { mcpReq?: { signal?: AbortSignal } }).mcpReq?.signal
+}
+
+function resultIsError(result: unknown): boolean {
+  return (result as { isError?: unknown } | undefined)?.isError === true
+}
+
+function notifyDeferredMutations(notify: Notifier, deferredNotifications: MutationHint[]): void {
+  for (const hint of deferredNotifications.splice(0)) {
+    notify(hint)
+  }
+}
+
+function textBlockBytes(block: unknown): number {
+  if (typeof block !== "object" || block === null) {
+    return 0
+  }
+  const text = (block as { text?: unknown }).text
+  return typeof text === "string" ? Buffer.byteLength(text, "utf8") : 0
+}
+
+function responseContentBytes(content: readonly unknown[]): number {
+  return content.reduce<number>((total, block) => total + textBlockBytes(block), 0)
+}
+
+function responseLimitRefusal(
+  result: unknown,
+  tool: string,
+  maxResponseBytes: number,
+): LimitRefusal | undefined {
+  if (!isReadTool(tool)) {
+    return undefined
+  }
+  const content = (result as { content?: unknown } | undefined)?.content
+  if (!Array.isArray(content)) {
+    return undefined
+  }
+  const responseBytes = responseContentBytes(content)
+  if (responseBytes <= maxResponseBytes) {
+    return undefined
+  }
+  return limitRefusal(
+    "response",
+    `response exceeds ${maxResponseBytes} bytes`,
+    `response: response is ${responseBytes} bytes, above the ${maxResponseBytes}-byte limit; page the read with limit/offset`,
+  )
+}
+
+function caughtToolRefusal(
+  error: unknown,
+): ReturnType<typeof preconditionRefusal> | ReturnType<typeof idempotencyRefusal> | undefined {
+  if (error instanceof PreconditionFailedError) {
+    return preconditionRefusal(error)
+  }
+  if (error instanceof IdempotencyConflictError) {
+    return idempotencyRefusal(error)
+  }
+  return undefined
+}
+
+function activeServerLimits(server: McpServer, fallback: ServerLimits): ServerLimits {
+  return serverLimitsStates.get(server)?.limits ?? fallback
+}
+
+function requestedDryRunFor(
+  tool: string,
+  rawWriteArguments: Record<string, unknown> | undefined,
+): boolean {
+  return isExtensionWriteTool(tool) && rawWriteArguments?.["dryRun"] === true
+}
+
+function prepareToolCall<T extends { params?: unknown }>(
+  options: MemoryServerOptions,
+  server: McpServer,
+  limits: ServerLimits,
+  clientInfo: { readonly name?: unknown; readonly version?: unknown } | undefined,
+  request: T,
+): {
+  readonly activeLimits: ServerLimits
+  readonly actor: OperationActor
+  readonly requestInfo: ToolCallRequestInfo<T>
+  readonly scope: string
+  readonly requestedDryRun: boolean
+  readonly started: number
+} {
+  const activeLimits = activeServerLimits(server, limits)
+  const actor = options.actor ?? stdioActor(clientInfo)
+  const requestInfo = readToolCallParams(request)
+  const scope = options.scope ?? "default"
+  const started = performance.now()
+  const requestedDryRun = requestedDryRunFor(requestInfo.tool, requestInfo.rawWriteArguments)
+  return { activeLimits, actor, requestInfo, scope, requestedDryRun, started }
 }
 
 /**
@@ -1742,99 +2160,41 @@ export function createMemoryServer(
     }
     return next(request, ctx)
   })
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: tools/call middleware enforces profile, auth, limits, cancellation and response limits
   server.server.use("tools/call", async (request, ctx, next) => {
-    const activeLimits = serverLimitsStates.get(server)?.limits ?? limits
-    const actor = options.actor ?? stdioActor(clientInfo)
-    const params = request.params as
-      | { name?: unknown; arguments?: Record<string, unknown> }
-      | undefined
-    const rawName = params?.name
-    const tool = typeof rawName === "string" ? rawName : "unknown"
-    const rawArgumentsValue = params?.arguments
-    const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
-    const effectiveRequest =
-      params !== undefined && rawArgumentsValue !== undefined && !isRecord(rawArgumentsValue)
-        ? ({
-            ...request,
-            params: { ...params, arguments: {} },
-          } as typeof request)
-        : request
-    const scope = options.scope ?? "default"
-    const started = performance.now()
+    const { activeLimits, actor, requestInfo, scope, requestedDryRun, started } = prepareToolCall(
+      options,
+      server,
+      limits,
+      clientInfo,
+      request,
+    )
+    const { tool, effectiveRequest } = requestInfo
     let outcome = "ok"
     let release: (() => void) | undefined
-    const requestedDryRun = isExtensionWriteTool(tool) && rawWriteArguments?.["dryRun"] === true
-    let effectiveArguments: Record<string, unknown> | undefined
     try {
-      try {
-        release = rateLimiter.acquire(
-          `${scope}:${actor.subject ?? actor.client?.name ?? "anonymous"}`,
+      const gate = await beginToolCall(
+        graph,
+        rateLimiter,
+        tool,
+        effectiveRequest,
+        activeLimits,
+        scope,
+        actor,
+        (permit) => {
+          release = permit
+        },
+      )
+      if (!gate.ok) {
+        outcome = "refused"
+        logStructured(
+          "tool_call_refused",
+          { scope, tool, outcome, error: gate.message },
+          "info",
+          graph.env,
         )
-        const effectiveArgumentsValue = (
-          effectiveRequest.params as { arguments?: unknown } | undefined
-        )?.arguments
-        effectiveArguments = isRecord(effectiveArgumentsValue) ? effectiveArgumentsValue : undefined
-        let usage:
-          | {
-              readonly entities: number
-              readonly observations: number
-              readonly entityNames: ReadonlySet<string>
-              readonly observationsByEntity: ReadonlyMap<string, ReadonlySet<string>>
-            }
-          | undefined
-        const batch = effectiveArguments?.["batch"]
-        const batchGrows = Array.isArray(batch)
-          ? (batch as unknown[]).some(
-              (entry) =>
-                isRecord(entry) &&
-                (entry["action"] === "set_observations" ||
-                  entry["action"] === "resolve_conflict" ||
-                  entry["action"] === "update_entities"),
-            )
-          : false
-        const growsCounts =
-          tool === "create_entities" ||
-          tool === "add_observations" ||
-          tool === "set_observations" ||
-          tool === "resolve_conflict" ||
-          tool === "update_entities" ||
-          (tool === "noonien_edit" &&
-            (effectiveArguments?.["action"] === "set_observations" ||
-              effectiveArguments?.["action"] === "update_entities")) ||
-          (tool === "noonien_decide" && effectiveArguments?.["action"] === "resolve_conflict") ||
-          batchGrows
-        if (growsCounts) {
-          const current = await graph.readGraph()
-          const entityNames = new Set(current.entities.map((entity) => entity.name))
-          const observationsByEntity = new Map(
-            current.entities.map((entity) => [entity.name, new Set(entity.observations)] as const),
-          )
-          usage = {
-            entities: entityNames.size,
-            observations: current.entities.reduce(
-              (total, entity) => total + entity.observations.length,
-              0,
-            ),
-            entityNames,
-            observationsByEntity,
-          }
-        }
-        checkToolCallLimits(tool, effectiveArguments, activeLimits, usage)
-      } catch (error) {
-        if (error instanceof LimitError) {
-          outcome = "refused"
-          logStructured(
-            "tool_call_refused",
-            { scope, tool, outcome, error: error.message },
-            "info",
-            graph.env,
-          )
-          return limitRefusal(error.limit, error.message)
-        }
-        throw error
+        return gate.refusal
       }
-      const signal = (ctx as { mcpReq?: { signal?: AbortSignal } }).mcpReq?.signal
+      const signal = mcpSignalOf(ctx)
       const deferredNotifications: MutationHint[] = []
       const rollbackActions: (() => Promise<void> | void)[] = []
       const result = await withTimeoutAndSignal(
@@ -1842,67 +2202,37 @@ export function createMemoryServer(
         signal,
         (callSignal) =>
           withAuthoringContext(
-            {
+            toolCallAuthoringContext({
+              options,
               actor,
-              ...(options.session === undefined ? {} : { session: options.session }),
-              signal: callSignal,
-              ...(requestedDryRun ? { dryRun: true } : {}),
+              callSignal,
+              requestedDryRun,
               deferredNotifications,
               rollbackActions,
-              notice: (level, message) => {
-                const log = (
-                  ctx as { mcpReq?: { log?: (level: string, data: unknown) => Promise<void> } }
-                ).mcpReq?.log
-                if (typeof log !== "function") {
-                  return false
-                }
-                void log(level, message).catch(() => undefined)
-                return true
-              },
-            },
+              ctx,
+            }),
             () => next(effectiveRequest, ctx),
           ),
       )
-      if ((result as { isError?: unknown } | undefined)?.isError === true) {
+      if (resultIsError(result)) {
         outcome = "error"
         logStructured("tool_call_refused", { scope, tool, outcome }, "info", graph.env)
       } else if (requestedDryRun !== true) {
-        for (const hint of deferredNotifications.splice(0)) {
-          notify(hint)
-        }
+        notifyDeferredMutations(notify, deferredNotifications)
       }
       deferredNotifications.length = 0
       rollbackActions.length = 0
-      const content = (result as { content?: unknown } | undefined)?.content
-      if (isReadTool(tool) && Array.isArray(content)) {
-        const responseBytes = content.reduce<number>((total, block) => {
-          if (
-            typeof block === "object" &&
-            block !== null &&
-            typeof (block as { text?: unknown }).text === "string"
-          ) {
-            return total + Buffer.byteLength((block as { text: string }).text, "utf8")
-          }
-          return total
-        }, 0)
-        if (responseBytes > activeLimits.maxResponseBytes) {
-          outcome = "refused"
-          return limitRefusal(
-            "response",
-            `response exceeds ${activeLimits.maxResponseBytes} bytes`,
-            `response: response is ${responseBytes} bytes, above the ${activeLimits.maxResponseBytes}-byte limit; page the read with limit/offset`,
-          )
-        }
+      const refusal = responseLimitRefusal(result, tool, activeLimits.maxResponseBytes)
+      if (refusal !== undefined) {
+        outcome = "refused"
+        return refusal
       }
       return result
     } catch (error) {
-      if (error instanceof PreconditionFailedError) {
+      const refusal = caughtToolRefusal(error)
+      if (refusal !== undefined) {
         outcome = "refused"
-        return preconditionRefusal(error)
-      }
-      if (error instanceof IdempotencyConflictError) {
-        outcome = "refused"
-        return idempotencyRefusal(error)
+        return refusal
       }
       outcome = "error"
       logStructured(

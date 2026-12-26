@@ -100,39 +100,52 @@ function installExitHook(): void {
   process.on("exit", releaseHeldLocksSync)
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: guard acquisition retries with stale takeover and deadline checks
+type GuardCreate = "created" | "exists" | "missing"
+
+/** Create the guard file exclusively and stamp it with the token. */
+async function createGuardFile(guard: string, token: string): Promise<GuardCreate> {
+  try {
+    const handle = await open(guard, "wx")
+    try {
+      await handle.writeFile(token)
+    } catch (error) {
+      await handle.close()
+      await unlink(guard).catch(() => undefined)
+      throw error
+    }
+    await handle.close()
+    return "created"
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "EEXIST") {
+      return "exists"
+    }
+    if (code === "ENOENT") {
+      return "missing"
+    }
+    throw error
+  }
+}
+
 async function takeGuard(locksDir: string, deadline: number): Promise<string | undefined> {
   const guard = join(locksDir, GUARD_FILE)
   const token = holderToken()
   for (;;) {
-    try {
-      const handle = await open(guard, "wx")
-      try {
-        await handle.writeFile(token)
-      } catch (error) {
-        await handle.close()
-        await unlink(guard).catch(() => undefined)
-        throw error
-      }
-      await handle.close()
+    const created = await createGuardFile(guard, token)
+    if (created === "created") {
       return token
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === "ENOENT") {
-        await mkdir(locksDir, { recursive: true })
-        continue
-      }
-      if (code !== "EEXIST") {
-        throw error
-      }
-      if (await stealStaleHolderFile(guard, LOCK_STALE_MS)) {
-        continue
-      }
-      if (Date.now() >= deadline) {
-        return undefined
-      }
-      await delay(RETRY_MS)
     }
+    if (created === "missing") {
+      await mkdir(locksDir, { recursive: true })
+      continue
+    }
+    if (await stealStaleHolderFile(guard, LOCK_STALE_MS)) {
+      continue
+    }
+    if (Date.now() >= deadline) {
+      return undefined
+    }
+    await delay(RETRY_MS)
   }
 }
 
@@ -170,13 +183,112 @@ async function liveHolders(locksDir: string, prefix: string): Promise<string[]> 
   return live
 }
 
+type LockAttempt =
+  | { readonly kind: "acquired" }
+  | { readonly kind: "wait" }
+  | { readonly kind: "refused"; readonly error: StoreLockedError }
+
+/** Under the guard, check live holders and create this process's holder file. */
+async function tryAcquireHolder(
+  directory: string,
+  locksDir: string,
+  path: string,
+  token: string,
+  mode: "shared" | "exclusive",
+  deadline: number,
+): Promise<LockAttempt> {
+  const exclusiveLive = (await liveHolders(locksDir, EXCLUSIVE_FILE)).length > 0
+  const sharedLive = await liveHolders(locksDir, SHARED_PREFIX)
+  if (mode === "exclusive" && (exclusiveLive || sharedLive.length > 0)) {
+    if (Date.now() >= deadline) {
+      return {
+        kind: "refused",
+        error: new StoreLockedError(
+          `store ${directory} is in use: another process holds a ${exclusiveLive ? "exclusive" : "shared"} lock`,
+        ),
+      }
+    }
+    return { kind: "wait" }
+  }
+  if (mode === "shared" && exclusiveLive) {
+    if (Date.now() >= deadline) {
+      return {
+        kind: "refused",
+        error: new StoreLockedError(`store ${directory} is locked exclusively by another process`),
+      }
+    }
+    return { kind: "wait" }
+  }
+  if (await createHolderFile(path, token)) {
+    return { kind: "acquired" }
+  }
+  return {
+    kind: "refused",
+    error: new StoreLockedError(`store ${directory} could not be locked`),
+  }
+}
+
+async function releaseStoreLock(
+  directory: string,
+  locksDir: string,
+  path: string,
+  token: string,
+  heartbeat: ReturnType<typeof startHolderHeartbeat>,
+  markReleased: () => void,
+): Promise<void> {
+  const guardToken = await takeGuard(locksDir, Date.now() + 5_000)
+  if (guardToken === undefined) {
+    throw new StoreLockedError(
+      `store ${directory} could not be released: the lock guard did not free in time`,
+    )
+  }
+  markReleased()
+  heartbeat.stop()
+  exitState.held.delete(path)
+  try {
+    await removeOwnHolderFile(path, token)
+  } finally {
+    await dropGuard(locksDir, guardToken)
+  }
+  await rmdir(locksDir).catch(() => undefined)
+}
+
+function createStoreLock(
+  directory: string,
+  mode: "shared" | "exclusive",
+  locksDir: string,
+  path: string,
+  token: string,
+): StoreLock {
+  let released = false
+  let releasing: Promise<void> | undefined
+  const heartbeat = startHolderHeartbeat(path, HEARTBEAT_MS)
+  return {
+    directory,
+    mode,
+    release() {
+      if (released) {
+        return Promise.resolve()
+      }
+      if (releasing !== undefined) {
+        return releasing
+      }
+      releasing = releaseStoreLock(directory, locksDir, path, token, heartbeat, () => {
+        released = true
+      }).finally(() => {
+        releasing = undefined
+      })
+      return releasing
+    },
+  }
+}
+
 /**
  * Acquire the store-wide shared or exclusive lock for a directory. A shared
  * lock is held by every running server/daemon and every mutating CLI command;
  * the exclusive lock is held by `noonien upgrade`/`reseal` and refused while a
  * shared holder is live.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: lock acquisition handles shared/exclusive modes, waiting and stale holders
 export async function acquireStoreLock(
   directory: string,
   mode: "shared" | "exclusive",
@@ -201,80 +313,21 @@ export async function acquireStoreLock(
       await delay(RETRY_MS)
       continue
     }
-    let acquired = false
-    let wait = false
-    let failure: StoreLockedError | undefined
+    let attempt: LockAttempt
     try {
-      const exclusiveLive = (await liveHolders(locksDir, EXCLUSIVE_FILE)).length > 0
-      const sharedLive = await liveHolders(locksDir, SHARED_PREFIX)
-      if (mode === "exclusive" && (exclusiveLive || sharedLive.length > 0)) {
-        if (Date.now() >= deadline) {
-          failure = new StoreLockedError(
-            `store ${directory} is in use: another process holds a ${exclusiveLive ? "exclusive" : "shared"} lock`,
-          )
-        } else {
-          wait = true
-        }
-      } else if (mode === "shared" && exclusiveLive) {
-        if (Date.now() >= deadline) {
-          failure = new StoreLockedError(
-            `store ${directory} is locked exclusively by another process`,
-          )
-        } else {
-          wait = true
-        }
-      } else {
-        acquired = await createHolderFile(path, token)
-      }
+      attempt = await tryAcquireHolder(directory, locksDir, path, token, mode, deadline)
     } finally {
       await dropGuard(locksDir, guardToken)
     }
-    if (failure !== undefined) {
-      throw failure
+    if (attempt.kind === "refused") {
+      throw attempt.error
     }
-    if (wait) {
+    if (attempt.kind === "wait") {
       await delay(RETRY_MS)
       continue
     }
-    if (!acquired) {
-      throw new StoreLockedError(`store ${directory} could not be locked`)
-    }
     exitState.held.set(path, token)
     installExitHook()
-    let released = false
-    let releasing: Promise<void> | undefined
-    const heartbeat = startHolderHeartbeat(path, HEARTBEAT_MS)
-    return {
-      directory,
-      mode,
-      release() {
-        if (released) {
-          return Promise.resolve()
-        }
-        if (releasing !== undefined) {
-          return releasing
-        }
-        releasing = (async () => {
-          const guardToken = await takeGuard(locksDir, Date.now() + 5_000)
-          if (guardToken === undefined) {
-            throw new StoreLockedError(
-              `store ${directory} could not be released: the lock guard did not free in time`,
-            )
-          }
-          released = true
-          heartbeat.stop()
-          exitState.held.delete(path)
-          try {
-            await removeOwnHolderFile(path, token)
-          } finally {
-            await dropGuard(locksDir, guardToken)
-          }
-          await rmdir(locksDir).catch(() => undefined)
-        })().finally(() => {
-          releasing = undefined
-        })
-        return releasing
-      },
-    }
+    return createStoreLock(directory, mode, locksDir, path, token)
   }
 }

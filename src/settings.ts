@@ -597,41 +597,64 @@ export function configFilePath(env: NodeJS.ProcessEnv = process.env): string | u
   return join(base, "noonien", "config.json")
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one branch per configuration value type with a named error
+function formatStringScalar(path: string, value: unknown): string {
+  if (typeof value !== "string") {
+    throw new Error(`configuration field ${path} must be a string`)
+  }
+  return value
+}
+
+function formatNumberScalar(path: string, value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`configuration field ${path} must be a finite number`)
+  }
+  if (!Number.isInteger(value)) {
+    throw new Error(`configuration field ${path} must be an integer`)
+  }
+  return String(value)
+}
+
+function formatBooleanScalar(path: string, value: unknown, toggle: boolean): string {
+  if (typeof value !== "boolean") {
+    throw new Error(`configuration field ${path} must be a boolean`)
+  }
+  if (toggle) {
+    return value ? "on" : "off"
+  }
+  return value ? "true" : "false"
+}
+
+function formatStringListScalar(path: string, value: unknown): string {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`configuration field ${path} must be an array of strings`)
+  }
+  return (value as string[]).join(",")
+}
+
+function formatStringOrListScalar(path: string, value: unknown): string {
+  if (typeof value === "string") {
+    return value
+  }
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`configuration field ${path} must be a string or an array of strings`)
+  }
+  return (value as string[]).join(",")
+}
+
 function formatScalar(path: string, value: unknown, kind: ConfigKind): string {
   switch (kind) {
     case "string":
-      if (typeof value !== "string") {
-        throw new Error(`configuration field ${path} must be a string`)
-      }
-      return value
+      return formatStringScalar(path, value)
     case "number":
-      if (typeof value !== "number" || !Number.isFinite(value)) {
-        throw new Error(`configuration field ${path} must be a finite number`)
-      }
-      if (!Number.isInteger(value)) {
-        throw new Error(`configuration field ${path} must be an integer`)
-      }
-      return String(value)
+      return formatNumberScalar(path, value)
     case "boolean":
+      return formatBooleanScalar(path, value, false)
     case "toggle":
-      if (typeof value !== "boolean") {
-        throw new Error(`configuration field ${path} must be a boolean`)
-      }
-      return kind === "toggle" ? (value ? "on" : "off") : value ? "true" : "false"
+      return formatBooleanScalar(path, value, true)
     case "stringList":
-      if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-        throw new Error(`configuration field ${path} must be an array of strings`)
-      }
-      return (value as string[]).join(",")
+      return formatStringListScalar(path, value)
     case "stringOrList":
-      if (typeof value === "string") {
-        return value
-      }
-      if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-        throw new Error(`configuration field ${path} must be a string or an array of strings`)
-      }
-      return (value as string[]).join(",")
+      return formatStringOrListScalar(path, value)
   }
 }
 
@@ -644,6 +667,62 @@ for (const field of CONFIG_FIELDS) {
   }
 }
 const dynamicPaths = new Set(["keyring"])
+
+function parseDynamicConfigField(
+  path: string,
+  value: unknown,
+  dynamicValues: Map<string, string>,
+): void {
+  if (!isRecord(value)) {
+    throw new Error(`configuration field ${path} must be an object of strings`)
+  }
+  for (const [name, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") {
+      throw new Error(`configuration field ${path}.${name} must be a string`)
+    }
+    dynamicValues.set(`${KEYRING_ENV_PREFIX}${name}`, entry)
+  }
+}
+
+function visitConfigField(
+  path: string,
+  value: unknown,
+  values: Map<string, string>,
+  dynamicValues: Map<string, string>,
+): void {
+  const field = fieldByPath.get(path)
+  if (field !== undefined) {
+    values.set(field.env, formatScalar(path, value, field.kind))
+    return
+  }
+  if (dynamicPaths.has(path)) {
+    parseDynamicConfigField(path, value, dynamicValues)
+    return
+  }
+  if (objectPaths.has(path)) {
+    visitConfigNode(value, path, values, dynamicValues)
+    return
+  }
+  throw new Error(`unknown configuration field ${JSON.stringify(path)}`)
+}
+
+function visitConfigNode(
+  node: unknown,
+  prefix: string,
+  values: Map<string, string>,
+  dynamicValues: Map<string, string>,
+): void {
+  if (!isRecord(node)) {
+    throw new Error(`configuration field ${prefix || "<root>"} must be an object`)
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (prefix === "" && key === "version") {
+      continue
+    }
+    const path = prefix === "" ? key : `${prefix}.${key}`
+    visitConfigField(path, value, values, dynamicValues)
+  }
+}
 
 function parseConfigObject(raw: unknown): ParsedConfig {
   if (!isRecord(raw)) {
@@ -661,41 +740,7 @@ function parseConfigObject(raw: unknown): ParsedConfig {
   }
   const values = new Map<string, string>()
   const dynamicValues = new Map<string, string>()
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: validates known leaves, nested sections and dynamic maps with named errors
-  const visit = (node: unknown, prefix: string): void => {
-    if (!isRecord(node)) {
-      throw new Error(`configuration field ${prefix || "<root>"} must be an object`)
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (prefix === "" && key === "version") {
-        continue
-      }
-      const path = prefix === "" ? key : `${prefix}.${key}`
-      const field = fieldByPath.get(path)
-      if (field !== undefined) {
-        values.set(field.env, formatScalar(path, value, field.kind))
-        continue
-      }
-      if (dynamicPaths.has(path)) {
-        if (!isRecord(value)) {
-          throw new Error(`configuration field ${path} must be an object of strings`)
-        }
-        for (const [name, entry] of Object.entries(value)) {
-          if (typeof entry !== "string") {
-            throw new Error(`configuration field ${path}.${name} must be a string`)
-          }
-          dynamicValues.set(`${KEYRING_ENV_PREFIX}${name}`, entry)
-        }
-        continue
-      }
-      if (objectPaths.has(path)) {
-        visit(value, path)
-        continue
-      }
-      throw new Error(`unknown configuration field ${JSON.stringify(path)}`)
-    }
-  }
-  visit(raw, "")
+  visitConfigNode(raw, "", values, dynamicValues)
   return { version, values, dynamicValues }
 }
 
@@ -870,76 +915,68 @@ function clearResolutionCaches(resetResolved = false): void {
   }
 }
 
-/**
- * Seamlessly migrate v1 settings (an unversioned configuration file and/or
- * recognised v1 setting environment variables) into the canonical v2 JSON file:
- * the old file is backed up, the merged JSON is written atomically with mode
- * 0600, and the result is idempotent once the v2 marker exists.
- */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: migration detects legacy file/env inputs, backs up and writes atomically
-export function migrateLegacySettings(
-  source: NodeJS.ProcessEnv = process.env,
-  options: { readonly allowDefaultPath?: boolean } = {},
-): SettingsMigrationResult {
-  const path = configFilePath(source)
-  const legacyEnvKeys = legacySettingEnvKeys(source)
-  if (path === undefined) {
-    return {
-      migrated: false,
-      path: undefined,
-      backup: undefined,
-      legacyEnvKeys,
-      reason: "configuration-file-disabled",
-    }
+function shouldSkipDefaultMigrationPath(
+  source: NodeJS.ProcessEnv,
+  options: { readonly allowDefaultPath?: boolean },
+): boolean {
+  if (options.allowDefaultPath === true) {
+    return false
   }
-  const explicit = source["NOONIEN_CONFIG_FILE"] !== undefined
-  if (
-    !explicit &&
-    options.allowDefaultPath !== true &&
-    nonEmptyTrimmed(source["XDG_CONFIG_HOME"]) === undefined
-  ) {
+  if (source["NOONIEN_CONFIG_FILE"] !== undefined) {
+    return false
+  }
+  return nonEmptyTrimmed(source["XDG_CONFIG_HOME"]) === undefined
+}
+
+function existingFileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode
+  } catch (error) {
+    if (!isNotFound(error)) {
+      throw error
+    }
+    return undefined
+  }
+}
+
+function writeMigratedSettings(path: string, object: Record<string, unknown>): void {
+  try {
+    atomicWriteSettings(path, object)
+  } catch (error) {
+    throw new Error(`cannot migrate legacy settings to ${path}: ${describe(error)}`)
+  }
+}
+
+function migrateMissingLegacySettings(
+  path: string,
+  explicit: boolean,
+  source: NodeJS.ProcessEnv,
+  legacyEnvKeys: readonly string[],
+): SettingsMigrationResult {
+  if (explicit) {
+    throw new Error(`configuration file ${path} does not exist`)
+  }
+  if (legacyEnvKeys.length === 0) {
     return {
       migrated: false,
       path,
       backup: undefined,
       legacyEnvKeys,
-      reason: "default-path-skipped",
+      reason: "no-legacy-settings",
     }
   }
-  let exists = true
-  let mode = 0
-  try {
-    const info = statSync(path)
-    mode = info.mode
-  } catch (error) {
-    if (!isNotFound(error)) {
-      throw error
-    }
-    exists = false
-  }
-  if (!exists) {
-    if (explicit) {
-      throw new Error(`configuration file ${path} does not exist`)
-    }
-    if (legacyEnvKeys.length === 0) {
-      return {
-        migrated: false,
-        path,
-        backup: undefined,
-        legacyEnvKeys,
-        reason: "no-legacy-settings",
-      }
-    }
-    const entries = legacySettingEnvEntries(source)
-    const object = configObjectFromEnvValues(entries)
-    try {
-      atomicWriteSettings(path, object)
-    } catch (error) {
-      throw new Error(`cannot migrate legacy settings to ${path}: ${describe(error)}`)
-    }
-    clearResolutionCaches()
-    return { migrated: true, path, backup: undefined, legacyEnvKeys, reason: undefined }
-  }
+  const object = configObjectFromEnvValues(legacySettingEnvEntries(source))
+  writeMigratedSettings(path, object)
+  clearResolutionCaches()
+  return { migrated: true, path, backup: undefined, legacyEnvKeys, reason: undefined }
+}
+
+function migrateLegacyFileSettings(
+  path: string,
+  mode: number,
+  source: NodeJS.ProcessEnv,
+  legacyEnvKeys: readonly string[],
+): SettingsMigrationResult {
   const raw = readRawConfigFile(path)
   const parsed = parseConfigObject(raw)
   if (parsed.version === SETTINGS_VERSION) {
@@ -958,13 +995,103 @@ export function migrateLegacySettings(
   }
   const object = configObjectFromEnvValues(all)
   const backup = backupLegacySettings(path)
-  try {
-    atomicWriteSettings(path, object)
-  } catch (error) {
-    throw new Error(`cannot migrate legacy settings to ${path}: ${describe(error)}`)
-  }
+  writeMigratedSettings(path, object)
   clearResolutionCaches()
   return { migrated: true, path, backup, legacyEnvKeys, reason: undefined }
+}
+
+/**
+ * Seamlessly migrate v1 settings (an unversioned configuration file and/or
+ * recognised v1 setting environment variables) into the canonical v2 JSON file:
+ * the old file is backed up, the merged JSON is written atomically with mode
+ * 0600, and the result is idempotent once the v2 marker exists.
+ */
+export function migrateLegacySettings(
+  source: NodeJS.ProcessEnv = process.env,
+  options: { readonly allowDefaultPath?: boolean } = {},
+): SettingsMigrationResult {
+  const path = configFilePath(source)
+  const legacyEnvKeys = legacySettingEnvKeys(source)
+  if (path === undefined) {
+    return {
+      migrated: false,
+      path: undefined,
+      backup: undefined,
+      legacyEnvKeys,
+      reason: "configuration-file-disabled",
+    }
+  }
+  if (shouldSkipDefaultMigrationPath(source, options)) {
+    return {
+      migrated: false,
+      path,
+      backup: undefined,
+      legacyEnvKeys,
+      reason: "default-path-skipped",
+    }
+  }
+  const explicit = source["NOONIEN_CONFIG_FILE"] !== undefined
+  const mode = existingFileMode(path)
+  if (mode === undefined) {
+    return migrateMissingLegacySettings(path, explicit, source, legacyEnvKeys)
+  }
+  return migrateLegacyFileSettings(path, mode, source, legacyEnvKeys)
+}
+
+function copyNonSettingEnv(source: NodeJS.ProcessEnv, target: NodeJS.ProcessEnv): void {
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && !isSettingEnvName(name)) {
+      target[name] = value
+    }
+  }
+}
+
+function applyLegacyEnvFallback(
+  env: NodeJS.ProcessEnv,
+  parsed: ParsedConfig,
+  merged: NodeJS.ProcessEnv,
+): void {
+  if (parsed.version === SETTINGS_VERSION) {
+    return
+  }
+  for (const [name, value] of legacySettingEnvEntries(env)) {
+    merged[name] = value
+  }
+}
+
+function applyCliEnvOverrides(env: NodeJS.ProcessEnv, merged: NodeJS.ProcessEnv): void {
+  const overrides = cliOverrides.get(env)
+  if (overrides === undefined) {
+    return
+  }
+  for (const name of overrides) {
+    const value = env[name]
+    if (value !== undefined) {
+      merged[name] = value
+    }
+  }
+}
+
+function mergeResolvedEnv(env: NodeJS.ProcessEnv, parsed: ParsedConfig): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = {}
+  copyNonSettingEnv(env, merged)
+  for (const [name, value] of parsed.values) {
+    merged[name] = value
+  }
+  for (const [name, value] of parsed.dynamicValues) {
+    merged[name] = value
+  }
+  applyLegacyEnvFallback(env, parsed, merged)
+  applyCliEnvOverrides(env, merged)
+  return merged
+}
+
+function resolvedEnvMatches(
+  resolved: ResolvedEnv | undefined,
+  path: string,
+  fingerprint: string,
+): boolean {
+  return resolved !== undefined && resolved.path === path && resolved.fingerprint === fingerprint
 }
 
 /**
@@ -975,7 +1102,6 @@ export function migrateLegacySettings(
  * env-over-file precedence so migration is in-memory transparent; entry points
  * call {@link migrateLegacySettings} first and persist it.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: resolves JSON settings with cached fingerprints and legacy migration fallback
 function resolveEffectiveEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const path = configFilePath(env)
   if (path === undefined) {
@@ -985,41 +1111,11 @@ function resolveEffectiveEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (status.missing) {
     return env
   }
-  const resolved = resolvedEnvs.get(env)
-  if (
-    resolved !== undefined &&
-    resolved.path === path &&
-    resolved.fingerprint === status.fingerprint
-  ) {
+  if (resolvedEnvMatches(resolvedEnvs.get(env), path, status.fingerprint)) {
     return env
   }
   const parsed = readConfigFile(path, status)
-  const merged: NodeJS.ProcessEnv = {}
-  for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !isSettingEnvName(name)) {
-      merged[name] = value
-    }
-  }
-  for (const [name, value] of parsed.values) {
-    merged[name] = value
-  }
-  for (const [name, value] of parsed.dynamicValues) {
-    merged[name] = value
-  }
-  if (parsed.version !== SETTINGS_VERSION) {
-    for (const [name, value] of legacySettingEnvEntries(env)) {
-      merged[name] = value
-    }
-  }
-  const overrides = cliOverrides.get(env)
-  if (overrides !== undefined) {
-    for (const name of overrides) {
-      const value = env[name]
-      if (value !== undefined) {
-        merged[name] = value
-      }
-    }
-  }
+  const merged = mergeResolvedEnv(env, parsed)
   resolvedEnvs.set(merged, { path, fingerprint: status.fingerprint })
   return merged
 }

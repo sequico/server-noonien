@@ -13,13 +13,38 @@ function daysInMonth(year: number, month: number): number {
   return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
 }
 
+function hasValidCalendarDate(year: number, month: number, day: number): boolean {
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month)
+}
+
+function hasValidOffset(match: RegExpExecArray): boolean {
+  if (match[9] === undefined) {
+    return true
+  }
+  const offsetHour = Number(match[9])
+  const offsetMinute = Number(match[10])
+  return offsetHour <= 23 && offsetMinute <= 59
+}
+
+function hasValidTime(match: RegExpExecArray): boolean {
+  if (match[4] === undefined) {
+    return true
+  }
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  if (hour > 23 || minute > 59 || second > 59) {
+    return false
+  }
+  return hasValidOffset(match)
+}
+
 /**
  * Parse an ISO-8601 date or instant to epoch milliseconds, or `undefined` when
  * the value is not one. A time part requires a `Z` or numeric offset because an
  * instant cannot be local; calendar fields are checked so impossible dates do
  * not roll over.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: timestamp validation checks date components and calendar limits
 export function parseIsoTimestamp(value: string): number | undefined {
   const match = ISO_TIMESTAMP.exec(value)
   if (match === null) {
@@ -28,23 +53,8 @@ export function parseIsoTimestamp(value: string): number | undefined {
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+  if (!hasValidCalendarDate(year, month, day) || !hasValidTime(match)) {
     return undefined
-  }
-  if (match[4] !== undefined) {
-    const hour = Number(match[4])
-    const minute = Number(match[5])
-    const second = match[6] === undefined ? 0 : Number(match[6])
-    if (hour > 23 || minute > 59 || second > 59) {
-      return undefined
-    }
-    if (match[9] !== undefined) {
-      const offsetHour = Number(match[9])
-      const offsetMinute = Number(match[10])
-      if (offsetHour > 23 || offsetMinute > 59) {
-        return undefined
-      }
-    }
   }
   const parsed = Date.parse(value)
   return Number.isNaN(parsed) ? undefined : parsed

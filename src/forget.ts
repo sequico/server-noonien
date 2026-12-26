@@ -9,7 +9,12 @@ import { collectionDecision, createBackend, loadConfig } from "./config.js"
 import { nonEmptyTrimmed } from "./env.js"
 import { readAllExportMarkers } from "./export-store.js"
 import { hasPeerKnowledge, loadPeerKnowledgeForScope } from "./gossip/knowledge.js"
-import { foldState } from "./graph/fold.js"
+import {
+  type FoldState,
+  foldState,
+  type PurgeAckRecord,
+  type PurgeMarkerRecord,
+} from "./graph/fold.js"
 import { MemoryGraph } from "./graph/graph.js"
 import type { Operation, OperationDraft } from "./graph/operations.js"
 import {
@@ -276,44 +281,64 @@ function opHasContent(op: Operation, content: string): boolean {
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: digest collection covers every target and operation kind
+type AddPurgeDigest = (kind: PurgeDigestKind, value: string) => void
+
+function addEntityDigests(add: AddPurgeDigest, name: string, ops: readonly Operation[]): void {
+  add("entityName", name)
+  const contents = new Set<string>()
+  for (const op of ops) {
+    if (op.type === "observation.add" && op.entityName === name) {
+      contents.add(op.content)
+    }
+  }
+  for (const content of contents) {
+    add("observation", observationDigestValue(name, content))
+  }
+}
+
+function addKeyDigests(
+  add: AddPurgeDigest,
+  entityName: string,
+  key: string,
+  ops: readonly Operation[],
+): void {
+  add("key", keyDigestValue(entityName, key))
+  for (const op of ops) {
+    if (
+      op.type === "observation.add" &&
+      op.entityName === entityName &&
+      observationKeyToken(op.content) === key
+    ) {
+      add("observation", observationDigestValue(entityName, op.content))
+    }
+  }
+}
+
 function targetDigests(
   target: ForgetTarget,
   salt: string,
   ops: readonly Operation[],
 ): PurgeDigestTarget[] {
   const digests: PurgeDigestTarget[] = []
-  const add = (kind: PurgeDigestKind, value: string): void => {
+  const add: AddPurgeDigest = (kind, value): void => {
     digests.push({ kind, salt, sha256: purgeDigest(kind, value, salt) })
   }
-  if (target.kind === "entity") {
-    add("entityName", target.name)
-    const contents = new Set<string>()
-    for (const op of ops) {
-      if (op.type === "observation.add" && op.entityName === target.name) {
-        contents.add(op.content)
-      }
-    }
-    for (const content of contents) {
-      add("observation", observationDigestValue(target.name, content))
-    }
-  } else if (target.kind === "observation") {
-    add("observation", observationDigestValue(target.entityName, target.content))
-  } else if (target.kind === "content") {
-    add("content", target.content)
-  } else if (target.kind === "key") {
-    add("key", keyDigestValue(target.entityName, target.key))
-    for (const op of ops) {
-      if (
-        op.type === "observation.add" &&
-        op.entityName === target.entityName &&
-        observationKeyToken(op.content) === target.key
-      ) {
-        add("observation", observationDigestValue(target.entityName, op.content))
-      }
-    }
-  } else {
-    add("relationKey", relationDigestValue(target.from, target.to, target.relationType))
+  switch (target.kind) {
+    case "entity":
+      addEntityDigests(add, target.name, ops)
+      break
+    case "observation":
+      add("observation", observationDigestValue(target.entityName, target.content))
+      break
+    case "content":
+      add("content", target.content)
+      break
+    case "key":
+      addKeyDigests(add, target.entityName, target.key, ops)
+      break
+    case "relation":
+      add("relationKey", relationDigestValue(target.from, target.to, target.relationType))
+      break
   }
   return digests
 }
@@ -398,127 +423,265 @@ async function clearDerivedPurgeState(backend: SyncBackend, nodeId: string): Pro
   await clearQuarantine(backend).catch(() => undefined)
 }
 
+function isRedactionTarget(op: Operation): boolean {
+  switch (op.type) {
+    case "entity.create":
+    case "entity.delete":
+    case "observation.add":
+    case "observation.delete":
+    case "relation.add":
+    case "relation.delete":
+      return false
+    default:
+      return true
+  }
+}
+
+function buildForgetDrafts(
+  planned: ReturnType<typeof planForget>,
+  markerId: string,
+  now: string,
+  by: string,
+  salt: string,
+): {
+  readonly markerDraft: OperationDraft
+  readonly redactionDrafts: OperationDraft[]
+  readonly redacted: number
+} {
+  const markerDraft: OperationDraft = {
+    type: "purge.marker",
+    markerId,
+    targets: { opIds: planned.opIds, digests: planned.digests },
+    createdAt: now,
+    at: now,
+    by,
+  }
+  const redactionDrafts: OperationDraft[] = []
+  let redacted = 0
+  for (const op of planned.matched) {
+    if (!isRedactionTarget(op)) {
+      continue
+    }
+    const digest = matchingPurgeDigest(op, planned.digests)
+    redactionDrafts.push({
+      type: "purge.redacted",
+      markerId,
+      targetOpId: op.id,
+      kind: op.type,
+      opaqueRef: `sha256:${digest?.sha256 ?? purgeDigest("content", op.id, salt)}`,
+      on: now,
+      at: now,
+      by,
+    })
+    redacted += 1
+  }
+  return { markerDraft, redactionDrafts, redacted }
+}
+
+async function collectForgetBlobs(
+  env: NodeJS.ProcessEnv,
+  config: ReturnType<typeof loadConfig>,
+  backend: SyncBackend,
+  log: ShardLog,
+  now: string,
+): Promise<readonly string[]> {
+  const remainingOps = await readAllShardOperations(backend)
+  const remaining = foldState(remainingOps)
+  const referenced = new Set(referencedBlobHashes(remaining))
+  const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
+  const blobCollectionAllowed =
+    config.backend !== "file" || (await collectionDecision(config, log)).allowed
+  if (!blobCollectionAllowed) {
+    return []
+  }
+  return blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
+}
+
+function forgetTargetLabel(target: ForgetTarget): string {
+  switch (target.kind) {
+    case "entity":
+      return target.name
+    case "observation":
+      return `${target.entityName}: ${target.content}`
+    case "content":
+      return target.content
+    case "key":
+      return `${target.entityName}:${target.key}`
+    case "relation":
+      return `${target.from}|${target.to}|${target.relationType}`
+  }
+}
+
+async function forgetWarnings(backend: SyncBackend): Promise<string[]> {
+  const retainedSnapshots = [...(await readAllExportMarkers(backend)).values()].flatMap(
+    (marker) => marker.retained,
+  )
+  if (retainedSnapshots.length === 0) {
+    return []
+  }
+  return [
+    `exported snapshots outside the store may still contain this content: ${retainedSnapshots.join(", ")}`,
+  ]
+}
+
+async function applyForgetInContext(
+  env: NodeJS.ProcessEnv,
+  targets: readonly ForgetTarget[],
+): Promise<ForgetReport> {
+  const config = loadConfig(env)
+  const backend = createBackend(config, env)
+  const log = new ShardLog(backend, config.nodeId)
+  const ops = await log.read()
+  const salt = randomBytes(16).toString("hex")
+  const planned = planForget(ops, targets, salt)
+  const markerId = randomUUID()
+  const now = new Date().toISOString()
+  const actor = cliActor()
+  const by = actor.subject ?? config.nodeId
+  const daemonGraph = daemonGraphFor(backend, config.nodeId)
+  const { markerDraft, redactionDrafts, redacted } = buildForgetDrafts(
+    planned,
+    markerId,
+    now,
+    by,
+    salt,
+  )
+  await daemonGraph.appendDrafts([markerDraft, ...redactionDrafts])
+  const markers = collectPurgeState(await daemonGraph.readOperations())
+  const drop = (op: Operation): boolean =>
+    !isPurgeOperation(op) && isOperationPurged(op, markers.markers, markers.acks)
+  const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
+  // Remove the derived checkpoint so no erased text survives in derived files.
+  await clearDerivedPurgeState(backend, config.nodeId)
+  const ownShards = await ownShardFrontiers(backend, config.nodeId, true)
+  const erasedBlobs = await collectForgetBlobs(env, config, backend, log, now)
+  const ackDraft: OperationDraft = {
+    type: "purge.ack",
+    markerId,
+    ackingNode: config.nodeId,
+    shards: ownShards,
+    blobs: [...erasedBlobs],
+    at: now,
+    by,
+  }
+  await daemonGraph.appendDrafts([ackDraft])
+  const status = await forgetStatusFor(env, markerId)
+  const labels = targets.map(forgetTargetLabel)
+  const warnings = await forgetWarnings(backend)
+  return {
+    markerId,
+    opIds: planned.opIds.length,
+    digests: planned.digests.length,
+    scrubbed,
+    redacted,
+    status: status.status,
+    pendingNodes: status.pendingNodes,
+    targetLabels: labels,
+    warnings,
+  }
+}
+
 export async function applyForget(
   env: NodeJS.ProcessEnv,
   targets: readonly ForgetTarget[],
 ): Promise<ForgetReport> {
   const authoring = currentAuthoringContext()
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: apply coordinates markers, redactions, scrub, acks and checkpoints
-  return withAuthoringContext({ ...authoring, actor: authoring?.actor ?? cliActor() }, async () => {
-    const config = loadConfig(env)
-    const backend = createBackend(config, env)
-    const log = new ShardLog(backend, config.nodeId)
-    const ops = await log.read()
-    const salt = randomBytes(16).toString("hex")
-    const planned = planForget(ops, targets, salt)
-    const markerId = randomUUID()
-    const now = new Date().toISOString()
-    const actor = cliActor()
-    const daemonGraph = daemonGraphFor(backend, config.nodeId)
-    const markerDraft: OperationDraft = {
-      type: "purge.marker",
-      markerId,
-      targets: { opIds: planned.opIds, digests: planned.digests },
-      createdAt: now,
-      at: now,
-      by: actor.subject ?? config.nodeId,
+  return withAuthoringContext({ ...authoring, actor: authoring?.actor ?? cliActor() }, () =>
+    applyForgetInContext(env, targets),
+  )
+}
+
+function markerCandidateBlobs(
+  ops: readonly Operation[],
+  purge: ReturnType<typeof collectPurgeState>,
+  marker: PurgeMarkerRecord,
+): Set<string> {
+  const hashes = new Set<string>()
+  for (const op of ops) {
+    if (
+      op.type === "observation.attachment" &&
+      (marker.targets.opIds.includes(op.id) ||
+        matchingPurgeDigest(op, marker.targets.digests) !== undefined)
+    ) {
+      hashes.add(op.hash)
     }
-    const redactionDrafts: OperationDraft[] = []
-    let redacted = 0
-    for (const op of planned.matched) {
-      const isMetadata = !(
-        op.type === "entity.create" ||
-        op.type === "entity.delete" ||
-        op.type === "observation.add" ||
-        op.type === "observation.delete" ||
-        op.type === "relation.add" ||
-        op.type === "relation.delete"
-      )
-      if (!isMetadata) {
-        continue
-      }
-      const digest = matchingPurgeDigest(op, planned.digests)
-      redactionDrafts.push({
-        type: "purge.redacted",
-        markerId,
-        targetOpId: op.id,
-        kind: op.type,
-        opaqueRef: `sha256:${digest?.sha256 ?? purgeDigest("content", op.id, salt)}`,
-        on: now,
-        at: now,
-        by: actor.subject ?? config.nodeId,
-      })
-      redacted += 1
-    }
-    await daemonGraph.appendDrafts([markerDraft, ...redactionDrafts])
-    const markers = collectPurgeState(await daemonGraph.readOperations())
-    const drop = (op: Operation): boolean =>
-      !isPurgeOperation(op) && isOperationPurged(op, markers.markers, markers.acks)
-    const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
-    // Remove the derived checkpoint so no erased text survives in derived files.
-    await clearDerivedPurgeState(backend, config.nodeId)
-    const ownShards = await ownShardFrontiers(backend, config.nodeId, true)
-    const remainingOps = await readAllShardOperations(backend)
-    const remaining = foldState(remainingOps)
-    const referenced = new Set(referencedBlobHashes(remaining))
-    const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
-    const blobCollectionAllowed =
-      config.backend !== "file" || (await collectionDecision(config, log)).allowed
-    const erasedBlobs = blobCollectionAllowed
-      ? await blobStore.collect(referenced, { graceMs: 0, now: Date.parse(now) }).catch(() => [])
-      : []
-    const ackDraft: OperationDraft = {
-      type: "purge.ack",
-      markerId,
-      ackingNode: config.nodeId,
-      shards: ownShards,
-      blobs: [...erasedBlobs],
-      at: now,
-      by: actor.subject ?? config.nodeId,
-    }
-    await daemonGraph.appendDrafts([ackDraft])
-    const status = await forgetStatusFor(env, markerId)
-    const labels: string[] = []
-    for (const target of targets) {
-      switch (target.kind) {
-        case "entity":
-          labels.push(target.name)
-          break
-        case "observation":
-          labels.push(`${target.entityName}: ${target.content}`)
-          break
-        case "content":
-          labels.push(target.content)
-          break
-        case "key":
-          labels.push(`${target.entityName}:${target.key}`)
-          break
-        case "relation":
-          labels.push(`${target.from}|${target.to}|${target.relationType}`)
-          break
+  }
+  for (const ack of purge.acks.values()) {
+    if (ack.markerId === marker.markerId) {
+      for (const hash of ack.blobs) {
+        hashes.add(hash)
       }
     }
-    const retainedSnapshots = [...(await readAllExportMarkers(backend)).values()].flatMap(
-      (marker) => marker.retained,
+  }
+  return hashes
+}
+
+function pendingCandidateBlobs(
+  ops: readonly Operation[],
+  purge: ReturnType<typeof collectPurgeState>,
+  pending: readonly PurgeMarkerRecord[],
+): Map<string, Set<string>> {
+  const candidateBlobs = new Map<string, Set<string>>()
+  for (const marker of pending) {
+    candidateBlobs.set(marker.markerId, markerCandidateBlobs(ops, purge, marker))
+  }
+  return candidateBlobs
+}
+
+async function ownShardFrontiersFromOps(
+  backend: SyncBackend,
+  nodeId: string,
+  ops: readonly Operation[],
+  skipDaemon: boolean,
+): Promise<Record<string, number>> {
+  const ownShards = shardSequences()
+  for (const shard of await backend.list()) {
+    if (!isPurgeOwnShard(nodeId, shard, skipDaemon)) {
+      continue
+    }
+    const stem = nodeOfShard(shard)
+    ownShards[stem] = shardFrontier(ops, stem)
+  }
+  return ownShards
+}
+
+async function eraseBlobsByMarker(
+  pending: readonly PurgeMarkerRecord[],
+  candidateBlobs: ReadonlyMap<string, Set<string>>,
+  blobStore: BlobStore,
+  referenced: ReadonlySet<string>,
+): Promise<Map<string, string[]>> {
+  const erasedByMarker = new Map<string, string[]>()
+  for (const marker of pending) {
+    erasedByMarker.set(
+      marker.markerId,
+      await eraseUnreferencedBlobs(
+        blobStore,
+        candidateBlobs.get(marker.markerId) ?? [],
+        referenced,
+      ),
     )
-    const warnings =
-      retainedSnapshots.length === 0
-        ? []
-        : [
-            `exported snapshots outside the store may still contain this content: ${retainedSnapshots.join(", ")}`,
-          ]
-    return {
-      markerId,
-      opIds: planned.opIds.length,
-      digests: planned.digests.length,
-      scrubbed,
-      redacted,
-      status: status.status,
-      pendingNodes: status.pendingNodes,
-      targetLabels: labels,
-      warnings,
-    }
-  })
+  }
+  return erasedByMarker
+}
+
+function pendingPurgeAckDrafts(
+  pending: readonly PurgeMarkerRecord[],
+  nodeId: string,
+  ownShards: Record<string, number>,
+  erasedByMarker: ReadonlyMap<string, string[]>,
+  now: string,
+  by: string,
+): OperationDraft[] {
+  return pending.map((marker) => ({
+    type: "purge.ack" as const,
+    markerId: marker.markerId,
+    ackingNode: nodeId,
+    shards: ownShards,
+    blobs: erasedByMarker.get(marker.markerId) ?? [],
+    at: now,
+    by,
+  }))
 }
 
 /**
@@ -527,7 +690,6 @@ export async function applyForget(
  * keyed by the real node id. Safe to call repeatedly; already-acked markers are
  * skipped.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: applying purge markers covers redactions, scrubbing, acks and checkpoint invalidation
 export async function applyPendingPurgeMarkers(
   env: NodeJS.ProcessEnv = process.env,
   existingOps?: readonly Operation[],
@@ -542,66 +704,23 @@ export async function applyPendingPurgeMarkers(
   if (pending.length === 0) {
     return { markers: 0, scrubbed: 0 }
   }
-  const candidateBlobs = new Map<string, Set<string>>()
-  for (const marker of pending) {
-    const hashes = new Set<string>()
-    for (const op of ops) {
-      if (
-        op.type === "observation.attachment" &&
-        (marker.targets.opIds.includes(op.id) ||
-          matchingPurgeDigest(op, marker.targets.digests) !== undefined)
-      ) {
-        hashes.add(op.hash)
-      }
-    }
-    for (const ack of purge.acks.values()) {
-      if (ack.markerId === marker.markerId) {
-        for (const hash of ack.blobs) {
-          hashes.add(hash)
-        }
-      }
-    }
-    candidateBlobs.set(marker.markerId, hashes)
-  }
+  const candidateBlobs = pendingCandidateBlobs(ops, purge, pending)
   const drop = (op: Operation): boolean =>
     !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
   const scrubbed = await scrubOwnShards(backend, config.nodeId, drop, true)
-  const ownShards = shardSequences()
   const remainingOps = await readAllShardOperations(backend)
-  for (const shard of await backend.list()) {
-    if (isPurgeOwnShard(config.nodeId, shard, true)) {
-      const stem = nodeOfShard(shard)
-      ownShards[stem] = shardFrontier(remainingOps, stem)
-    }
-  }
+  const ownShards = await ownShardFrontiersFromOps(backend, config.nodeId, remainingOps, true)
   const purgeAfter = collectPurgeState(remainingOps)
   const remainingFold = foldState(visibleOperations(remainingOps, purgeAfter).visible)
   const referenced = new Set(referencedBlobHashes(remainingFold))
   const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
-  const erasedByMarker = new Map<string, string[]>()
-  for (const marker of pending) {
-    erasedByMarker.set(
-      marker.markerId,
-      await eraseUnreferencedBlobs(
-        blobStore,
-        candidateBlobs.get(marker.markerId) ?? [],
-        referenced,
-      ),
-    )
-  }
+  const erasedByMarker = await eraseBlobsByMarker(pending, candidateBlobs, blobStore, referenced)
   const now = new Date().toISOString()
   const actor = cliActor()
   const daemonGraph = daemonGraphFor(backend, config.nodeId)
+  const by = actor.subject ?? config.nodeId
   await daemonGraph.appendDrafts(
-    pending.map((marker) => ({
-      type: "purge.ack" as const,
-      markerId: marker.markerId,
-      ackingNode: config.nodeId,
-      shards: ownShards,
-      blobs: erasedByMarker.get(marker.markerId) ?? [],
-      at: now,
-      by: actor.subject ?? config.nodeId,
-    })),
+    pendingPurgeAckDrafts(pending, config.nodeId, ownShards, erasedByMarker, now, by),
   )
   await clearDerivedPurgeState(backend, config.nodeId)
   return { markers: pending.length, scrubbed }
@@ -636,6 +755,65 @@ function shardNodeCandidates(shard: string): string[] {
   return candidates
 }
 
+function pendingNodesForMarker(
+  acks: readonly PurgeAckRecord[],
+  context: PurgeStatusContext,
+): string[] {
+  const ackedBy = acks.map((ack) => ack.ackingNode)
+  const pending = context.hasDaemon
+    ? context.peerNodes.filter((node) => !ackedBy.includes(node))
+    : []
+  if (context.hasDaemon || context.foreignShards.length === 0) {
+    return pending
+  }
+  for (const shard of context.foreignShards) {
+    const candidates = shardNodeCandidates(shard)
+    if (candidates.some((node) => ackedBy.includes(node))) {
+      continue
+    }
+    const node = candidates[0] ?? nodeOfShard(shard)
+    if (!pending.includes(node)) {
+      pending.push(node)
+    }
+  }
+  return pending
+}
+
+function pendingBlobsForMarker(
+  acks: readonly PurgeAckRecord[],
+  context: PurgeStatusContext,
+): string[] {
+  if (!context.hasDaemon) {
+    return []
+  }
+  const erasedBlobs = [...new Set(acks.flatMap((ack) => ack.blobs))].sort()
+  return erasedBlobs.filter((hash) =>
+    context.peerNodes.some((node) => {
+      const ack = acks.find((entry) => entry.ackingNode === node)
+      return ack === undefined || !ack.blobs.includes(hash)
+    }),
+  )
+}
+
+function markerStatusFor(
+  marker: PurgeMarkerRecord,
+  purge: ReturnType<typeof collectPurgeState>,
+  context: PurgeStatusContext,
+): MarkerStatus {
+  const acks = [...purge.acks.values()].filter((ack) => ack.markerId === marker.markerId)
+  const ackedBy = acks.map((ack) => ack.ackingNode)
+  const pending = pendingNodesForMarker(acks, context)
+  const complete = context.peersKnown && pending.length === 0
+  const pendingBlobs = pendingBlobsForMarker(acks, context)
+  return {
+    markerId: marker.markerId,
+    ackedBy,
+    pendingNodes: pending,
+    status: complete && pendingBlobs.length === 0 ? "complete" : "pending",
+    pendingBlobs,
+  }
+}
+
 /** Per-marker acknowledgement status from one collected purge view. */
 export function purgeMarkerStatuses(
   purge: ReturnType<typeof collectPurgeState>,
@@ -645,43 +823,7 @@ export function purgeMarkerStatuses(
   const markers = [...purge.markers.values()].filter(
     (marker) => markerId === undefined || marker.markerId === markerId,
   )
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: purge marker view composes acks, daemon state and pending targets
-  return markers.map((marker) => {
-    const acks = [...purge.acks.values()].filter((ack) => ack.markerId === marker.markerId)
-    const ackedBy = acks.map((ack) => ack.ackingNode)
-    const pending = context.hasDaemon
-      ? context.peerNodes.filter((node) => !ackedBy.includes(node))
-      : []
-    if (!context.hasDaemon && context.foreignShards.length > 0) {
-      for (const shard of context.foreignShards) {
-        const candidates = shardNodeCandidates(shard)
-        if (candidates.some((node) => ackedBy.includes(node))) {
-          continue
-        }
-        const node = candidates[0] ?? nodeOfShard(shard)
-        if (!pending.includes(node)) {
-          pending.push(node)
-        }
-      }
-    }
-    const complete = context.peersKnown && pending.length === 0
-    const erasedBlobs = [...new Set(acks.flatMap((ack) => ack.blobs))].sort()
-    const pendingBlobs = erasedBlobs.filter((hash) =>
-      context.hasDaemon
-        ? context.peerNodes.some((node) => {
-            const ack = acks.find((entry) => entry.ackingNode === node)
-            return ack === undefined || !ack.blobs.includes(hash)
-          })
-        : false,
-    )
-    return {
-      markerId: marker.markerId,
-      ackedBy,
-      pendingNodes: pending,
-      status: complete && pendingBlobs.length === 0 ? "complete" : "pending",
-      pendingBlobs,
-    }
-  })
+  return markers.map((marker) => markerStatusFor(marker, purge, context))
 }
 
 export async function forgetStatusFor(
@@ -735,12 +877,92 @@ export async function forgetStatusFor(
   }
 }
 
+function markerCoversDigestValues(
+  marker: PurgeMarkerRecord,
+  digestValues: readonly { readonly kind: PurgeDigestKind; readonly value: string }[],
+): boolean {
+  for (const target of marker.targets.digests) {
+    const candidate = digestValues.find((entry) => entry.kind === target.kind)
+    if (candidate !== undefined && purgeDigestMatches(target, candidate.kind, candidate.value)) {
+      return true
+    }
+  }
+  return false
+}
+
+function factDigestCovered(
+  existing: ReturnType<typeof collectPurgeState>,
+  digestValues: readonly { readonly kind: PurgeDigestKind; readonly value: string }[],
+): boolean {
+  for (const marker of existing.markers.values()) {
+    if (markerCoversDigestValues(marker, digestValues)) {
+      return true
+    }
+  }
+  return false
+}
+
+function expiredRetentionTargets(
+  metadata: ReturnType<FoldState["metadataView"]>,
+  existing: ReturnType<typeof collectPurgeState>,
+  nowMs: number,
+): ForgetTarget[] {
+  const targets: ForgetTarget[] = []
+  for (const [entityName, byContent] of metadata.observations) {
+    for (const [content, entry] of byContent) {
+      const expiredTtl = entry.expiresAt !== undefined && Date.parse(entry.expiresAt) <= nowMs
+      if (!expiredTtl) {
+        continue
+      }
+      const digestValues: { kind: PurgeDigestKind; value: string }[] = [
+        { kind: "observation", value: observationDigestValue(entityName, content) },
+        { kind: "content", value: content },
+      ]
+      if (!factDigestCovered(existing, digestValues)) {
+        targets.push({ kind: "observation", entityName, content })
+      }
+    }
+  }
+  return targets
+}
+
+function retentionCandidateBlobs(
+  ops: readonly Operation[],
+  planned: ReturnType<typeof planForget>,
+): Set<string> {
+  const targetOpIds = new Set(planned.opIds)
+  const candidateBlobs = new Set<string>()
+  for (const op of ops) {
+    if (
+      op.type === "observation.attachment" &&
+      (targetOpIds.has(op.id) || matchingPurgeDigest(op, planned.digests) !== undefined)
+    ) {
+      candidateBlobs.add(op.hash)
+    }
+  }
+  return candidateBlobs
+}
+
+async function eraseRetentionBlobs(
+  graph: MemoryGraph,
+  backend: SyncBackend,
+  env: NodeJS.ProcessEnv,
+  candidateBlobs: ReadonlySet<string>,
+): Promise<string[]> {
+  if (candidateBlobs.size === 0) {
+    return []
+  }
+  const remainingFold = foldState(await graph.readOperations())
+  const referenced = new Set(referencedBlobHashes(remainingFold))
+  const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
+  return eraseUnreferencedBlobs(blobStore, candidateBlobs, referenced)
+}
+
 /**
  * F18 active retention: purge facts whose TTL has passed when
  * `retention: "enforce"`. Idempotent across nodes: a fact already covered by
  * an existing marker digest is skipped.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: retention plans and applies every expired fact
 export async function enforceRetentionForGraph(
   graph: MemoryGraph,
   source: NodeJS.ProcessEnv = process.env,
@@ -754,39 +976,7 @@ export async function enforceRetentionForGraph(
   const state = foldState(ops)
   const metadata = state.metadataView(now.getTime())
   const existing = collectPurgeState(ops)
-  const nowMs = now.getTime()
-  const targets: ForgetTarget[] = []
-  for (const [entityName, byContent] of metadata.observations) {
-    for (const [content, entry] of byContent) {
-      const expiredTtl = entry.expiresAt !== undefined && Date.parse(entry.expiresAt) <= nowMs
-      if (!expiredTtl) {
-        continue
-      }
-      const digestValues: { kind: PurgeDigestKind; value: string }[] = [
-        { kind: "observation", value: observationDigestValue(entityName, content) },
-        { kind: "content", value: content },
-      ]
-      let covered = false
-      for (const marker of existing.markers.values()) {
-        for (const target of marker.targets.digests) {
-          const candidate = digestValues.find((entry) => entry.kind === target.kind)
-          if (
-            candidate !== undefined &&
-            purgeDigestMatches(target, candidate.kind, candidate.value)
-          ) {
-            covered = true
-            break
-          }
-        }
-        if (covered) {
-          break
-        }
-      }
-      if (!covered) {
-        targets.push({ kind: "observation", entityName, content })
-      }
-    }
-  }
+  const targets = expiredRetentionTargets(metadata, existing, now.getTime())
   if (targets.length === 0) {
     return { markers: 0, facts: 0 }
   }
@@ -817,23 +1007,8 @@ export async function enforceRetentionForGraph(
     !isPurgeOperation(op) && isOperationPurged(op, purge.markers, purge.acks)
   await scrubOwnShards(backend, nodeId, drop, true)
   const ownShards = await ownShardFrontiers(backend, nodeId, true)
-  const targetOpIds = new Set(planned.opIds)
-  const candidateBlobs = new Set<string>()
-  for (const op of ops) {
-    if (
-      op.type === "observation.attachment" &&
-      (targetOpIds.has(op.id) || matchingPurgeDigest(op, planned.digests) !== undefined)
-    ) {
-      candidateBlobs.add(op.hash)
-    }
-  }
-  let erased: string[] = []
-  if (candidateBlobs.size > 0) {
-    const remainingFold = foldState(await graph.readOperations())
-    const referenced = new Set(referencedBlobHashes(remainingFold))
-    const blobStore = new BlobStore(backend, blobLimitsFromEnv(env))
-    erased = await eraseUnreferencedBlobs(blobStore, candidateBlobs, referenced)
-  }
+  const candidateBlobs = retentionCandidateBlobs(ops, planned)
+  const erased = await eraseRetentionBlobs(graph, backend, env, candidateBlobs)
   await daemonGraph.appendDrafts([
     {
       type: "purge.ack",

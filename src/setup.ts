@@ -65,24 +65,100 @@ function printDiff(before: string, after: string): void {
   process.stdout.write(`${lines.join("\n")}\n`)
 }
 
-/** Run `noonien setup`. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: setup detects clients, writes configs and prints snippets
-export async function runSetup(
-  options: SetupOptions,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
-  if (options.transport !== undefined && options.transport !== "stdio") {
+function assertSetupTransport(transport: string | undefined): void {
+  if (transport !== undefined && transport !== "stdio") {
     throw new Error(
-      `setup transport ${JSON.stringify(options.transport)} is not available yet; only stdio is supported`,
+      `setup transport ${JSON.stringify(transport)} is not available yet; only stdio is supported`,
     )
   }
-  const selected =
-    options.client === undefined ? await detectClient(env) : clientById(options.client)
-  if (options.client !== undefined && selected === undefined) {
+}
+
+async function resolveSetupClient(
+  options: SetupOptions,
+  env: NodeJS.ProcessEnv,
+): Promise<ClientDefinition | undefined> {
+  if (options.client === undefined) {
+    return detectClient(env)
+  }
+  const selected = clientById(options.client)
+  if (selected === undefined) {
     throw new Error(
       `unknown client ${JSON.stringify(options.client)}; supported: ${CLIENTS.map((client) => client.id).join(", ")}`,
     )
   }
+  return selected
+}
+
+async function readClientConfig(
+  path: string,
+): Promise<{ readonly original: string; readonly exists: boolean }> {
+  try {
+    const original = await readFile(path, "utf8")
+    return { original, exists: true }
+  } catch (error) {
+    if (isNotFound(error)) {
+      return { original: "", exists: false }
+    }
+    throw error
+  }
+}
+
+function parseClientConfig(path: string, original: string): Record<string, unknown> {
+  try {
+    const raw: unknown = original.trim() === "" ? {} : JSON.parse(original)
+    if (!isRecord(raw)) {
+      throw new Error("expected a JSON object")
+    }
+    return raw
+  } catch (error) {
+    throw new Error(
+      `cannot parse ${path}: ${describe(error)}; ` +
+        "use `noonien setup --print` and edit it by hand",
+    )
+  }
+}
+
+function mergeServerEntry(
+  parsed: Record<string, unknown>,
+  selected: ClientDefinition,
+  path: string,
+  force: boolean,
+): void {
+  const container = ensureEntryContainer(parsed, selected.shape)
+  if (container[SERVER_ENTRY_NAME] !== undefined && !force) {
+    throw new Error(
+      `${selected.name} already has a "${SERVER_ENTRY_NAME}" entry in ${path}; pass --force to overwrite it`,
+    )
+  }
+  const entry = selected.snippet(SERVER_ENTRY_NAME)
+  const written = (entryContainer(entry, selected.shape) ?? {}) as Record<string, unknown>
+  container[SERVER_ENTRY_NAME] = written[SERVER_ENTRY_NAME]
+}
+
+async function writeClientConfig(
+  path: string,
+  original: string,
+  after: string,
+  exists: boolean,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  if (exists) {
+    await copyFile(path, `${path}.bak`)
+  }
+  await writeFile(path, after)
+  process.stdout.write(`${exists ? "updated" : "created"} ${path}\n`)
+  if (exists) {
+    printDiff(original, after)
+  }
+}
+
+/** Run `noonien setup`. */
+export async function runSetup(
+  options: SetupOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  assertSetupTransport(options.transport)
+  const selected = await resolveSetupClient(options, env)
   if (options.print) {
     process.stdout.write(selected === undefined ? genericSnippet() : clientSnippet(selected))
     return
@@ -94,52 +170,14 @@ export async function runSetup(
     )
   }
   const path = selected.configPath(env, process.platform)
-  let original = ""
-  let exists = true
-  try {
-    original = await readFile(path, "utf8")
-  } catch (error) {
-    if (isNotFound(error)) {
-      exists = false
-    } else {
-      throw error
-    }
-  }
-  let parsed: Record<string, unknown>
-  try {
-    const raw: unknown = original.trim() === "" ? {} : JSON.parse(original)
-    if (!isRecord(raw)) {
-      throw new Error("expected a JSON object")
-    }
-    parsed = raw
-  } catch (error) {
-    throw new Error(
-      `cannot parse ${path}: ${describe(error)}; ` +
-        "use `noonien setup --print` and edit it by hand",
-    )
-  }
-  const container = ensureEntryContainer(parsed, selected.shape)
-  if (container[SERVER_ENTRY_NAME] !== undefined && !options.force) {
-    throw new Error(
-      `${selected.name} already has a "${SERVER_ENTRY_NAME}" entry in ${path}; pass --force to overwrite it`,
-    )
-  }
-  const entry = selected.snippet(SERVER_ENTRY_NAME)
-  const written = (entryContainer(entry, selected.shape) ?? {}) as Record<string, unknown>
-  container[SERVER_ENTRY_NAME] = written[SERVER_ENTRY_NAME]
+  const { original, exists } = await readClientConfig(path)
+  const parsed = parseClientConfig(path, original)
+  mergeServerEntry(parsed, selected, path, options.force)
   const after = `${JSON.stringify(parsed, null, 2)}\n`
   if (options.dryRun) {
     process.stdout.write(`would write ${path}\n`)
     printDiff(original, after)
     return
   }
-  await mkdir(dirname(path), { recursive: true })
-  if (exists) {
-    await copyFile(path, `${path}.bak`)
-  }
-  await writeFile(path, after)
-  process.stdout.write(`${exists ? "updated" : "created"} ${path}\n`)
-  if (exists) {
-    printDiff(original, after)
-  }
+  await writeClientConfig(path, original, after, exists)
 }

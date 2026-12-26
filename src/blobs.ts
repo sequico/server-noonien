@@ -25,6 +25,18 @@ export function isBlobHash(hash: string): boolean {
   return BLOB_HASH.test(hash)
 }
 
+function collectableBlobHash(key: string, referenced: ReadonlySet<string>): string | undefined {
+  const segments = key.split("/")
+  if (segments.length !== 2) {
+    return undefined
+  }
+  const hash = segments[1]
+  if (hash === undefined || !isBlobHash(hash) || referenced.has(hash)) {
+    return undefined
+  }
+  return hash
+}
+
 async function readBlobMeta(
   backend: SyncBackend,
   hash: string,
@@ -201,7 +213,6 @@ export class BlobStore {
    * Remove blobs with no reference. When `graceMs` is set only blobs older than the
    * grace window are collected. Returns hashes removed (or that would be removed on dry run).
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: blob collection reports per-object outcomes
   async collect(
     referenced: ReadonlySet<string>,
     options: {
@@ -215,26 +226,20 @@ export class BlobStore {
     const removed: string[] = []
     const objects = await this.backend.listObjects("blobs/")
     for (const object of objects) {
-      const segments = object.key.split("/")
-      if (segments.length === 2 && segments[1] !== undefined) {
-        const hash = segments[1]
-        if (!isBlobHash(hash) || referenced.has(hash)) {
-          continue
-        }
-        if (now - object.modifiedAt < graceMs) {
-          continue
-        }
-        if (options.dryRun === true) {
-          removed.push(hash)
-          continue
-        }
-        try {
-          await this.deleteBlobObjects(hash, object.token)
-        } catch {
-          continue
-        }
-        removed.push(hash)
+      const hash = collectableBlobHash(object.key, referenced)
+      if (hash === undefined || now - object.modifiedAt < graceMs) {
+        continue
       }
+      if (options.dryRun === true) {
+        removed.push(hash)
+        continue
+      }
+      try {
+        await this.deleteBlobObjects(hash, object.token)
+      } catch {
+        continue
+      }
+      removed.push(hash)
     }
     return removed.sort()
   }

@@ -46,6 +46,50 @@ export function requireEtag(key: string, etag: string | undefined): string {
   return etag
 }
 
+interface S3ListedObject {
+  readonly Key?: string | undefined
+  readonly ETag?: string | undefined
+  readonly Size?: number | undefined
+  readonly LastModified?: Date | undefined
+}
+
+interface S3ResponseBody {
+  transformToByteArray?: () => Promise<Uint8Array>
+  transformToString?: () => Promise<string>
+}
+
+function lastModifiedField(date: Date | undefined): { readonly modifiedAt?: number } {
+  if (date === undefined) {
+    return {}
+  }
+  return { modifiedAt: date.getTime() }
+}
+
+function toListEntry(object: S3ListedObject): S3ListEntry | undefined {
+  if (object.Key === undefined) {
+    return undefined
+  }
+  return {
+    key: object.Key,
+    version: object.ETag ?? "",
+    size: object.Size ?? 0,
+    ...lastModifiedField(object.LastModified),
+  }
+}
+
+async function readS3Body(body: S3ResponseBody | undefined): Promise<string | Uint8Array> {
+  if (body === undefined) {
+    return ""
+  }
+  if (typeof body.transformToByteArray === "function") {
+    return new Uint8Array(await body.transformToByteArray())
+  }
+  if (typeof body.transformToString === "function") {
+    return await body.transformToString()
+  }
+  return ""
+}
+
 /**
  * Adapt an AWS S3 client to the shard store's object operations. This module is
  * loaded lazily by {@link S3Backend}, so the SDK is only required when the S3
@@ -57,7 +101,6 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
     forcePathStyle: config.forcePathStyle,
     ...(config.endpoint === undefined ? {} : { endpoint: config.endpoint }),
   })
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: pagination maps optional S3 fields
   const listEntries = async (prefix: string): Promise<S3ListEntry[]> => {
     const entries: S3ListEntry[] = []
     let token: string | undefined
@@ -70,17 +113,10 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
         }),
       )
       for (const object of page.Contents ?? []) {
-        if (object.Key === undefined) {
-          continue
+        const entry = toListEntry(object)
+        if (entry !== undefined) {
+          entries.push(entry)
         }
-        entries.push({
-          key: object.Key,
-          version: object.ETag ?? "",
-          size: object.Size ?? 0,
-          ...(object.LastModified === undefined
-            ? {}
-            : { modifiedAt: object.LastModified.getTime() }),
-        })
       }
       token = page.NextContinuationToken
     } while (token !== undefined)
@@ -92,32 +128,16 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
     },
     listEntries,
 
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response body has several SDK shapes and not-found handling
     async getVersioned(key: string) {
       try {
         const object = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }))
-        const body = object.Body as
-          | {
-              transformToByteArray?: () => Promise<Uint8Array>
-              transformToString?: () => Promise<string>
-            }
-          | undefined
-        const content =
-          body === undefined
-            ? ""
-            : typeof body.transformToByteArray === "function"
-              ? new Uint8Array(await body.transformToByteArray())
-              : typeof body.transformToString === "function"
-                ? await body.transformToString()
-                : ""
+        const content = await readS3Body(object.Body as S3ResponseBody | undefined)
         // The raw token, like `head`: reading a shard must not depend on the token being
         // usable in a conditional write. The write path refuses an unusable one.
         return {
           content,
           version: object.ETag ?? "",
-          ...(object.LastModified === undefined
-            ? {}
-            : { modifiedAt: object.LastModified.getTime() }),
+          ...lastModifiedField(object.LastModified),
         }
       } catch (error) {
         if (isS3NotFound(error)) {
@@ -137,9 +157,7 @@ export function createAwsS3Operations(config: AwsS3Config): S3Operations {
         return {
           version: object.ETag ?? "",
           size: object.ContentLength ?? 0,
-          ...(object.LastModified === undefined
-            ? {}
-            : { modifiedAt: object.LastModified.getTime() }),
+          ...lastModifiedField(object.LastModified),
         }
       } catch (error) {
         if (isS3NotFound(error)) {

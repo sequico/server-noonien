@@ -487,6 +487,47 @@ function findOrphanRelations(ops: readonly Operation[], present: ReadonlySet<str
     .sort()
 }
 
+/** The parsed lines of a shard repair: valid operations, raw line index and bad lines. */
+interface RepairLines {
+  readonly valid: Operation[]
+  readonly linesByOpId: Map<string, { line: number; raw: string }[]>
+  readonly bad: { line: number; raw: string }[]
+}
+
+/** Parse one non-empty shard line as an operation, or undefined when invalid. */
+function parseRepairLine(trimmed: string): Operation | undefined {
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    const result = OperationSchema.safeParse(parsed)
+    return result.success ? result.data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Split a shard's text into valid operations, per-id raw lines and quarantinable lines. */
+function parseRepairLines(text: string): RepairLines {
+  const valid: Operation[] = []
+  const linesByOpId = new Map<string, { line: number; raw: string }[]>()
+  const bad: { line: number; raw: string }[] = []
+  for (const [index, raw] of text.split("\n").entries()) {
+    const trimmed = raw.trim()
+    if (trimmed === "") {
+      continue
+    }
+    const parsed = parseRepairLine(trimmed)
+    if (parsed === undefined) {
+      bad.push({ line: index + 1, raw })
+      continue
+    }
+    valid.push(parsed)
+    const entries = linesByOpId.get(parsed.id) ?? []
+    entries.push({ line: index + 1, raw })
+    linesByOpId.set(parsed.id, entries)
+  }
+  return { valid, linesByOpId, bad }
+}
+
 /**
  * The per-node operation log. Each node writes only its own `<node>.jsonl`
  * shard; reads merge every shard the backend exposes. The per-node sequence
@@ -825,33 +866,42 @@ export class ShardLog implements OperationLog {
    * both land, instead of writing two operations on one sequence that no peer would
    * ever receive.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: append wraps direct v2 writes in an implicit retrying transaction
   async append(drafts: readonly OperationDraft[]): Promise<void> {
     if (drafts.length === 0) {
       return
     }
     if (this.stagedTransaction === undefined) {
-      // Every v2-authored write is one closed transaction; only legacy/v1
-      // operations arriving from another shard stay untagged.
-      for (let attempt = 1; attempt <= MAX_APPEND_ATTEMPTS; attempt += 1) {
-        const txId = randomUUID()
-        await this.beginTransaction(txId)
-        try {
-          await this.append(drafts)
-          await this.commitTransaction({ txId })
-          return
-        } catch (error) {
-          this.abortTransaction()
-          if (!(error instanceof ShardChangedError)) {
-            throw error
-          }
-          if (attempt === MAX_APPEND_ATTEMPTS) {
-            throw shardContended(this.shardName)
-          }
-        }
-      }
+      await this.appendInTransaction(drafts)
       return
     }
+    this.stageDrafts(drafts)
+  }
+
+  /** Wrap direct v2 writes in an implicit retrying transaction. */
+  private async appendInTransaction(drafts: readonly OperationDraft[]): Promise<void> {
+    // Every v2-authored write is one closed transaction; only legacy/v1
+    // operations arriving from another shard stay untagged.
+    for (let attempt = 1; attempt <= MAX_APPEND_ATTEMPTS; attempt += 1) {
+      const txId = randomUUID()
+      await this.beginTransaction(txId)
+      try {
+        await this.append(drafts)
+        await this.commitTransaction({ txId })
+        return
+      } catch (error) {
+        this.abortTransaction()
+        if (!(error instanceof ShardChangedError)) {
+          throw error
+        }
+        if (attempt === MAX_APPEND_ATTEMPTS) {
+          throw shardContended(this.shardName)
+        }
+      }
+    }
+  }
+
+  /** Stamp drafts into the staged transaction without writing them yet. */
+  private stageDrafts(drafts: readonly OperationDraft[]): void {
     const staged = this.stagedTransaction
     if (staged === undefined) {
       throw new Error("transaction staging was cleared before append")
@@ -1179,69 +1229,10 @@ export class ShardLog implements OperationLog {
    * F12 repair: quarantine corrupt lines verbatim, rewrite the shard cleanly with
    * a fresh compaction generation and high-water sequence. Returns what was found.
    */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: repair quarantines lines, rewrites the shard and reports every finding
   async repair(quarantineKey: string): Promise<ShardRepairReport> {
     for (let attempt = 0; attempt < COMPACT_ATTEMPTS; attempt += 1) {
       try {
-        const text = await this.backend.read(this.shardName)
-        if (text === undefined) {
-          return { rewritten: false, quarantined: 0, lines: [] }
-        }
-        const lines = text.split("\n")
-        const valid: Operation[] = []
-        const linesByOpId = new Map<string, { line: number; raw: string }[]>()
-        const bad: { line: number; raw: string }[] = []
-        for (const [index, raw] of lines.entries()) {
-          const trimmed = raw.trim()
-          if (trimmed === "") {
-            continue
-          }
-          try {
-            const parsed: unknown = JSON.parse(trimmed)
-            const result = OperationSchema.safeParse(parsed)
-            if (result.success) {
-              valid.push(result.data)
-              const entries = linesByOpId.get(result.data.id) ?? []
-              entries.push({ line: index + 1, raw })
-              linesByOpId.set(result.data.id, entries)
-              continue
-            }
-          } catch {
-            // fall through to quarantine
-          }
-          bad.push({ line: index + 1, raw })
-        }
-        const incomplete = incompleteTransactionGroups(valid)
-        const discardedIds = new Set(incomplete.flatMap((group) => group.ops.map((op) => op.id)))
-        const discarded = [...discardedIds]
-          .flatMap((id) => linesByOpId.get(id) ?? [])
-          .sort((left, right) => left.line - right.line)
-        if (bad.length === 0 && discarded.length === 0) {
-          return { rewritten: false, quarantined: 0, lines: [] }
-        }
-        const quarantineLines = [...bad, ...discarded].sort((a, b) => a.line - b.line)
-        const quarantineContent = `${quarantineLines
-          .map((entry) => `${entry.line}\t${entry.raw}`)
-          .join("\n")}\n`
-        await writeObjectBytes(
-          this.backend,
-          quarantineKey,
-          new TextEncoder().encode(quarantineContent),
-        )
-        const kept = reconcileTransactionTags(valid.filter((op) => !discardedIds.has(op.id)))
-        const seq = this.nextSequenceFor(valid)
-        const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(kept) + 1 }, seq)
-        const rewritten = [...kept, meta].sort(compareOperations)
-        await this.backend.replace(this.shardName, encodeOperations(rewritten), text)
-        this.invalidateReadCache(true)
-        return {
-          rewritten: true,
-          quarantined: quarantineLines.length,
-          lines: quarantineLines.map((entry) => ({
-            line: entry.line,
-            excerpt: entry.raw.slice(0, 120),
-          })),
-        }
+        return await this.repairOnce(quarantineKey)
       } catch (error) {
         if (!(error instanceof ShardChangedError)) {
           throw error
@@ -1250,6 +1241,42 @@ export class ShardLog implements OperationLog {
       }
     }
     throw compactionContended(this.shardName)
+  }
+
+  /** One repair attempt: quarantine findings, rewrite the shard and report them. */
+  private async repairOnce(quarantineKey: string): Promise<ShardRepairReport> {
+    const text = await this.backend.read(this.shardName)
+    if (text === undefined) {
+      return { rewritten: false, quarantined: 0, lines: [] }
+    }
+    const { valid, linesByOpId, bad } = parseRepairLines(text)
+    const incomplete = incompleteTransactionGroups(valid)
+    const discardedIds = new Set(incomplete.flatMap((group) => group.ops.map((op) => op.id)))
+    const discarded = [...discardedIds]
+      .flatMap((id) => linesByOpId.get(id) ?? [])
+      .sort((left, right) => left.line - right.line)
+    if (bad.length === 0 && discarded.length === 0) {
+      return { rewritten: false, quarantined: 0, lines: [] }
+    }
+    const quarantineLines = [...bad, ...discarded].sort((a, b) => a.line - b.line)
+    const quarantineContent = `${quarantineLines
+      .map((entry) => `${entry.line}\t${entry.raw}`)
+      .join("\n")}\n`
+    await writeObjectBytes(this.backend, quarantineKey, new TextEncoder().encode(quarantineContent))
+    const kept = reconcileTransactionTags(valid.filter((op) => !discardedIds.has(op.id)))
+    const seq = this.nextSequenceFor(valid)
+    const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(kept) + 1 }, seq)
+    const rewritten = [...kept, meta].sort(compareOperations)
+    await this.backend.replace(this.shardName, encodeOperations(rewritten), text)
+    this.invalidateReadCache(true)
+    return {
+      rewritten: true,
+      quarantined: quarantineLines.length,
+      lines: quarantineLines.map((entry) => ({
+        line: entry.line,
+        excerpt: entry.raw.slice(0, 120),
+      })),
+    }
   }
 
   /**

@@ -267,6 +267,82 @@ export function resealObjectText(
   return { text: sealText(nextKey, openText(oldKey, raw, context), context), changed: true }
 }
 
+async function resealShard(
+  raw: SyncBackend,
+  oldKey: SealingKey,
+  nextKey: SealingKey,
+  shard: string,
+  context: string,
+): Promise<boolean> {
+  const rawText = await raw.read(shard)
+  if (rawText === undefined) {
+    return false
+  }
+  const kid = sealedShardKid(rawText)
+  if (kid === nextKey.kid) {
+    return false
+  }
+  let plain: string
+  if (kid === undefined) {
+    plain = rawText
+  } else if (kid === oldKey.kid) {
+    plain = openShardText(oldKey, rawText, context)
+  } else {
+    throw new Error(
+      `sealed shard uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(oldKey.kid)}; wrong key`,
+    )
+  }
+  await raw.replace(shard, sealShardText(nextKey, plain, context), rawText)
+  return true
+}
+
+async function resealObject(
+  raw: SyncBackend,
+  oldKey: SealingKey,
+  nextKey: SealingKey,
+  key: string,
+  context: string,
+): Promise<boolean> {
+  const object = await raw.getObject(key)
+  if (object === undefined) {
+    return false
+  }
+  const rawBytes = Buffer.from(object.bytes)
+  const kid = sealedObjectKid(rawBytes)
+  if (kid === nextKey.kid) {
+    return false
+  }
+  let plain: Buffer
+  if (kid === undefined) {
+    plain = rawBytes
+  } else if (kid === oldKey.kid) {
+    plain = openBytes(oldKey, rawBytes, context)
+  } else {
+    throw new Error(
+      `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(oldKey.kid)}; wrong key`,
+    )
+  }
+  const sealed = sealBytes(nextKey, plain, context)
+  await raw.putObject(key, new Uint8Array(sealed), object.token)
+  return true
+}
+
+async function sealableObjects(raw: SyncBackend): Promise<Map<string, ObjectInfo>> {
+  const candidates = new Map<string, ObjectInfo>()
+  for (const prefix of LAYOUT_PREFIXES) {
+    for (const info of await raw.listObjects(`${prefix}/`)) {
+      if (!info.key.endsWith(".jsonl")) {
+        candidates.set(info.key, info)
+      }
+    }
+  }
+  const keep = await raw.statObject(".keep")
+  if (keep !== undefined) {
+    candidates.set(".keep", { ...keep, key: ".keep" })
+  }
+  return candidates
+}
+
 /** A SyncBackend wrapper that seals shards and object bytes at rest (F13). */
 export class SealedBackend implements SyncBackend {
   readonly kind: SyncBackend["kind"]
@@ -396,69 +472,21 @@ export class SealedBackend implements SyncBackend {
   }
 
   /** Re-seal every shard and object under this backend's scope with a new key. */
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: reseal walks shards and objects through both key generations
   async reseal(next: SealingKey): Promise<{ readonly shards: number; readonly objects: number }> {
     let shards = 0
-    let objects = 0
     for (const shard of await this.raw.list()) {
-      const rawText = await this.raw.read(shard)
-      if (rawText === undefined) {
-        continue
-      }
-      const kid = sealedShardKid(rawText)
-      if (kid === next.kid) {
-        continue
-      }
       const context = this.context(shard)
-      let plain: string
-      if (kid === undefined) {
-        plain = rawText
-      } else if (kid === this.key.kid) {
-        plain = openShardText(this.key, rawText, context)
-      } else {
-        throw new Error(
-          `sealed shard uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
-        )
-      }
-      await this.raw.replace(shard, sealShardText(next, plain, context), rawText)
-      shards += 1
-    }
-    const candidates = new Map<string, ObjectInfo>()
-    for (const prefix of LAYOUT_PREFIXES) {
-      for (const info of await this.raw.listObjects(`${prefix}/`)) {
-        if (!info.key.endsWith(".jsonl")) {
-          candidates.set(info.key, info)
-        }
+      if (await resealShard(this.raw, this.key, next, shard, context)) {
+        shards += 1
       }
     }
-    const keep = await this.raw.statObject(".keep")
-    if (keep !== undefined) {
-      candidates.set(".keep", { ...keep, key: ".keep" })
-    }
+    let objects = 0
+    const candidates = await sealableObjects(this.raw)
     for (const info of candidates.values()) {
-      const object = await this.raw.getObject(info.key)
-      if (object === undefined) {
-        continue
-      }
-      const rawBytes = Buffer.from(object.bytes)
-      const kid = sealedObjectKid(rawBytes)
-      if (kid === next.kid) {
-        continue
-      }
       const context = this.context(info.key)
-      let plain: Buffer
-      if (kid === undefined) {
-        plain = rawBytes
-      } else if (kid === this.key.kid) {
-        plain = openBytes(this.key, rawBytes, context)
-      } else {
-        throw new Error(
-          `sealed object uses key id ${JSON.stringify(kid)} but the configured key is ${JSON.stringify(this.key.kid)}; wrong key`,
-        )
+      if (await resealObject(this.raw, this.key, next, info.key, context)) {
+        objects += 1
       }
-      const sealed = sealBytes(next, plain, context)
-      await this.raw.putObject(info.key, new Uint8Array(sealed), object.token)
-      objects += 1
     }
     return { shards, objects }
   }

@@ -80,6 +80,54 @@ function versionedBytes(object: VersionedObject): Uint8Array {
     : new Uint8Array(object.content)
 }
 
+/** One listed object's store-relative info, or `undefined` when outside the key prefix. */
+function entryObjectInfo(entry: S3ListEntry, prefix: string): ObjectInfo | undefined {
+  if (!entry.key.startsWith(prefix)) {
+    return undefined
+  }
+  return {
+    key: entry.key.slice(prefix.length),
+    token: entry.version,
+    size: entry.size,
+    modifiedAt: entry.modifiedAt ?? 0,
+  }
+}
+
+function entriesToObjectInfos(entries: readonly S3ListEntry[], prefix: string): ObjectInfo[] {
+  const objects: ObjectInfo[] = []
+  for (const entry of entries) {
+    const info = entryObjectInfo(entry, prefix)
+    if (info !== undefined) {
+      objects.push(info)
+    }
+  }
+  return objects
+}
+
+async function keysToObjectInfos(
+  operations: S3Operations,
+  keys: readonly string[],
+  prefix: string,
+): Promise<ObjectInfo[]> {
+  const objects: ObjectInfo[] = []
+  for (const full of keys) {
+    if (!full.startsWith(prefix)) {
+      continue
+    }
+    const head = await operations.head(full)
+    if (head === undefined) {
+      continue
+    }
+    objects.push({
+      key: full.slice(prefix.length),
+      token: head.version,
+      size: head.size,
+      modifiedAt: head.modifiedAt ?? 0,
+    })
+  }
+  return objects
+}
+
 /** Connection settings for an S3-compatible object store. */
 export interface AwsS3Config {
   readonly bucket: string
@@ -182,41 +230,14 @@ export class S3Backend implements SyncBackend {
     }
   }
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: listing handles metadata and HEAD fallback paths
   async listObjects(prefix: string): Promise<ObjectInfo[]> {
     assertObjectPrefix(prefix)
     const operations = await this.operations()
-    const objects: ObjectInfo[] = []
-    if (operations.listEntries !== undefined) {
-      for (const entry of await operations.listEntries(this.prefix + prefix)) {
-        if (!entry.key.startsWith(this.prefix)) {
-          continue
-        }
-        objects.push({
-          key: entry.key.slice(this.prefix.length),
-          token: entry.version,
-          size: entry.size,
-          modifiedAt: entry.modifiedAt ?? 0,
-        })
-      }
-    } else {
-      const keys = await operations.list(this.prefix + prefix)
-      for (const full of keys) {
-        if (!full.startsWith(this.prefix)) {
-          continue
-        }
-        const head = await operations.head(full)
-        if (head === undefined) {
-          continue
-        }
-        objects.push({
-          key: full.slice(this.prefix.length),
-          token: head.version,
-          size: head.size,
-          modifiedAt: head.modifiedAt ?? 0,
-        })
-      }
-    }
+    const fullPrefix = this.prefix + prefix
+    const objects =
+      operations.listEntries !== undefined
+        ? entriesToObjectInfos(await operations.listEntries(fullPrefix), this.prefix)
+        : await keysToObjectInfos(operations, await operations.list(fullPrefix), this.prefix)
     objects.sort((left, right) => compareStrings(left.key, right.key))
     return objects
   }

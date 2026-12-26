@@ -21,7 +21,7 @@ import {
   SNAPSHOTS_CAPABILITY,
 } from "./protocol.js"
 import type { ReplicaStore } from "./replica.js"
-import { type PeerTransport, UnreachableError } from "./transport.js"
+import { type FetchedSnapshot, type PeerTransport, UnreachableError } from "./transport.js"
 import type { PeerEntry, ShardState } from "./types.js"
 
 export interface SyncResult {
@@ -301,105 +301,164 @@ async function reconcile(input: ReconcileInput): Promise<Exchange> {
   return { pulled, pushed }
 }
 
-/** Reconcile one node's shard: push the own shard, replace/pull a stale replica. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: reconciliation handles snapshot, digest and incremental paths
-async function reconcileNode(input: ReconcileInput, node: string): Promise<Exchange> {
-  const { replica, transport } = input
-  const local = input.local.get(node) ?? { maxSeq: -1, generation: 0 }
-  const remote = input.remote.get(node) ?? { maxSeq: -1, generation: 0 }
-  if (isOwnShardNode(replica.ownNode, node)) {
-    // A peer whose replica is a superseded generation must replace the whole shard,
-    // which it does on its own round: pushing the delta instead would deliver the
-    // `shard.compact` metadata, advance the peer's generation, and leave the
-    // operations the compaction dropped sitting in its replica for good. A peer with
-    // no replica yet (`maxSeq < 0`) is never superseded — it must receive the shard,
-    // otherwise a fresh node could never catch up once this node has compacted.
-    if (!isSuperseded(local, remote) && remote.maxSeq < local.maxSeq) {
-      return { pulled: 0, pushed: await push(input, node, remote.maxSeq) }
-    }
-    if (remote.generation > local.generation) {
-      // A peer holds a newer compaction generation of one of this node's own shards:
-      // adopt its exact compacted content (preserving local operations beyond its
-      // high-water mark) instead of appending it over pre-compaction operations.
-      const ops = await transport.opsAfter(node, -1, input.scope)
-      return { pulled: await replica.recoverCompacted(ops, node), pushed: 0 }
-    }
-    if (remote.maxSeq > local.maxSeq) {
-      // A peer holds more operations of this node's own shard: recover what it
-      // authored and lost, back into its own shard.
-      return {
-        pulled: await replica.recover(
-          await transport.opsAfter(node, local.maxSeq, input.scope),
-          node,
-        ),
-        pushed: 0,
-      }
-    }
-    return { pulled: 0, pushed: 0 }
-  }
-  const snapshotFor = async (
-    expectedGeneration: number,
-  ): Promise<Awaited<ReturnType<NonNullable<PeerTransport["snapshot"]>>> | undefined> => {
-    if (input.snapshots !== true || transport.snapshot === undefined) {
-      return undefined
-    }
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const snapshot = await transport.snapshot(node, input.scope)
-        if (snapshot.generation === expectedGeneration) {
-          return snapshot
-        }
-      } catch {
-        // A generation that moved mid-transfer restarts once, then the paged path applies.
-      }
-    }
+async function snapshotFor(
+  input: ReconcileInput,
+  node: string,
+  expectedGeneration: number,
+): Promise<FetchedSnapshot | undefined> {
+  const transport = input.transport
+  if (input.snapshots !== true || transport.snapshot === undefined) {
     return undefined
   }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const snapshot = await transport.snapshot(node, input.scope)
+      if (snapshot.generation === expectedGeneration) {
+        return snapshot
+      }
+    } catch {
+      // A generation that moved mid-transfer restarts once, then the paged path applies.
+    }
+  }
+  return undefined
+}
+
+async function reconcileOwnShard(
+  input: ReconcileInput,
+  node: string,
+  local: ShardState,
+  remote: ShardState,
+): Promise<Exchange> {
+  const { replica, transport } = input
+  // A peer whose replica is a superseded generation must replace the whole shard,
+  // which it does on its own round: pushing the delta instead would deliver the
+  // `shard.compact` metadata, advance the peer's generation, and leave the
+  // operations the compaction dropped sitting in its replica for good. A peer with
+  // no replica yet (`maxSeq < 0`) is never superseded — it must receive the shard,
+  // otherwise a fresh node could never catch up once this node has compacted.
+  if (!isSuperseded(local, remote) && remote.maxSeq < local.maxSeq) {
+    return { pulled: 0, pushed: await push(input, node, remote.maxSeq) }
+  }
+  if (remote.generation > local.generation) {
+    // A peer holds a newer compaction generation of one of this node's own shards:
+    // adopt its exact compacted content (preserving local operations beyond its
+    // high-water mark) instead of appending it over pre-compaction operations.
+    const ops = await transport.opsAfter(node, -1, input.scope)
+    return { pulled: await replica.recoverCompacted(ops, node), pushed: 0 }
+  }
+  if (remote.maxSeq > local.maxSeq) {
+    // A peer holds more operations of this node's own shard: recover what it
+    // authored and lost, back into its own shard.
+    return {
+      pulled: await replica.recover(
+        await transport.opsAfter(node, local.maxSeq, input.scope),
+        node,
+      ),
+      pushed: 0,
+    }
+  }
+  return { pulled: 0, pushed: 0 }
+}
+
+interface ReplacementPolicy {
+  readonly replace: boolean
+  readonly replaceWholeShard: boolean
+}
+
+function replicaReplacementPolicy(
+  input: ReconcileInput,
+  node: string,
+  local: ShardState,
+  remote: ShardState,
+): ReplacementPolicy {
   // Replace a corrupt replica only from a peer that actually holds that shard with
   // operations: an absent shard would otherwise rewrite the corrupt copy to empty.
   const forceReplace =
     input.forceReplace?.has(node) === true && input.remote.has(node) && remote.maxSeq >= 0
   const generationAdvanced = remote.generation > local.generation
   const emptyReplica = local.maxSeq < 0 && remote.maxSeq >= 0
-  if (forceReplace || generationAdvanced || emptyReplica) {
-    // A corrupt replica (F12), a compacted generation, or a fresh replica prefers a
-    // verified exact snapshot when the peer serves one; otherwise the owner's shard
-    // replaces the replica whole.
-    let snapshot = await snapshotFor(remote.generation)
-    if (snapshot !== undefined) {
-      let tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
-      if (maxGeneration(tail) > snapshot.generation) {
-        // The owner compacted between our snapshot and tail read. Mixing the old
-        // snapshot with the newer-generation tail would retain compacted-away ops.
-        const newer = await snapshotFor(maxGeneration(tail))
-        if (newer !== undefined) {
-          snapshot = newer
-          tail = await transport.opsAfter(node, snapshot.maxSeq, input.scope)
-        }
-        if (maxGeneration(tail) > snapshot.generation) {
-          const ops = await transport.opsAfter(node, -1, input.scope)
-          return { pulled: await replica.replace(node, ops), pushed: 0 }
-        }
-      }
-      const replaced = await replica.replace(node, snapshot.ops)
-      const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
-      return { pulled: replaced + tailPulled, pushed: 0 }
+  return {
+    replace: forceReplace || generationAdvanced || emptyReplica,
+    replaceWholeShard: forceReplace || generationAdvanced,
+  }
+}
+
+async function pullSnapshotReplacement(
+  input: ReconcileInput,
+  node: string,
+  snapshot: FetchedSnapshot,
+): Promise<Exchange> {
+  const { replica, transport } = input
+  let current = snapshot
+  let tail = await transport.opsAfter(node, current.maxSeq, input.scope)
+  if (maxGeneration(tail) > current.generation) {
+    // The owner compacted between our snapshot and tail read. Mixing the old
+    // snapshot with the newer-generation tail would retain compacted-away ops.
+    const newer = await snapshotFor(input, node, maxGeneration(tail))
+    if (newer !== undefined) {
+      current = newer
+      tail = await transport.opsAfter(node, current.maxSeq, input.scope)
     }
-    if (forceReplace || generationAdvanced) {
+    if (maxGeneration(tail) > current.generation) {
       const ops = await transport.opsAfter(node, -1, input.scope)
       return { pulled: await replica.replace(node, ops), pushed: 0 }
     }
   }
-  if (remote.maxSeq > local.maxSeq) {
-    return {
-      pulled: await replica.receive(
-        node,
-        await transport.opsAfter(node, local.maxSeq, input.scope),
-      ),
-      pushed: 0,
+  const replaced = await replica.replace(node, current.ops)
+  const tailPulled = tail.length > 0 ? await replica.receive(node, tail) : 0
+  return { pulled: replaced + tailPulled, pushed: 0 }
+}
+
+async function pullIncrementalDelta(
+  input: ReconcileInput,
+  node: string,
+  local: ShardState,
+  remote: ShardState,
+): Promise<Exchange> {
+  if (remote.maxSeq <= local.maxSeq) {
+    return { pulled: 0, pushed: 0 }
+  }
+  return {
+    pulled: await input.replica.receive(
+      node,
+      await input.transport.opsAfter(node, local.maxSeq, input.scope),
+    ),
+    pushed: 0,
+  }
+}
+
+async function reconcileRemoteShard(
+  input: ReconcileInput,
+  node: string,
+  local: ShardState,
+  remote: ShardState,
+): Promise<Exchange> {
+  const { replica, transport } = input
+  const policy = replicaReplacementPolicy(input, node, local, remote)
+  if (policy.replace) {
+    // A corrupt replica (F12), a compacted generation, or a fresh replica prefers a
+    // verified exact snapshot when the peer serves one; otherwise the owner's shard
+    // replaces the replica whole.
+    const snapshot = await snapshotFor(input, node, remote.generation)
+    if (snapshot !== undefined) {
+      return pullSnapshotReplacement(input, node, snapshot)
+    }
+    if (policy.replaceWholeShard) {
+      const ops = await transport.opsAfter(node, -1, input.scope)
+      return { pulled: await replica.replace(node, ops), pushed: 0 }
     }
   }
-  return { pulled: 0, pushed: 0 }
+  return pullIncrementalDelta(input, node, local, remote)
+}
+
+/** Reconcile one node's shard: push the own shard, replace/pull a stale replica. */
+async function reconcileNode(input: ReconcileInput, node: string): Promise<Exchange> {
+  const local = input.local.get(node) ?? { maxSeq: -1, generation: 0 }
+  const remote = input.remote.get(node) ?? { maxSeq: -1, generation: 0 }
+  if (isOwnShardNode(input.replica.ownNode, node)) {
+    return reconcileOwnShard(input, node, local, remote)
+  }
+  return reconcileRemoteShard(input, node, local, remote)
 }
 
 async function push(input: ReconcileInput, node: string, afterSeq: number): Promise<number> {

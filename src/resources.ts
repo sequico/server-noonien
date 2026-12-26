@@ -5,10 +5,12 @@
 import type { McpServer, ReadResourceResult } from "@modelcontextprotocol/server"
 import { ResourceTemplate } from "@modelcontextprotocol/server"
 import { BlobStore, blobLimitsFromEnv } from "./blobs.js"
-import type { MemoryGraph } from "./graph/graph.js"
+import type { MetadataView, ObservationMetadataView } from "./graph/fold.js"
+import type { ChangesOptions, MemoryGraph } from "./graph/graph.js"
 import { compareOperations, type Operation, observationContentKey } from "./graph/operations.js"
 import { visibleOperations } from "./graph/purge.js"
 import { operationsAtCut } from "./graph/transactions.js"
+import type { KnowledgeGraph } from "./graph/types.js"
 import { GUIDE_MARKDOWN } from "./guide.js"
 import { healthFor } from "./health.js"
 import { isIsoTimestamp } from "./iso.js"
@@ -396,6 +398,133 @@ export function installResourceDispatcher(server: McpServer, dispatcher: Resourc
   })
 }
 
+function observationMetadataEntry(
+  entityName: string,
+  observations: readonly string[],
+  byContent: ReadonlyMap<string, ObservationMetadataView> | undefined,
+  versions: ReturnType<MemoryGraph["graphVersionsOfOperations"]>,
+  actors: ReturnType<typeof collectGraphActors>,
+): Record<string, unknown> {
+  const entry = nullProtoRecord<unknown>()
+  for (const content of observations) {
+    const fields = (byContent?.get(content) ?? {}) as Record<string, unknown>
+    const version = versions.observations.get(observationContentKey(entityName, content))
+    const actor = Object.hasOwn(actors.observations, entityName)
+      ? actors.observations[entityName]?.[content]
+      : undefined
+    entry[content] = {
+      ...fields,
+      ...(version === undefined ? {} : { version }),
+      ...(actor === undefined ? {} : { actor }),
+    }
+  }
+  return entry
+}
+
+function collectObservationMetadata(
+  graphValue: KnowledgeGraph,
+  metadata: MetadataView,
+  versions: ReturnType<MemoryGraph["graphVersionsOfOperations"]>,
+  actors: ReturnType<typeof collectGraphActors>,
+): Record<string, Record<string, unknown>> {
+  const plain = nullProtoRecord<Record<string, unknown>>()
+  for (const entity of graphValue.entities) {
+    const byContent = metadata.observations.get(entity.name)
+    plain[entity.name] = observationMetadataEntry(
+      entity.name,
+      entity.observations,
+      byContent,
+      versions,
+      actors,
+    )
+  }
+  return plain
+}
+
+async function metadataResourceBody(
+  graph: MemoryGraph,
+  graphValue: KnowledgeGraph,
+  metadata: MetadataView,
+  asOf: unknown,
+  includeVersions: boolean,
+): Promise<unknown> {
+  const rawOps = await graph.readOperations()
+  const cutMs = typeof asOf === "string" ? Date.parse(asOf) : undefined
+  const visible = visibleOperations(rawOps).visible
+  const visibleOps = cutMs === undefined ? visible : operationsAtCut(visible, cutMs)
+  const versions = graph.graphVersionsOfOperations(visibleOps)
+  const actors = collectGraphActors(visibleOps)
+  const plain = collectObservationMetadata(graphValue, metadata, versions, actors)
+  return {
+    ...graphValue,
+    metadata: plain,
+    ...(includeVersions
+      ? {
+          versions: {
+            entities: Object.fromEntries(versions.entities),
+            observations: Object.fromEntries(versions.observations),
+            relations: Object.fromEntries(versions.relations),
+          },
+          actors: {
+            entities: actors.entities,
+            observations: actors.observations,
+          },
+        }
+      : {}),
+  }
+}
+
+function stringQueryValue(query: QueryParams, key: string): string | undefined {
+  const value = query[key]
+  return typeof value === "string" ? value : undefined
+}
+
+function numberQueryValue(query: QueryParams, key: string): number | undefined {
+  const value = query[key]
+  return typeof value === "number" ? value : undefined
+}
+
+function changesOptions(query: QueryParams): ChangesOptions {
+  const options: {
+    until?: Date
+    entity?: string
+    entityType?: string
+    relation?: string
+    node?: string
+    limit?: number
+    offset?: number
+  } = {}
+  const until = stringQueryValue(query, "until")
+  if (until !== undefined) {
+    options.until = new Date(until)
+  }
+  const entity = stringQueryValue(query, "entity")
+  if (entity !== undefined) {
+    options.entity = entity
+  }
+  const entityType = stringQueryValue(query, "entityType")
+  if (entityType !== undefined) {
+    options.entityType = entityType
+  }
+  const relation = stringQueryValue(query, "relation")
+  if (relation !== undefined) {
+    options.relation = relation
+  }
+  const node = stringQueryValue(query, "node")
+  if (node !== undefined) {
+    options.node = node
+  }
+  const limit = numberQueryValue(query, "limit")
+  if (limit !== undefined) {
+    options.limit = limit
+  }
+  const offset = numberQueryValue(query, "offset")
+  if (offset !== undefined) {
+    options.offset = offset
+  }
+  return options
+}
+
 /** Build the v2 dispatch table over a graph (extended by later phases). */
 export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher {
   const dispatcher = new ResourceDispatcher()
@@ -414,57 +543,20 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
         attachments: booleanParameter("attachments", raw.get("attachments")),
       }
     },
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: graph read composes as-of, metadata and attachments options
     async read({ uri, query }) {
       const asOf = query["asOf"]
       const { graph: graphValue, metadata } = await graph.graphWithMetadata(
         typeof asOf === "string" ? new Date(asOf) : undefined,
       )
       if (query["meta"] === true || query["attachments"] === true) {
-        const rawOps = await graph.readOperations()
-        const cutMs = typeof asOf === "string" ? Date.parse(asOf) : undefined
-        const visible = visibleOperations(rawOps).visible
-        const visibleOps = cutMs === undefined ? visible : operationsAtCut(visible, cutMs)
-        const versions = graph.graphVersionsOfOperations(visibleOps)
-        const actors = collectGraphActors(visibleOps)
-        const observationVersion = (name: string, content: string): string | undefined =>
-          versions.observations.get(observationContentKey(name, content))
-        const plain = nullProtoRecord<Record<string, unknown>>()
-        for (const entity of graphValue.entities) {
-          const byContent = metadata.observations.get(entity.name)
-          const entry = nullProtoRecord<unknown>()
-          for (const content of entity.observations) {
-            const fields = (byContent?.get(content) ?? {}) as Record<string, unknown>
-            const version = observationVersion(entity.name, content)
-            const actor = Object.hasOwn(actors.observations, entity.name)
-              ? actors.observations[entity.name]?.[content]
-              : undefined
-            entry[content] = {
-              ...fields,
-              ...(version === undefined ? {} : { version }),
-              ...(actor === undefined ? {} : { actor }),
-            }
-          }
-          plain[entity.name] = entry
-        }
-        const metaBody = {
-          ...graphValue,
-          metadata: plain,
-          ...(query["meta"] === true
-            ? {
-                versions: {
-                  entities: Object.fromEntries(versions.entities),
-                  observations: Object.fromEntries(versions.observations),
-                  relations: Object.fromEntries(versions.relations),
-                },
-                actors: {
-                  entities: actors.entities,
-                  observations: actors.observations,
-                },
-              }
-            : {}),
-        }
-        return jsonResource(uri, metaBody)
+        const body = await metadataResourceBody(
+          graph,
+          graphValue,
+          metadata,
+          asOf,
+          query["meta"] === true,
+        )
+        return jsonResource(uri, body)
       }
       return jsonResource(uri, graphValue)
     },
@@ -516,19 +608,12 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
     limit: integerParameter("limit", raw.get("limit"), 1),
     offset: integerParameter("offset", raw.get("offset"), 0),
   })
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: changes resource maps each filter parameter to the changes query
   const readChanges = async ({ uri, query }: ResourceReadInput): Promise<ReadResourceResult> => {
     const since = query["since"]
-    const until = query["until"]
-    const value = await graph.changes(typeof since === "string" ? new Date(since) : undefined, {
-      ...(typeof until === "string" ? { until: new Date(until) } : {}),
-      ...(typeof query["entity"] === "string" ? { entity: query["entity"] } : {}),
-      ...(typeof query["entityType"] === "string" ? { entityType: query["entityType"] } : {}),
-      ...(typeof query["relation"] === "string" ? { relation: query["relation"] } : {}),
-      ...(typeof query["node"] === "string" ? { node: query["node"] } : {}),
-      ...(typeof query["limit"] === "number" ? { limit: query["limit"] } : {}),
-      ...(typeof query["offset"] === "number" ? { offset: query["offset"] } : {}),
-    })
+    const value = await graph.changes(
+      typeof since === "string" ? new Date(since) : undefined,
+      changesOptions(query),
+    )
     return jsonResource(uri, value)
   }
   dispatcher.add({

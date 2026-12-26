@@ -156,6 +156,57 @@ function messageId(message: WireMessage): string | undefined {
   return undefined
 }
 
+function handleListenRequest(
+  message: unknown,
+  registry: SubscriptionRegistry,
+  inner: Transport,
+): boolean {
+  if (!isJSONRPCRequest(message)) {
+    return true
+  }
+  const request = message as unknown as WireMessage
+  if (request["method"] !== "subscriptions/listen") {
+    return true
+  }
+  const id = messageId(request)
+  const rawId = request["id"]
+  const responseId = typeof rawId === "string" || typeof rawId === "number" ? rawId : id
+  const subscriptions = listenSubscriptions(request)
+  if (id === undefined || subscriptions === undefined) {
+    return true
+  }
+  try {
+    registry.addModernStream(id, subscriptions)
+    return true
+  } catch (error) {
+    void inner
+      .send({
+        jsonrpc: "2.0",
+        id: responseId,
+        error: {
+          code: -32602,
+          message: describe(error),
+        },
+      })
+      .catch(() => undefined)
+    return false
+  }
+}
+
+function handleCancelledNotification(message: unknown, registry: SubscriptionRegistry): void {
+  if (!isJSONRPCNotification(message)) {
+    return
+  }
+  const notification = message as unknown as WireMessage
+  if (notification["method"] !== "notifications/cancelled") {
+    return
+  }
+  const params = notification["params"] as { requestId?: unknown } | undefined
+  if (params?.requestId !== undefined) {
+    registry.removeModernStream(String(params.requestId))
+  }
+}
+
 /**
  * Wrap a transport so the serving layer validates `subscriptions/listen`
  * filters before the SDK acknowledges them and tracks each active stream's
@@ -176,43 +227,11 @@ export function wrapTransportForSubscriptions(
     }
   }
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: inbound bridge routes listen subscriptions, unlisten and errors
   const inbound = (message: unknown): void => {
-    if (isJSONRPCRequest(message)) {
-      const request = message as unknown as WireMessage
-      if (request["method"] === "subscriptions/listen") {
-        const id = messageId(request)
-        const rawId = request["id"]
-        const responseId = typeof rawId === "string" || typeof rawId === "number" ? rawId : id
-        const subscriptions = listenSubscriptions(request)
-        if (id !== undefined && subscriptions !== undefined) {
-          try {
-            registry.addModernStream(id, subscriptions)
-          } catch (error) {
-            void inner
-              .send({
-                jsonrpc: "2.0",
-                id: responseId,
-                error: {
-                  code: -32602,
-                  message: describe(error),
-                },
-              })
-              .catch(() => undefined)
-            return
-          }
-        }
-      }
+    if (!handleListenRequest(message, registry, inner)) {
+      return
     }
-    if (isJSONRPCNotification(message)) {
-      const notification = message as unknown as WireMessage
-      if (notification["method"] === "notifications/cancelled") {
-        const params = notification["params"] as { requestId?: unknown } | undefined
-        if (params?.requestId !== undefined) {
-          removeStream(String(params.requestId))
-        }
-      }
-    }
+    handleCancelledNotification(message, registry)
     messageHandler?.(message as Parameters<NonNullable<Transport["onmessage"]>>[0])
   }
 

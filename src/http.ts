@@ -266,6 +266,10 @@ function sendJsonError(
   sendJsonResponse(response, status, { error }, headers)
 }
 
+function asNodeRequest(request: IncomingMessage): NodeIncomingMessageLike {
+  return request as unknown as NodeIncomingMessageLike
+}
+
 async function authenticate(
   request: IncomingMessage,
   authConfig: AuthConfig,
@@ -364,7 +368,30 @@ async function jsonRpcRequestIds(web: Request): Promise<(string | number)[]> {
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: encoding negotiation parses quality values and wildcards
+function encodingQuality(params: readonly string[]): number {
+  let quality = 1
+  for (const param of params) {
+    const [key, value] = param.split("=")
+    if (key?.trim() === "q") {
+      const parsed = Number((value ?? "").trim())
+      quality = Number.isFinite(parsed) ? parsed : 0
+    }
+  }
+  return quality
+}
+
+function classifyEncoding(
+  part: string,
+  encoding: string,
+): { readonly kind: "explicit" | "wildcard"; readonly quality: number } | undefined {
+  const [rawName, ...params] = part.trim().toLowerCase().split(";")
+  const name = rawName?.trim()
+  if (name !== encoding && name !== "*") {
+    return undefined
+  }
+  return { kind: name === encoding ? "explicit" : "wildcard", quality: encodingQuality(params) }
+}
+
 function acceptsEncoding(header: string | undefined, encoding: string): boolean {
   if (header === undefined) {
     return false
@@ -372,23 +399,14 @@ function acceptsEncoding(header: string | undefined, encoding: string): boolean 
   let explicit: number | undefined
   let wildcard: number | undefined
   for (const part of header.split(",")) {
-    const [rawName, ...params] = part.trim().toLowerCase().split(";")
-    const name = rawName?.trim()
-    if (name !== encoding && name !== "*") {
+    const classified = classifyEncoding(part, encoding)
+    if (classified === undefined) {
       continue
     }
-    let quality = 1
-    for (const param of params) {
-      const [key, value] = param.split("=")
-      if (key?.trim() === "q") {
-        const parsed = Number((value ?? "").trim())
-        quality = Number.isFinite(parsed) ? parsed : 0
-      }
-    }
-    if (name === encoding) {
-      explicit = Math.max(explicit ?? -1, quality)
+    if (classified.kind === "explicit") {
+      explicit = Math.max(explicit ?? -1, classified.quality)
     } else {
-      wildcard = Math.max(wildcard ?? -1, quality)
+      wildcard = Math.max(wildcard ?? -1, classified.quality)
     }
   }
   return (explicit ?? wildcard ?? 0) > 0
@@ -417,106 +435,104 @@ function copyWebHeaders(
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: response send negotiates JSON compression, streaming and plain bodies
-async function sendWebResponse(
+function negotiatedEncoding(acceptEncoding: string | undefined): "br" | "gzip" | undefined {
+  const br = acceptsEncoding(acceptEncoding, "br")
+  const gzip = acceptsEncoding(acceptEncoding, "gzip")
+  if (br) {
+    return "br"
+  }
+  return gzip ? "gzip" : undefined
+}
+
+function setAcceptEncodingVary(response: ServerResponse, web: Response): void {
+  const vary = web.headers.get("vary")
+  response.setHeader("vary", vary === null ? "accept-encoding" : `${vary}, accept-encoding`)
+}
+
+async function sendCompressedEventStream(
   response: ServerResponse,
   web: Response,
-  acceptEncoding?: string,
-): Promise<void> {
-  if (response.headersSent) {
-    response.end()
-    return
+  acceptEncoding: string | undefined,
+): Promise<boolean> {
+  const body = web.body
+  if (body === null) {
+    return false
   }
-  const contentType = web.headers.get("content-type") ?? ""
-  const compressibleBase =
-    web.body !== null &&
-    web.status === 200 &&
-    !web.headers.has("content-encoding") &&
-    !(web.headers.get("cache-control") ?? "").toLowerCase().includes("no-transform") &&
-    acceptEncoding !== undefined &&
-    acceptEncoding.trim() !== ""
-  const canCompress = compressibleBase && /^application\/json\b/i.test(contentType)
-  const canStreamCompress = compressibleBase && /^text\/event-stream\b/i.test(contentType)
-  if (canStreamCompress && web.body !== null) {
-    const br = acceptsEncoding(acceptEncoding, "br")
-    const gzip = acceptsEncoding(acceptEncoding, "gzip")
-    if (br || gzip) {
-      response.statusCode = web.status
-      copyWebHeaders(response, web, new Set(["content-length", "content-encoding"]))
-      const encoding = br ? "br" : "gzip"
-      response.setHeader("content-encoding", encoding)
-      const vary = web.headers.get("vary")
-      response.setHeader("vary", vary === null ? "accept-encoding" : `${vary}, accept-encoding`)
-      response.flushHeaders()
-      const abort = new AbortController()
-      const onClose = (): void => abort.abort()
-      response.once("close", onClose)
-      try {
-        await pipeline(
-          Readable.fromWeb(web.body as Parameters<typeof Readable.fromWeb>[0]),
-          br ? createBrotliCompress() : createGzip(),
-          response,
-          { signal: abort.signal },
-        )
-      } catch {
-        // Client hung up mid-stream.
-      } finally {
-        response.off("close", onClose)
-      }
-      return
-    }
-  }
-  let bodyBuffer: Buffer | undefined
-  let encoding: string | undefined
-  if (canCompress && web.body !== null) {
-    const reader = web.body.getReader()
-    const chunks: Buffer[] = []
-    let total = 0
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) {
-          break
-        }
-        chunks.push(Buffer.from(value))
-        total += value.byteLength
-      }
-    } catch {
-      // Client hung up while the response was buffered.
-    } finally {
-      reader.releaseLock()
-    }
-    const combined = Buffer.concat(chunks)
-    if (total >= COMPRESS_MIN_BYTES) {
-      const br = acceptsEncoding(acceptEncoding, "br")
-      const gzip = acceptsEncoding(acceptEncoding, "gzip")
-      if (br || gzip) {
-        encoding = br ? "br" : "gzip"
-        bodyBuffer = br ? await brotliAsync(combined) : await gzipAsync(combined)
-      }
-    }
-    if (bodyBuffer === undefined) {
-      bodyBuffer = combined
-    }
+  const encoding = negotiatedEncoding(acceptEncoding)
+  if (encoding === undefined) {
+    return false
   }
   response.statusCode = web.status
-  copyWebHeaders(response, web)
-  if (bodyBuffer !== undefined) {
-    if (encoding !== undefined) {
-      response.setHeader("content-encoding", encoding)
-      response.setHeader("content-length", String(bodyBuffer.byteLength))
-      const vary = web.headers.get("vary")
-      response.setHeader("vary", vary === null ? "accept-encoding" : `${vary}, accept-encoding`)
-    }
-    response.end(bodyBuffer)
-    return
-  }
-  if (web.body === null) {
-    response.end()
-    return
-  }
+  copyWebHeaders(response, web, new Set(["content-length", "content-encoding"]))
+  response.setHeader("content-encoding", encoding)
+  setAcceptEncodingVary(response, web)
   response.flushHeaders()
-  const reader = web.body.getReader()
+  const abort = new AbortController()
+  const onClose = (): void => abort.abort()
+  response.once("close", onClose)
+  try {
+    await pipeline(
+      Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]),
+      encoding === "br" ? createBrotliCompress() : createGzip(),
+      response,
+      { signal: abort.signal },
+    )
+  } catch {
+    // Client hung up mid-stream.
+  } finally {
+    response.off("close", onClose)
+  }
+  return true
+}
+
+async function readBodyChunks(body: NonNullable<Response["body"]>): Promise<{
+  readonly combined: Buffer
+  readonly total: number
+}> {
+  const reader = body.getReader()
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      chunks.push(Buffer.from(value))
+      total += value.byteLength
+    }
+  } catch {
+    // Client hung up while the response was buffered.
+  } finally {
+    reader.releaseLock()
+  }
+  return { combined: Buffer.concat(chunks), total }
+}
+
+async function bufferedBodyFor(
+  web: Response,
+  acceptEncoding: string | undefined,
+): Promise<{ readonly bodyBuffer: Buffer; readonly encoding: string | undefined } | undefined> {
+  if (web.body === null) {
+    return undefined
+  }
+  const { combined, total } = await readBodyChunks(web.body)
+  if (total >= COMPRESS_MIN_BYTES) {
+    const encoding = negotiatedEncoding(acceptEncoding)
+    if (encoding !== undefined) {
+      const bodyBuffer = encoding === "br" ? await brotliAsync(combined) : await gzipAsync(combined)
+      return { bodyBuffer, encoding }
+    }
+  }
+  return { bodyBuffer: combined, encoding: undefined }
+}
+
+async function sendUnbufferedBody(
+  response: ServerResponse,
+  body: NonNullable<Response["body"]>,
+): Promise<void> {
+  response.flushHeaders()
+  const reader = body.getReader()
   let writable = true
   const onClose = (): void => {
     void reader.cancel().catch(() => undefined)
@@ -547,11 +563,122 @@ async function sendWebResponse(
   }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: HTTP server setup wires auth, routes, metrics and lifecycle
-export async function startHttpServer(options: HttpServerOptions = {}): Promise<HttpServerHandle> {
-  const sourceEnv = options.env ?? process.env
+async function sendWebResponse(
+  response: ServerResponse,
+  web: Response,
+  acceptEncoding?: string,
+): Promise<void> {
+  if (response.headersSent) {
+    response.end()
+    return
+  }
+  const contentType = web.headers.get("content-type") ?? ""
+  const compressibleBase =
+    web.body !== null &&
+    web.status === 200 &&
+    !web.headers.has("content-encoding") &&
+    !(web.headers.get("cache-control") ?? "").toLowerCase().includes("no-transform") &&
+    acceptEncoding !== undefined &&
+    acceptEncoding.trim() !== ""
+  const canCompress = compressibleBase && /^application\/json\b/i.test(contentType)
+  const canStreamCompress = compressibleBase && /^text\/event-stream\b/i.test(contentType)
+  if (canStreamCompress && (await sendCompressedEventStream(response, web, acceptEncoding))) {
+    return
+  }
+  const buffered = canCompress ? await bufferedBodyFor(web, acceptEncoding) : undefined
+  response.statusCode = web.status
+  copyWebHeaders(response, web)
+  if (buffered !== undefined) {
+    if (buffered.encoding !== undefined) {
+      response.setHeader("content-encoding", buffered.encoding)
+      response.setHeader("content-length", String(buffered.bodyBuffer.byteLength))
+      setAcceptEncodingVary(response, web)
+    }
+    response.end(buffered.bodyBuffer)
+    return
+  }
+  if (web.body === null) {
+    response.end()
+    return
+  }
+  await sendUnbufferedBody(response, web.body)
+}
+
+interface HttpInitialConfig {
+  readonly host: string
+  readonly port: number
+  readonly tls: HttpServerOptions["tls"]
+  readonly behindProxy: boolean
+  readonly authConfig: AuthConfig
+  readonly profileState: ReturnType<typeof profileFromEnv>
+  readonly extraOrigins: Set<string>
+  readonly allowedHostnames: Set<string>
+  readonly currentLimits: ServerLimits
+}
+
+interface MetricsCacheEntry {
+  readonly view: GraphView
+  readonly at: number
+  readonly health: MemoryHealth
+  readonly quota: QuotaUsage
+}
+
+interface HttpServerContext {
+  readonly options: HttpServerOptions
+  readonly runtime: Awaited<ReturnType<typeof bootstrapRuntime>>
+  readonly host: string
+  readonly tls: HttpServerOptions["tls"]
+  readonly metrics: Metrics
+  readonly scopedMetrics: Metrics
+  readonly graph: MemoryGraph
+  readonly scope: string
+  readonly subscriptions: SubscriptionRegistry
+  readonly limiter: CallRateLimiter
+  readonly legacySessions: Map<string, LegacySession>
+  readonly modernSessionIds: WeakMap<Request, string>
+  readonly sdkLogger: { warn: (...args: unknown[]) => void; debug: () => undefined }
+  env: NodeJS.ProcessEnv
+  behindProxy: boolean
+  authConfig: AuthConfig
+  profileState: ReturnType<typeof profileFromEnv>
+  extraOrigins: Set<string>
+  allowedHostnames: Set<string>
+  currentLimits: ServerLimits
+  modernHandler: McpHttpHandler | undefined
+  metricsCache: MetricsCacheEntry | undefined
+}
+
+interface HttpLifecycle {
+  closing: boolean
+  activeRequests: number
+  readonly idleWaiters: (() => void)[]
+}
+
+interface WriteHeaderOptions {
+  readonly idempotencyKey: string | undefined
+  readonly dryRun: boolean
+}
+
+interface ModernMessageBody {
+  readonly id?: string | number
+  readonly method?: unknown
+  readonly params?: {
+    readonly notifications?: { readonly resourceSubscriptions?: unknown }
+    readonly _meta?: Record<string, unknown>
+  }
+}
+
+interface ModernTrackingResult {
+  readonly rejected: boolean
+  readonly cleanupUriId?: string
+}
+
+async function resolveInitialHttpConfig(
+  options: HttpServerOptions,
+  sourceEnv: NodeJS.ProcessEnv,
+): Promise<HttpInitialConfig> {
   migrateLegacySettings(sourceEnv, { allowDefaultPath: sourceEnv["XDG_CONFIG_HOME"] !== undefined })
-  let env = effectiveEnv(sourceEnv)
+  const env = effectiveEnv(sourceEnv)
   const host = options.host ?? nonEmptyTrimmed(env["NOONIEN_HTTP_HOST"]) ?? HTTP_DEFAULT_HOST
   const rawPort = nonEmptyTrimmed(env["NOONIEN_HTTP_PORT"])
   const port = options.port ?? (rawPort === undefined ? HTTP_DEFAULT_PORT : Number(rawPort))
@@ -560,15 +687,32 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   }
   const tls = options.tls ?? (await loadHttpTls(env))
   const envBehindProxy = parseFlag(env["NOONIEN_HTTP_BEHIND_PROXY"], false, "http.behindProxy")
-  let behindProxy = options.behindProxy === true || envBehindProxy
-  let authConfig = options.auth ?? loadAuthConfig(env)
-  let profileState = profileFromEnv(env)
+  const behindProxy = options.behindProxy === true || envBehindProxy
+  const authConfig = options.auth ?? loadAuthConfig(env)
+  const profileState = profileFromEnv(env)
   assertHttpExposure(host, authConfig.mode, tls, behindProxy, env)
-  let extraOrigins = parseAllowedOrigins(env)
-  let allowedHostnames = hostnameAllowlist(host, extraOrigins)
-  let currentLimits = serverLimitsFromEnv(env)
-  const metrics = options.metrics ?? new Metrics()
-  const runtime = await bootstrapRuntime({
+  const extraOrigins = parseAllowedOrigins(env)
+  const allowedHostnames = hostnameAllowlist(host, extraOrigins)
+  const currentLimits = serverLimitsFromEnv(env)
+  return {
+    host,
+    port,
+    tls,
+    behindProxy,
+    authConfig,
+    profileState,
+    extraOrigins,
+    allowedHostnames,
+    currentLimits,
+  }
+}
+
+function bootstrapHttpRuntime(
+  options: HttpServerOptions,
+  sourceEnv: NodeJS.ProcessEnv,
+  metrics: Metrics,
+): ReturnType<typeof bootstrapRuntime> {
+  return bootstrapRuntime({
     env: sourceEnv,
     ...(options.graph === undefined ? {} : { graph: options.graph }),
     metrics,
@@ -581,601 +725,775 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       tls: options.tls !== undefined,
     },
   })
-  const activeGraph = runtime.graph
-  const config = runtime.config
-  env = runtime.env
-  const scopedMetrics = metrics.withDefaults({ scope: config.scope })
-  const sharedSubscriptions = new SubscriptionRegistry()
-  const subscriptionDispatcher = createResourceDispatcher(activeGraph)
-  sharedSubscriptions.setValidator((uri) => {
-    if (subscriptionDispatcher.resolve(uri) === undefined) {
+}
+
+function createHttpContext(
+  options: HttpServerOptions,
+  initial: HttpInitialConfig,
+  runtime: Awaited<ReturnType<typeof bootstrapRuntime>>,
+  metrics: Metrics,
+): HttpServerContext {
+  const subscriptions = new SubscriptionRegistry()
+  const dispatcher = createResourceDispatcher(runtime.graph)
+  subscriptions.setValidator((uri) => {
+    if (dispatcher.resolve(uri) === undefined) {
       throw new Error(`unknown resource URI ${JSON.stringify(uri)}`)
     }
   })
-  const sharedLimiter = new CallRateLimiter(currentLimits)
-  const bus = new InMemoryServerEventBus((error) => warn(describe(error)))
-  const legacySessions = new Map<string, LegacySession>()
-  const modernSessionIds = new WeakMap<Request, string>()
-  let modernHandler: McpHttpHandler | undefined
-  let metricsCache:
-    | {
-        readonly view: GraphView
-        readonly at: number
-        readonly health: MemoryHealth
-        readonly quota: QuotaUsage
-      }
-    | undefined
-
   const sdkLogger = {
     warn: (...args: unknown[]) => warn(args.map((arg) => String(arg)).join(" ")),
     debug: () => undefined,
   }
-  const readAllowedFor = (authInfo: AuthInfo): boolean =>
-    authInfo.scopes.includes("memory:read") || authConfig.mode === "off"
-  const asNodeRequest = (request: IncomingMessage): NodeIncomingMessageLike =>
-    request as unknown as NodeIncomingMessageLike
-  const legacyNotify = (uri: string): void => {
-    modernHandler?.notify.resourceUpdated(uri)
-    for (const [sessionId, session] of legacySessions) {
-      if (
-        !readAllowedFor(session.authInfo) ||
-        !sharedSubscriptions.hasLegacySubscription(sessionId, uri)
-      ) {
-        continue
-      }
-      void session.server.server.sendResourceUpdated({ uri }).catch(() => undefined)
-    }
+  return {
+    options,
+    runtime,
+    host: initial.host,
+    tls: initial.tls,
+    metrics,
+    scopedMetrics: metrics.withDefaults({ scope: runtime.config.scope }),
+    graph: runtime.graph,
+    scope: runtime.config.scope,
+    subscriptions,
+    limiter: new CallRateLimiter(initial.currentLimits),
+    legacySessions: new Map<string, LegacySession>(),
+    modernSessionIds: new WeakMap<Request, string>(),
+    sdkLogger,
+    env: runtime.env,
+    behindProxy: initial.behindProxy,
+    authConfig: initial.authConfig,
+    profileState: initial.profileState,
+    extraOrigins: initial.extraOrigins,
+    allowedHostnames: initial.allowedHostnames,
+    currentLimits: initial.currentLimits,
+    modernHandler: undefined,
+    metricsCache: undefined,
   }
+}
 
-  const registerLegacySession = (id: string, session: LegacySession): void => {
-    legacySessions.set(id, session)
-    while (legacySessions.size > MAX_LEGACY_SESSIONS) {
-      const oldest = legacySessions.keys().next().value
-      if (oldest === undefined) {
-        break
-      }
-      const evicted = legacySessions.get(oldest)
-      legacySessions.delete(oldest)
-      sharedSubscriptions.clearLegacy(oldest)
-      if (evicted !== undefined) {
-        void evicted.transport.close().catch(() => undefined)
-      }
-    }
-  }
+function readAllowedFor(state: HttpServerContext, authInfo: AuthInfo): boolean {
+  return authInfo.scopes.includes("memory:read") || state.authConfig.mode === "off"
+}
 
-  const effectiveFor = (authInfo: AuthInfo): readonly string[] =>
-    effectiveTools({
-      registered: ALL_TOOLS,
-      profile: profileState.profile,
-      customTools: profileState.customTools,
-      scopes: authInfo.scopes,
-    })
-
-  const policyKeyFor = (authInfo: AuthInfo): string =>
-    [
-      authConfig.mode,
-      profileState.profile ?? "",
-      (profileState.customTools ?? []).join(","),
-      [...authInfo.scopes].sort().join(","),
-    ].join("|")
-
-  /** Refresh a legacy session's exposed tools and read permission from its current token. */
-  const refreshSessionPolicy = (
-    session: LegacySession,
-    authInfo: AuthInfo,
-    optionsToApply: { readonly force?: boolean; readonly notify?: boolean } = {},
-  ): void => {
-    const key = policyKeyFor(authInfo)
-    const changed = optionsToApply.force === true || session.policyKey !== key
-    const readAllowed = readAllowedFor(authInfo)
-    session.authInfo = authInfo
-    session.policyKey = key
-    if (changed) {
-      applyToolProfile(session.server, effectiveFor(authInfo))
-      if (optionsToApply.notify !== false) {
-        session.server.sendToolListChanged()
-      }
-    }
-    if (!readAllowed) {
-      sharedSubscriptions.clearLegacy(session.id)
-    }
-    updateMemoryServerReadAllowed(session.server, readAllowed)
-  }
-
-  const resolveModernSession = async (request: Request | undefined): Promise<string> => {
-    const header = operationSessionId(request?.headers.get("x-noonien-session"))
-    if (header !== undefined) {
-      return header
-    }
-    if (request === undefined) {
-      return randomUUID()
-    }
-    const mapped = modernSessionIds.get(request)
-    if (mapped !== undefined) {
-      return mapped
-    }
-    return (await modernSessionFromBody(request)) ?? randomUUID()
-  }
-
-  const makeServer = async (
-    ctx: McpRequestContext,
-    sessionOverride?: string,
-  ): Promise<McpServer> => {
-    const authInfo = ctx.authInfo ?? anonymousAuthInfo()
-    const tools = effectiveFor(authInfo)
-    const sessionId =
-      sessionOverride ??
-      (ctx.era === "legacy" ? randomUUID() : await resolveModernSession(ctx.requestInfo))
-    const createStarted = performance.now()
-    const server = createMemoryServer(activeGraph, PACKAGE, {
-      subscriptions: sharedSubscriptions,
-      actor: httpActor(subjectOf(authInfo)),
-      session: sessionId,
-      tools,
-      toolsListChanged: true,
-      legacy: ctx.era === "legacy",
-      readAllowed: readAllowedFor(authInfo),
-      metrics: scopedMetrics,
-      scope: config.scope,
-      limits: currentLimits,
-      rateLimiter: sharedLimiter,
-      notifyResourceUpdated: legacyNotify,
-      ...(ctx.era === "legacy" && sessionOverride !== undefined
-        ? { subscriptionOwner: sessionOverride }
-        : {}),
-      logger: sdkLogger,
-    })
-    scopedMetrics.counter(
-      "noonien_mcp_server_create_total",
-      "MCP server instances created for HTTP requests",
-    )
-    scopedMetrics.gauge(
-      "noonien_mcp_server_create_seconds",
-      "Duration of the last per-request MCP server creation",
-      (performance.now() - createStarted) / 1000,
-    )
-    return server
-  }
-
-  modernHandler = createMcpHandler(makeServer, {
-    legacy: "reject",
-    bus,
-    maxRequestBodySize: SDK_BODY_LIMIT,
-    onerror: (error) => warn(describe(error)),
-    logger: sdkLogger,
+function effectiveToolsFor(state: HttpServerContext, authInfo: AuthInfo): readonly string[] {
+  return effectiveTools({
+    registered: ALL_TOOLS,
+    profile: state.profileState.profile,
+    customTools: state.profileState.customTools,
+    scopes: authInfo.scopes,
   })
+}
 
-  /** Re-read the configuration file and apply the reloadable, non-bind policy. */
-  const reload = (): ReloadReport => {
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: reload reapplies auth, limits, origins and legacy sessions
-    return runtime.reload((nextEnv) => {
-      const nextAuth = options.auth ?? loadAuthConfig(nextEnv)
-      const nextEnvBehindProxy = parseFlag(
-        nextEnv["NOONIEN_HTTP_BEHIND_PROXY"],
-        false,
-        "http.behindProxy",
-      )
-      const nextBehindProxy = options.behindProxy === true || nextEnvBehindProxy
-      assertHttpExposure(host, nextAuth.mode, tls, nextBehindProxy, nextEnv, true)
-      const nextProfile = profileFromEnv(nextEnv)
-      const nextLimits = serverLimitsFromEnv(nextEnv)
-      const nextOrigins = parseAllowedOrigins(nextEnv)
-      env = nextEnv
-      behindProxy = nextBehindProxy
-      authConfig = nextAuth
-      profileState = nextProfile
-      currentLimits = nextLimits
-      extraOrigins = nextOrigins
-      allowedHostnames = hostnameAllowlist(host, nextOrigins)
-      sharedLimiter.updateLimits(nextLimits)
-      for (const [sessionId, session] of legacySessions) {
-        let nextSessionAuth: AuthInfo
-        if (nextAuth.mode === "off") {
-          nextSessionAuth = anonymousAuthInfo()
-        } else if (nextAuth.refreshSessionAuthSync !== undefined) {
-          nextSessionAuth = nextAuth.refreshSessionAuthSync(session.authInfo) ?? {
-            ...session.authInfo,
-            scopes: [],
-          }
-        } else {
-          nextSessionAuth = session.authInfo
-        }
-        if (subjectOf(nextSessionAuth) !== subjectOf(session.authInfo)) {
-          sharedSubscriptions.clearLegacy(sessionId)
-          legacySessions.delete(sessionId)
-          void session.transport.close().catch(() => undefined)
-          continue
-        }
-        refreshSessionPolicy(session, nextSessionAuth, { force: true })
-        updateMemoryServerLimits(session.server, nextLimits)
-      }
-      modernHandler?.notify.toolsChanged()
-      return {
-        profile: profileState.profile ?? "full",
-        tools: profileState.customTools ?? null,
-        limits: nextLimits,
-        auth: nextAuth.mode,
-        allowedOrigins: [...nextOrigins],
-      }
-    })
-  }
+function policyKeyFor(state: HttpServerContext, authInfo: AuthInfo): string {
+  return [
+    state.authConfig.mode,
+    state.profileState.profile ?? "",
+    (state.profileState.customTools ?? []).join(","),
+    [...authInfo.scopes].sort().join(","),
+  ].join("|")
+}
 
-  const applyWriteHeaders = async (
-    web: Request,
-    request: IncomingMessage,
-    response: ServerResponse,
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: maps HTTP write headers onto one or many JSON-RPC tool calls
-  ): Promise<Request | undefined> => {
-    if (web.method !== "POST") {
-      return web
-    }
-    const idempotencyHeader =
-      request.headers["idempotency-key"] ?? request.headers["x-idempotency-key"]
-    const idempotencyKey = nonEmptyTrimmed(
-      Array.isArray(idempotencyHeader) ? idempotencyHeader[0] : idempotencyHeader,
-    )
-    const dryHeader = request.headers["x-dry-run"] ?? request.headers["dry-run"]
-    const dryValue = Array.isArray(dryHeader) ? dryHeader[0] : dryHeader
-    let dryRun = false
-    if (dryValue !== undefined) {
-      try {
-        dryRun = parseFlag(dryValue, false, "dry-run")
-      } catch (error) {
-        sendJsonError(response, 400, describe(error))
-        return undefined
-      }
-    }
-    if (idempotencyKey === undefined && !dryRun) {
-      return web
-    }
-    try {
-      const message = (await web.clone().json()) as unknown
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: decorates each JSON-RPC call with the write headers
-      const decorate = (entry: unknown): unknown => {
-        if (!isRecord(entry)) {
-          return entry
-        }
-        const record = entry as {
-          method?: unknown
-          params?: { name?: unknown; arguments?: Record<string, unknown> } | undefined
-        }
-        if (
-          record.method !== "tools/call" ||
-          typeof record.params?.name !== "string" ||
-          !isExtensionWriteTool(record.params.name)
-        ) {
-          return entry
-        }
-        const args =
-          typeof record.params.arguments === "object" &&
-          record.params.arguments !== null &&
-          !Array.isArray(record.params.arguments)
-            ? { ...record.params.arguments }
-            : {}
-        if (
-          idempotencyKey !== undefined &&
-          idempotencyKey !== "" &&
-          args["idempotencyKey"] === undefined &&
-          args["idempotency_key"] === undefined
-        ) {
-          args["idempotencyKey"] = idempotencyKey
-        }
-        if (dryRun && args["dryRun"] === undefined) {
-          args["dryRun"] = true
-        }
-        return { ...record, params: { ...record.params, arguments: args } }
-      }
-      const body = Array.isArray(message) ? message.map(decorate) : decorate(message)
-      const headers = new Headers(web.headers)
-      headers.delete("content-length")
-      headers.set("content-type", "application/json")
-      return new Request(web.url, {
-        method: web.method,
-        headers,
-        body: JSON.stringify(body),
-        signal: web.signal,
-      })
-    } catch {
-      return web
-    }
-  }
-
-  const routeRequest = async (
-    request: IncomingMessage,
-    response: ServerResponse,
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: request router serves admin, metrics and MCP transports
-  ): Promise<void> => {
-    response.on("error", () => undefined)
-    request.on("error", () => undefined)
-    const method = request.method ?? "GET"
-    const url = new URL(request.url ?? "/", "http://localhost")
-    const secure = tls !== undefined
+function legacyNotify(state: HttpServerContext, uri: string): void {
+  state.modernHandler?.notify.resourceUpdated(uri)
+  for (const [sessionId, session] of state.legacySessions) {
     if (
-      url.pathname !== "/mcp" &&
-      url.pathname !== "/metrics" &&
-      url.pathname !== "/admin/reload"
+      !readAllowedFor(state, session.authInfo) ||
+      !state.subscriptions.hasLegacySubscription(sessionId, uri)
     ) {
-      sendJsonError(response, 404, "not found")
-      return
+      continue
     }
-    if (!isHostAllowed(request, allowedHostnames)) {
-      sendJsonError(response, 403, "forbidden host")
-      return
+    void session.server.server.sendResourceUpdated({ uri }).catch(() => undefined)
+  }
+}
+
+function registerLegacySession(state: HttpServerContext, id: string, session: LegacySession): void {
+  state.legacySessions.set(id, session)
+  while (state.legacySessions.size > MAX_LEGACY_SESSIONS) {
+    const oldest = state.legacySessions.keys().next().value
+    if (oldest === undefined) {
+      break
     }
-    if (!isOriginAllowed(request, secure, extraOrigins, behindProxy, allowedHostnames)) {
-      sendJsonError(response, 403, "forbidden origin")
-      return
-    }
-    const auth = await authenticate(request, authConfig, env)
-    if ("response" in auth) {
-      await sendWebResponse(response, auth.response, acceptEncodingOf(request))
-      return
-    }
-    const authInfo = auth.authInfo
-    if (url.pathname === "/metrics") {
-      if (method !== "GET" && method !== "HEAD") {
-        sendJsonError(response, 405, "method not allowed")
-        return
-      }
-      if (!authInfo.scopes.includes("memory:read")) {
-        sendJsonError(response, 403, "memory:read scope required")
-        return
-      }
-      try {
-        const view = await activeGraph.readView()
-        const now = Date.now()
-        let cached = metricsCache
-        if (
-          cached === undefined ||
-          cached.view.ops !== view.ops ||
-          now - cached.at >= HEALTH_METRICS_TTL_MS
-        ) {
-          const { health, quota } = await diagnosticsFor(activeGraph, { view })
-          cached = { view, at: now, health, quota }
-          metricsCache = cached
-        }
-        const { health, quota } = cached
-        publishOperationalMetrics(metrics, health, quota, config.scope)
-      } catch {
-        // Metrics stay available even when a health read fails transiently.
-      }
-      response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
-      response.end(metrics.render())
-      return
-    }
-    if (url.pathname === "/admin/reload") {
-      if (method !== "POST") {
-        sendJsonError(response, 405, "method not allowed")
-        return
-      }
-      if (!authInfo.scopes.includes("memory:admin")) {
-        sendJsonError(response, 403, "memory:admin scope required")
-        return
-      }
-      try {
-        sendJsonResponse(response, 200, reload())
-      } catch (error) {
-        sendJsonError(response, 400, describe(error))
-      }
-      return
-    }
-    // /mcp: authenticate done, classify era and route.
-    if (method !== "POST" && method !== "GET" && method !== "DELETE") {
-      sendJsonError(response, 405, "method not allowed")
-      return
-    }
-    const abortController = new AbortController()
-    request.once("aborted", () => abortController.abort())
-    response.once("close", () => {
-      if (!response.writableEnded) {
-        abortController.abort()
-      }
-    })
-    let rawWeb: Request
-    try {
-      rawWeb = await toWebRequest(asNodeRequest(request), undefined, {
-        signal: abortController.signal,
-        maxRequestBodySize: currentLimits.maxPayloadBytes,
-      })
-    } catch (error) {
-      if (isRequestBodyTooLarge(error)) {
-        sendJsonError(response, 413, "request body too large", { connection: "close" })
-        return
-      }
-      throw error
-    }
-    const web = await applyWriteHeaders(rawWeb, request, response)
-    if (web === undefined) {
-      return
-    }
-    const legacy = await isLegacyRequest(web, undefined, {
-      maxRequestBodySize: SDK_BODY_LIMIT,
-    })
-    if (!legacy) {
-      // Track modern subscriptions/listen filters and the session hint before
-      // createMcpHandler consumes the request body.
-      let cleanupUriId: string | undefined
-      if (method === "POST") {
-        try {
-          const clone = web.clone()
-          const message = (await clone.json()) as {
-            id?: string | number
-            method?: unknown
-            params?: {
-              notifications?: { resourceSubscriptions?: unknown }
-              _meta?: Record<string, unknown>
-            }
-          }
-          const headerSession = operationSessionId(web.headers.get("x-noonien-session"))
-          const metaSession = operationSessionId(message.params?._meta?.["io.noonien/session"])
-          if (headerSession === undefined && metaSession !== undefined) {
-            modernSessionIds.set(web, metaSession)
-          }
-          if (message.method === "subscriptions/listen") {
-            if (!readAllowedFor(authInfo)) {
-              await sendWebResponse(
-                response,
-                jsonResponse(200, {
-                  jsonrpc: "2.0",
-                  id: message.id ?? null,
-                  error: {
-                    code: -32602,
-                    message: "resource subscription requires the memory:read scope",
-                  },
-                }),
-                acceptEncodingOf(request),
-              )
-              return
-            }
-            const requested = message.params?.notifications?.resourceSubscriptions
-            if (Array.isArray(requested) && requested.every((entry) => typeof entry === "string")) {
-              // Request ids are only unique per connection; HTTP listeners from
-              // different clients may reuse one, so use a fresh registry key.
-              const id = randomUUID()
-              try {
-                sharedSubscriptions.addModernStream(id, requested as string[])
-                cleanupUriId = id
-              } catch (error) {
-                await sendWebResponse(
-                  response,
-                  jsonResponse(200, {
-                    jsonrpc: "2.0",
-                    id: message.id ?? null,
-                    error: { code: -32602, message: describe(error) },
-                  }),
-                  acceptEncodingOf(request),
-                )
-                return
-              }
-            }
-          }
-        } catch {
-          // Not JSON: let the SDK answer its own parse error.
-        }
-      }
-      if (modernHandler === undefined) {
-        sendJsonError(response, 503, "server unavailable")
-        return
-      }
-      try {
-        const result = await modernHandler.fetch(web, { authInfo })
-        await sendWebResponse(response, result, acceptEncodingOf(request))
-      } finally {
-        if (cleanupUriId !== undefined) {
-          sharedSubscriptions.removeModernStream(cleanupUriId)
-        }
-      }
-      return
-    }
-    const requestIds = await jsonRpcRequestIds(web)
-    const bindLegacyAbort = (transport: WebStandardStreamableHTTPServerTransport): (() => void) => {
-      if (requestIds.length === 0) {
-        return () => undefined
-      }
-      const onAbort = (): void => {
-        const deliver = transport.onmessage
-        for (const requestId of requestIds) {
-          try {
-            deliver?.call(transport, {
-              jsonrpc: "2.0",
-              method: "notifications/cancelled",
-              params: { requestId, reason: "client disconnected" },
-            } as never)
-            void transport
-              .send({
-                jsonrpc: "2.0",
-                id: requestId,
-                error: { code: -32800, message: "Request cancelled" },
-              } as never)
-              .catch(() => undefined)
-          } catch {
-            // The transport already closed this request.
-          }
-        }
-      }
-      if (web.signal.aborted) {
-        onAbort()
-        return () => undefined
-      }
-      web.signal.addEventListener("abort", onAbort, { once: true })
-      return () => web.signal.removeEventListener("abort", onAbort)
-    }
-    const sessionHeader = request.headers["mcp-session-id"]
-    const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader
-    if (typeof sessionId === "string" && sessionId !== "") {
-      const existing = legacySessions.get(sessionId)
-      if (existing === undefined) {
-        sendJsonError(response, 404, "unknown session")
-        return
-      }
-      if (subjectOf(existing.authInfo) !== subjectOf(authInfo)) {
-        sendJsonError(response, 403, "session belongs to another authenticated subject")
-        return
-      }
-      refreshSessionPolicy(existing, authInfo)
-      const cleanupAbort = bindLegacyAbort(existing.transport)
-      try {
-        const result = await existing.transport.handleRequest(web, { authInfo })
-        if (!web.signal.aborted) {
-          await sendWebResponse(response, result, acceptEncodingOf(request))
-        }
-      } finally {
-        cleanupAbort()
-      }
-      return
-    }
-    if (method !== "POST") {
-      sendJsonError(response, 400, "missing mcp-session-id header")
-      return
-    }
-    let session: LegacySession | undefined
-    const pendingSessionId = randomUUID()
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: () => pendingSessionId,
-      // JSON for request responses (not SSE) so large read_graph/search results can be
-      // compressed with brotli/gzip by the server; notifications still stream.
-      enableJsonResponse: true,
-      maxRequestBodySize: SDK_BODY_LIMIT,
-      onsessioninitialized: (id) => {
-        if (session !== undefined) {
-          registerLegacySession(id, session)
-        }
-      },
-      onsessionclosed: (id) => {
-        sharedSubscriptions.clearLegacy(id)
-        legacySessions.delete(id)
-      },
-    })
-    const server = await makeServer({ era: "legacy", authInfo }, pendingSessionId)
-    session = {
-      id: pendingSessionId,
-      server,
-      transport,
-      authInfo,
-      policyKey: policyKeyFor(authInfo),
-    }
-    await server.connect(transport)
-    const cleanupAbort = bindLegacyAbort(transport)
-    try {
-      const result = await transport.handleRequest(web, { authInfo })
-      if (!web.signal.aborted) {
-        await sendWebResponse(response, result, acceptEncodingOf(request))
-      }
-    } finally {
-      cleanupAbort()
+    const evicted = state.legacySessions.get(oldest)
+    state.legacySessions.delete(oldest)
+    state.subscriptions.clearLegacy(oldest)
+    if (evicted !== undefined) {
+      void evicted.transport.close().catch(() => undefined)
     }
   }
+}
 
-  let closing = false
-  let activeRequests = 0
-  const idleWaiters: (() => void)[] = []
-  const handler = (request: IncomingMessage, response: ServerResponse): void => {
-    if (closing) {
+/** Refresh a legacy session's exposed tools and read permission from its current token. */
+function refreshSessionPolicy(
+  state: HttpServerContext,
+  session: LegacySession,
+  authInfo: AuthInfo,
+  optionsToApply: { readonly force?: boolean; readonly notify?: boolean } = {},
+): void {
+  const key = policyKeyFor(state, authInfo)
+  const changed = optionsToApply.force === true || session.policyKey !== key
+  const readAllowed = readAllowedFor(state, authInfo)
+  session.authInfo = authInfo
+  session.policyKey = key
+  if (changed) {
+    applyToolProfile(session.server, effectiveToolsFor(state, authInfo))
+    if (optionsToApply.notify !== false) {
+      session.server.sendToolListChanged()
+    }
+  }
+  if (!readAllowed) {
+    state.subscriptions.clearLegacy(session.id)
+  }
+  updateMemoryServerReadAllowed(session.server, readAllowed)
+}
+
+async function resolveModernSession(
+  state: HttpServerContext,
+  request: Request | undefined,
+): Promise<string> {
+  const header = operationSessionId(request?.headers.get("x-noonien-session"))
+  if (header !== undefined) {
+    return header
+  }
+  if (request === undefined) {
+    return randomUUID()
+  }
+  const mapped = state.modernSessionIds.get(request)
+  if (mapped !== undefined) {
+    return mapped
+  }
+  return (await modernSessionFromBody(request)) ?? randomUUID()
+}
+
+async function makeHttpServer(
+  state: HttpServerContext,
+  requestContext: McpRequestContext,
+  sessionOverride?: string,
+): Promise<McpServer> {
+  const authInfo = requestContext.authInfo ?? anonymousAuthInfo()
+  const tools = effectiveToolsFor(state, authInfo)
+  const sessionId =
+    sessionOverride ??
+    (requestContext.era === "legacy"
+      ? randomUUID()
+      : await resolveModernSession(state, requestContext.requestInfo))
+  const createStarted = performance.now()
+  const server = createMemoryServer(state.graph, PACKAGE, {
+    subscriptions: state.subscriptions,
+    actor: httpActor(subjectOf(authInfo)),
+    session: sessionId,
+    tools,
+    toolsListChanged: true,
+    legacy: requestContext.era === "legacy",
+    readAllowed: readAllowedFor(state, authInfo),
+    metrics: state.scopedMetrics,
+    scope: state.scope,
+    limits: state.currentLimits,
+    rateLimiter: state.limiter,
+    notifyResourceUpdated: (uri) => legacyNotify(state, uri),
+    ...(requestContext.era === "legacy" && sessionOverride !== undefined
+      ? { subscriptionOwner: sessionOverride }
+      : {}),
+    logger: state.sdkLogger,
+  })
+  state.scopedMetrics.counter(
+    "noonien_mcp_server_create_total",
+    "MCP server instances created for HTTP requests",
+  )
+  state.scopedMetrics.gauge(
+    "noonien_mcp_server_create_seconds",
+    "Duration of the last per-request MCP server creation",
+    (performance.now() - createStarted) / 1000,
+  )
+  return server
+}
+
+function createModernHandler(state: HttpServerContext): McpHttpHandler {
+  const bus = new InMemoryServerEventBus((error) => warn(describe(error)))
+  return createMcpHandler(
+    (requestContext: McpRequestContext, sessionOverride?: string) =>
+      makeHttpServer(state, requestContext, sessionOverride),
+    {
+      legacy: "reject",
+      bus,
+      maxRequestBodySize: SDK_BODY_LIMIT,
+      onerror: (error) => warn(describe(error)),
+      logger: state.sdkLogger,
+    },
+  )
+}
+
+function nextLegacySessionAuth(nextAuth: AuthConfig, current: AuthInfo): AuthInfo {
+  if (nextAuth.mode === "off") {
+    return anonymousAuthInfo()
+  }
+  if (nextAuth.refreshSessionAuthSync !== undefined) {
+    return (
+      nextAuth.refreshSessionAuthSync(current) ?? {
+        ...current,
+        scopes: [],
+      }
+    )
+  }
+  return current
+}
+
+function reloadLegacySessions(
+  state: HttpServerContext,
+  nextAuth: AuthConfig,
+  nextLimits: ServerLimits,
+): void {
+  for (const [sessionId, session] of state.legacySessions) {
+    const nextSessionAuth = nextLegacySessionAuth(nextAuth, session.authInfo)
+    if (subjectOf(nextSessionAuth) !== subjectOf(session.authInfo)) {
+      state.subscriptions.clearLegacy(sessionId)
+      state.legacySessions.delete(sessionId)
+      void session.transport.close().catch(() => undefined)
+      continue
+    }
+    refreshSessionPolicy(state, session, nextSessionAuth, { force: true })
+    updateMemoryServerLimits(session.server, nextLimits)
+  }
+}
+
+/** Re-read the configuration file and apply the reloadable, non-bind policy. */
+function reloadHttpServer(state: HttpServerContext): ReloadReport {
+  return state.runtime.reload((nextEnv) => {
+    const nextAuth = state.options.auth ?? loadAuthConfig(nextEnv)
+    const nextEnvBehindProxy = parseFlag(
+      nextEnv["NOONIEN_HTTP_BEHIND_PROXY"],
+      false,
+      "http.behindProxy",
+    )
+    const nextBehindProxy = state.options.behindProxy === true || nextEnvBehindProxy
+    assertHttpExposure(state.host, nextAuth.mode, state.tls, nextBehindProxy, nextEnv, true)
+    const nextProfile = profileFromEnv(nextEnv)
+    const nextLimits = serverLimitsFromEnv(nextEnv)
+    const nextOrigins = parseAllowedOrigins(nextEnv)
+    state.env = nextEnv
+    state.behindProxy = nextBehindProxy
+    state.authConfig = nextAuth
+    state.profileState = nextProfile
+    state.currentLimits = nextLimits
+    state.extraOrigins = nextOrigins
+    state.allowedHostnames = hostnameAllowlist(state.host, nextOrigins)
+    state.limiter.updateLimits(nextLimits)
+    reloadLegacySessions(state, nextAuth, nextLimits)
+    state.modernHandler?.notify.toolsChanged()
+    return {
+      profile: state.profileState.profile ?? "full",
+      tools: state.profileState.customTools ?? null,
+      limits: nextLimits,
+      auth: nextAuth.mode,
+      allowedOrigins: [...nextOrigins],
+    }
+  })
+}
+
+function readWriteHeaders(
+  request: IncomingMessage,
+  response: ServerResponse,
+): WriteHeaderOptions | undefined {
+  const idempotencyHeader =
+    request.headers["idempotency-key"] ?? request.headers["x-idempotency-key"]
+  const idempotencyKey = nonEmptyTrimmed(
+    Array.isArray(idempotencyHeader) ? idempotencyHeader[0] : idempotencyHeader,
+  )
+  const dryHeader = request.headers["x-dry-run"] ?? request.headers["dry-run"]
+  const dryValue = Array.isArray(dryHeader) ? dryHeader[0] : dryHeader
+  if (dryValue === undefined) {
+    return { idempotencyKey, dryRun: false }
+  }
+  try {
+    return { idempotencyKey, dryRun: parseFlag(dryValue, false, "dry-run") }
+  } catch (error) {
+    sendJsonError(response, 400, describe(error))
+    return undefined
+  }
+}
+
+function applyWriteHeaderArguments(
+  args: Record<string, unknown>,
+  options: WriteHeaderOptions,
+): void {
+  if (
+    options.idempotencyKey !== undefined &&
+    options.idempotencyKey !== "" &&
+    args["idempotencyKey"] === undefined &&
+    args["idempotency_key"] === undefined
+  ) {
+    args["idempotencyKey"] = options.idempotencyKey
+  }
+  if (options.dryRun && args["dryRun"] === undefined) {
+    args["dryRun"] = true
+  }
+}
+
+function decorateWriteCall(entry: unknown, options: WriteHeaderOptions): unknown {
+  if (!isRecord(entry)) {
+    return entry
+  }
+  const record = entry as {
+    method?: unknown
+    params?: { name?: unknown; arguments?: unknown } | undefined
+  }
+  if (
+    record.method !== "tools/call" ||
+    typeof record.params?.name !== "string" ||
+    !isExtensionWriteTool(record.params.name)
+  ) {
+    return entry
+  }
+  const args = isRecord(record.params.arguments) ? { ...record.params.arguments } : {}
+  applyWriteHeaderArguments(args, options)
+  return { ...record, params: { ...record.params, arguments: args } }
+}
+
+async function applyWriteHeaders(
+  web: Request,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<Request | undefined> {
+  if (web.method !== "POST") {
+    return web
+  }
+  const options = readWriteHeaders(request, response)
+  if (options === undefined) {
+    return undefined
+  }
+  if (options.idempotencyKey === undefined && !options.dryRun) {
+    return web
+  }
+  try {
+    const message = (await web.clone().json()) as unknown
+    const body = Array.isArray(message)
+      ? message.map((entry) => decorateWriteCall(entry, options))
+      : decorateWriteCall(message, options)
+    const headers = new Headers(web.headers)
+    headers.delete("content-length")
+    headers.set("content-type", "application/json")
+    return new Request(web.url, {
+      method: web.method,
+      headers,
+      body: JSON.stringify(body),
+      signal: web.signal,
+    })
+  } catch {
+    return web
+  }
+}
+
+async function resolveMetricsSnapshot(state: HttpServerContext): Promise<MetricsCacheEntry> {
+  const view = await state.graph.readView()
+  const now = Date.now()
+  const cached = state.metricsCache
+  if (
+    cached !== undefined &&
+    cached.view.ops === view.ops &&
+    now - cached.at < HEALTH_METRICS_TTL_MS
+  ) {
+    return cached
+  }
+  const { health, quota } = await diagnosticsFor(state.graph, { view })
+  const entry = { view, at: now, health, quota }
+  state.metricsCache = entry
+  return entry
+}
+
+async function handleMetricsRequest(
+  state: HttpServerContext,
+  response: ServerResponse,
+  method: string,
+  authInfo: AuthInfo,
+): Promise<void> {
+  if (method !== "GET" && method !== "HEAD") {
+    sendJsonError(response, 405, "method not allowed")
+    return
+  }
+  if (!authInfo.scopes.includes("memory:read")) {
+    sendJsonError(response, 403, "memory:read scope required")
+    return
+  }
+  try {
+    const { health, quota } = await resolveMetricsSnapshot(state)
+    publishOperationalMetrics(state.metrics, health, quota, state.scope)
+  } catch {
+    // Metrics stay available even when a health read fails transiently.
+  }
+  response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
+  response.end(state.metrics.render())
+}
+
+function handleAdminReloadRequest(
+  response: ServerResponse,
+  method: string,
+  authInfo: AuthInfo,
+  reload: () => ReloadReport,
+): void {
+  if (method !== "POST") {
+    sendJsonError(response, 405, "method not allowed")
+    return
+  }
+  if (!authInfo.scopes.includes("memory:admin")) {
+    sendJsonError(response, 403, "memory:admin scope required")
+    return
+  }
+  try {
+    sendJsonResponse(response, 200, reload())
+  } catch (error) {
+    sendJsonError(response, 400, describe(error))
+  }
+}
+
+async function applyModernMessage(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  web: Request,
+  authInfo: AuthInfo,
+  message: ModernMessageBody,
+): Promise<ModernTrackingResult> {
+  const headerSession = operationSessionId(web.headers.get("x-noonien-session"))
+  const metaSession = operationSessionId(message.params?._meta?.["io.noonien/session"])
+  if (headerSession === undefined && metaSession !== undefined) {
+    state.modernSessionIds.set(web, metaSession)
+  }
+  if (message.method !== "subscriptions/listen") {
+    return { rejected: false }
+  }
+  if (!readAllowedFor(state, authInfo)) {
+    await sendWebResponse(
+      response,
+      jsonResponse(200, {
+        jsonrpc: "2.0",
+        id: message.id ?? null,
+        error: {
+          code: -32602,
+          message: "resource subscription requires the memory:read scope",
+        },
+      }),
+      acceptEncodingOf(request),
+    )
+    return { rejected: true }
+  }
+  const requested = message.params?.notifications?.resourceSubscriptions
+  if (!Array.isArray(requested) || !requested.every((entry) => typeof entry === "string")) {
+    return { rejected: false }
+  }
+  // Request ids are only unique per connection; HTTP listeners from
+  // different clients may reuse one, so use a fresh registry key.
+  const id = randomUUID()
+  try {
+    state.subscriptions.addModernStream(id, requested as string[])
+    return { rejected: false, cleanupUriId: id }
+  } catch (error) {
+    await sendWebResponse(
+      response,
+      jsonResponse(200, {
+        jsonrpc: "2.0",
+        id: message.id ?? null,
+        error: { code: -32602, message: describe(error) },
+      }),
+      acceptEncodingOf(request),
+    )
+    return { rejected: true }
+  }
+}
+
+async function trackModernRequest(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  web: Request,
+  authInfo: AuthInfo,
+): Promise<ModernTrackingResult> {
+  if (method !== "POST") {
+    return { rejected: false }
+  }
+  try {
+    const message = (await web.clone().json()) as ModernMessageBody
+    return await applyModernMessage(state, request, response, web, authInfo, message)
+  } catch {
+    // Not JSON: let the SDK answer its own parse error.
+    return { rejected: false }
+  }
+}
+
+async function handleModernMcpRequest(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  web: Request,
+  method: string,
+  authInfo: AuthInfo,
+): Promise<void> {
+  const tracking = await trackModernRequest(state, request, response, method, web, authInfo)
+  if (tracking.rejected) {
+    return
+  }
+  if (state.modernHandler === undefined) {
+    sendJsonError(response, 503, "server unavailable")
+    return
+  }
+  try {
+    const result = await state.modernHandler.fetch(web, { authInfo })
+    await sendWebResponse(response, result, acceptEncodingOf(request))
+  } finally {
+    if (tracking.cleanupUriId !== undefined) {
+      state.subscriptions.removeModernStream(tracking.cleanupUriId)
+    }
+  }
+}
+
+function deliverLegacyCancellation(
+  transport: WebStandardStreamableHTTPServerTransport,
+  requestIds: readonly (string | number)[],
+): void {
+  const deliver = transport.onmessage
+  for (const requestId of requestIds) {
+    try {
+      deliver?.call(transport, {
+        jsonrpc: "2.0",
+        method: "notifications/cancelled",
+        params: { requestId, reason: "client disconnected" },
+      } as never)
+      void transport
+        .send({
+          jsonrpc: "2.0",
+          id: requestId,
+          error: { code: -32800, message: "Request cancelled" },
+        } as never)
+        .catch(() => undefined)
+    } catch {
+      // The transport already closed this request.
+    }
+  }
+}
+
+function bindLegacyAbort(
+  web: Request,
+  transport: WebStandardStreamableHTTPServerTransport,
+  requestIds: readonly (string | number)[],
+): () => void {
+  if (requestIds.length === 0) {
+    return () => undefined
+  }
+  const onAbort = (): void => deliverLegacyCancellation(transport, requestIds)
+  if (web.signal.aborted) {
+    onAbort()
+    return () => undefined
+  }
+  web.signal.addEventListener("abort", onAbort, { once: true })
+  return () => web.signal.removeEventListener("abort", onAbort)
+}
+
+async function handleExistingLegacySession(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  web: Request,
+  authInfo: AuthInfo,
+  sessionId: string,
+  requestIds: readonly (string | number)[],
+): Promise<void> {
+  const existing = state.legacySessions.get(sessionId)
+  if (existing === undefined) {
+    sendJsonError(response, 404, "unknown session")
+    return
+  }
+  if (subjectOf(existing.authInfo) !== subjectOf(authInfo)) {
+    sendJsonError(response, 403, "session belongs to another authenticated subject")
+    return
+  }
+  refreshSessionPolicy(state, existing, authInfo)
+  const cleanupAbort = bindLegacyAbort(web, existing.transport, requestIds)
+  try {
+    const result = await existing.transport.handleRequest(web, { authInfo })
+    if (!web.signal.aborted) {
+      await sendWebResponse(response, result, acceptEncodingOf(request))
+    }
+  } finally {
+    cleanupAbort()
+  }
+}
+
+async function openLegacySession(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  web: Request,
+  authInfo: AuthInfo,
+  requestIds: readonly (string | number)[],
+): Promise<void> {
+  let session: LegacySession | undefined
+  const pendingSessionId = randomUUID()
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: () => pendingSessionId,
+    // JSON for request responses (not SSE) so large read_graph/search results can be
+    // compressed with brotli/gzip by the server; notifications still stream.
+    enableJsonResponse: true,
+    maxRequestBodySize: SDK_BODY_LIMIT,
+    onsessioninitialized: (id) => {
+      if (session !== undefined) {
+        registerLegacySession(state, id, session)
+      }
+    },
+    onsessionclosed: (id) => {
+      state.subscriptions.clearLegacy(id)
+      state.legacySessions.delete(id)
+    },
+  })
+  const server = await makeHttpServer(state, { era: "legacy", authInfo }, pendingSessionId)
+  session = {
+    id: pendingSessionId,
+    server,
+    transport,
+    authInfo,
+    policyKey: policyKeyFor(state, authInfo),
+  }
+  await server.connect(transport)
+  const cleanupAbort = bindLegacyAbort(web, transport, requestIds)
+  try {
+    const result = await transport.handleRequest(web, { authInfo })
+    if (!web.signal.aborted) {
+      await sendWebResponse(response, result, acceptEncodingOf(request))
+    }
+  } finally {
+    cleanupAbort()
+  }
+}
+
+async function handleLegacyMcpRequest(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  web: Request,
+  method: string,
+  authInfo: AuthInfo,
+): Promise<void> {
+  const requestIds = await jsonRpcRequestIds(web)
+  const sessionHeader = request.headers["mcp-session-id"]
+  const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader
+  if (typeof sessionId === "string" && sessionId !== "") {
+    await handleExistingLegacySession(
+      state,
+      request,
+      response,
+      web,
+      authInfo,
+      sessionId,
+      requestIds,
+    )
+    return
+  }
+  if (method !== "POST") {
+    sendJsonError(response, 400, "missing mcp-session-id header")
+    return
+  }
+  await openLegacySession(state, request, response, web, authInfo, requestIds)
+}
+
+async function handleMcpRequest(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  authInfo: AuthInfo,
+): Promise<void> {
+  // /mcp: authenticate done, classify era and route.
+  if (method !== "POST" && method !== "GET" && method !== "DELETE") {
+    sendJsonError(response, 405, "method not allowed")
+    return
+  }
+  const abortController = new AbortController()
+  request.once("aborted", () => abortController.abort())
+  response.once("close", () => {
+    if (!response.writableEnded) {
+      abortController.abort()
+    }
+  })
+  let rawWeb: Request
+  try {
+    rawWeb = await toWebRequest(asNodeRequest(request), undefined, {
+      signal: abortController.signal,
+      maxRequestBodySize: state.currentLimits.maxPayloadBytes,
+    })
+  } catch (error) {
+    if (isRequestBodyTooLarge(error)) {
+      sendJsonError(response, 413, "request body too large", { connection: "close" })
+      return
+    }
+    throw error
+  }
+  const web = await applyWriteHeaders(rawWeb, request, response)
+  if (web === undefined) {
+    return
+  }
+  const legacy = await isLegacyRequest(web, undefined, {
+    maxRequestBodySize: SDK_BODY_LIMIT,
+  })
+  if (legacy) {
+    await handleLegacyMcpRequest(state, request, response, web, method, authInfo)
+    return
+  }
+  // Track modern subscriptions/listen filters and the session hint before
+  // createMcpHandler consumes the request body.
+  await handleModernMcpRequest(state, request, response, web, method, authInfo)
+}
+
+async function routeRequest(
+  state: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  reload: () => ReloadReport,
+): Promise<void> {
+  response.on("error", () => undefined)
+  request.on("error", () => undefined)
+  const method = request.method ?? "GET"
+  const url = new URL(request.url ?? "/", "http://localhost")
+  const secure = state.tls !== undefined
+  if (url.pathname !== "/mcp" && url.pathname !== "/metrics" && url.pathname !== "/admin/reload") {
+    sendJsonError(response, 404, "not found")
+    return
+  }
+  if (!isHostAllowed(request, state.allowedHostnames)) {
+    sendJsonError(response, 403, "forbidden host")
+    return
+  }
+  if (
+    !isOriginAllowed(request, secure, state.extraOrigins, state.behindProxy, state.allowedHostnames)
+  ) {
+    sendJsonError(response, 403, "forbidden origin")
+    return
+  }
+  const auth = await authenticate(request, state.authConfig, state.env)
+  if ("response" in auth) {
+    await sendWebResponse(response, auth.response, acceptEncodingOf(request))
+    return
+  }
+  const authInfo = auth.authInfo
+  if (url.pathname === "/metrics") {
+    await handleMetricsRequest(state, response, method, authInfo)
+    return
+  }
+  if (url.pathname === "/admin/reload") {
+    handleAdminReloadRequest(response, method, authInfo, reload)
+    return
+  }
+  await handleMcpRequest(state, request, response, method, authInfo)
+}
+
+function createRequestHandler(
+  state: HttpServerContext,
+  lifecycle: HttpLifecycle,
+  reload: () => ReloadReport,
+): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request: IncomingMessage, response: ServerResponse): void => {
+    if (lifecycle.closing) {
       sendJsonError(response, 503, "server is draining", { connection: "close" })
       return
     }
-    activeRequests += 1
-    void routeRequest(request, response)
+    lifecycle.activeRequests += 1
+    void routeRequest(state, request, response, reload)
       .catch((error: unknown) => {
         warn(`HTTP request failed: ${describe(error)}`)
         if (!response.headersSent) {
@@ -1185,17 +1503,24 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         }
       })
       .finally(() => {
-        activeRequests -= 1
-        if (activeRequests === 0) {
-          for (const resolve of idleWaiters.splice(0)) {
+        lifecycle.activeRequests -= 1
+        if (lifecycle.activeRequests === 0) {
+          for (const resolve of lifecycle.idleWaiters.splice(0)) {
             resolve()
           }
         }
       })
   }
-  let server: Server
+}
+
+async function listenHttpServer(
+  state: HttpServerContext,
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+  port: number,
+): Promise<Server> {
+  const tls = state.tls
   try {
-    server =
+    const server =
       tls === undefined
         ? createHttpServer(handler)
         : createHttpsServer(
@@ -1211,50 +1536,78 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     server.requestTimeout = 0
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject)
-      server.listen(port, host, () => resolve())
+      server.listen(port, state.host, () => resolve())
     })
+    return server
   } catch (error) {
-    await modernHandler?.close().catch(() => undefined)
-    await runtime.close().catch(() => undefined)
+    await state.modernHandler?.close().catch(() => undefined)
+    await state.runtime.close().catch(() => undefined)
     throw error
   }
+}
+
+async function drainActiveRequests(lifecycle: HttpLifecycle): Promise<void> {
+  if (lifecycle.activeRequests === 0) {
+    return
+  }
+  await Promise.race([
+    new Promise<void>((resolve) => lifecycle.idleWaiters.push(resolve)),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 10_000)
+      timer.unref()
+    }),
+  ])
+}
+
+async function closeHttpServer(
+  state: HttpServerContext,
+  server: Server,
+  lifecycle: HttpLifecycle,
+): Promise<void> {
+  lifecycle.closing = true
+  // F13 graceful drain: let in-flight requests finish within a bound before closing sockets.
+  await drainActiveRequests(lifecycle)
+  for (const [sessionId, session] of state.legacySessions) {
+    state.subscriptions.clearLegacy(sessionId)
+    await session.transport.close().catch(() => undefined)
+  }
+  state.legacySessions.clear()
+  await state.modernHandler?.close()
+  await new Promise<void>((resolve) => {
+    server.closeAllConnections?.()
+    server.close(() => resolve())
+  })
+  await state.options.onClose?.()
+  await state.runtime.close()
+}
+
+export async function startHttpServer(options: HttpServerOptions = {}): Promise<HttpServerHandle> {
+  const sourceEnv = options.env ?? process.env
+  const initial = await resolveInitialHttpConfig(options, sourceEnv)
+  const metrics = options.metrics ?? new Metrics()
+  const runtime = await bootstrapHttpRuntime(options, sourceEnv, metrics)
+  const state = createHttpContext(options, initial, runtime, metrics)
+  state.modernHandler = createModernHandler(state)
+  const reload = (): ReloadReport => reloadHttpServer(state)
+  const lifecycle: HttpLifecycle = { closing: false, activeRequests: 0, idleWaiters: [] }
+  const handler = createRequestHandler(state, lifecycle, reload)
+  const server = await listenHttpServer(state, handler, initial.port)
   const address = server.address() as AddressInfo
-  const boundHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
-  const scheme = tls === undefined ? "http" : "https"
+  const boundHost =
+    state.host.includes(":") && !state.host.startsWith("[") ? `[${state.host}]` : state.host
+  const scheme = state.tls === undefined ? "http" : "https"
   const url = `${scheme}://${boundHost}:${address.port}`
   void runtime.maintenance.runNow()
   runtime.maintenance.start()
   return {
     url,
-    host,
+    host: state.host,
     port: address.port,
     metrics,
-    graph: activeGraph,
+    graph: state.graph,
     reload,
     close: async (): Promise<void> => {
-      closing = true
-      // F13 graceful drain: let in-flight requests finish within a bound before closing sockets.
-      if (activeRequests > 0) {
-        await Promise.race([
-          new Promise<void>((resolve) => idleWaiters.push(resolve)),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 10_000)
-            timer.unref()
-          }),
-        ])
-      }
-      for (const [sessionId, session] of legacySessions) {
-        sharedSubscriptions.clearLegacy(sessionId)
-        await session.transport.close().catch(() => undefined)
-      }
-      legacySessions.clear()
-      await modernHandler?.close()
-      await new Promise<void>((resolve) => {
-        server.closeAllConnections?.()
-        server.close(() => resolve())
-      })
-      await options.onClose?.()
-      await runtime.close()
+      await closeHttpServer(state, server, lifecycle)
     },
   }
 }

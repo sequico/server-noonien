@@ -249,21 +249,30 @@ function optionalString(record: Record<string, unknown>, field: string): string 
   return value
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: checkpoint validation covers every folded record type
-export function deserializeFold(raw: unknown): FoldState {
-  if (!isRecord(raw)) {
-    throw new Error("corrupt checkpoint: fold is not an object")
-  }
-  const state = new FoldStateClass()
-  for (const pair of parsePairs(raw["entities"], "entities")) {
+function hydrateElementMap(raw: unknown, field: "entities" | "relations", state: FoldState): void {
+  const map = field === "entities" ? state.entities : state.relations
+  for (const pair of parsePairs(raw, field)) {
     const data = parseWinner(pair[1])
-    state.entities.set(pair[0], data)
+    map.set(pair[0], data)
   }
-  for (const pair of parsePairs(raw["relations"], "relations")) {
-    const data = parseWinner(pair[1])
-    state.relations.set(pair[0], data)
+}
+
+function parseObservationAdds(value: unknown): Map<number, Operation> {
+  if (!Array.isArray(value)) {
+    throw new Error("corrupt checkpoint: invalid observation adds")
   }
-  for (const pair of parsePairs(raw["observations"], "observations")) {
+  const adds = new Map<number, Operation>()
+  for (const entry of value) {
+    if (!Array.isArray(entry) || typeof entry[0] !== "number") {
+      throw new Error("corrupt checkpoint: invalid observation add")
+    }
+    adds.set(entry[0], parseOperation(entry[1]))
+  }
+  return adds
+}
+
+function hydrateObservations(raw: unknown, state: FoldState): void {
+  for (const pair of parsePairs(raw, "observations")) {
     const [key, value] = pair
     if (
       !isRecord(value) ||
@@ -272,91 +281,89 @@ export function deserializeFold(raw: unknown): FoldState {
     ) {
       throw new Error("corrupt checkpoint: invalid observation group")
     }
-    const adds = new Map<number, Operation>()
-    if (!Array.isArray(value["adds"])) {
-      throw new Error("corrupt checkpoint: invalid observation adds")
-    }
-    for (const entry of value["adds"]) {
-      if (!Array.isArray(entry) || typeof entry[0] !== "number") {
-        throw new Error("corrupt checkpoint: invalid observation add")
-      }
-      adds.set(entry[0], parseOperation(entry[1]))
-    }
     state.observations.set(key, {
       entityName: value["entityName"],
       content: value["content"],
-      adds,
+      adds: parseObservationAdds(value["adds"]),
       lastDelete:
         value["lastDelete"] === undefined ? undefined : parseOperation(value["lastDelete"]),
     })
   }
-  if (!Array.isArray(raw["annotations"])) {
+}
+
+function hydrateAnnotations(raw: unknown, state: FoldState): void {
+  if (!Array.isArray(raw)) {
     throw new Error("corrupt checkpoint: missing annotations")
   }
-  for (const record of raw["annotations"]) {
+  for (const record of raw) {
     if (!isRecord(record)) {
       throw new Error("corrupt checkpoint: invalid annotation")
     }
     const base = parseObservationRecordBase(record)
+    const source = optionalString(record, "source")
+    const expiresAt = optionalString(record, "expiresAt")
     const value: AnnotationRecord = {
       ...base,
-      ...(optionalString(record, "source") === undefined
-        ? {}
-        : { source: optionalString(record, "source") }),
-      ...(optionalString(record, "expiresAt") === undefined
-        ? {}
-        : { expiresAt: optionalString(record, "expiresAt") }),
+      ...(source === undefined ? {} : { source }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
     }
     const key = observationContentKey(base.entityName, base.content)
     state.annotations.set(key, value)
   }
-  for (const [field, mapName] of [
-    ["confirmations", "confirmations"],
-    ["attachments", "attachments"],
-    ["clears", "clears"],
-  ] as const) {
+}
+
+const OBSERVATION_META_MAPS = ["confirmations", "attachments", "clears"] as const
+
+function parseObservationMetaRecord(
+  record: Record<string, unknown>,
+  mapName: (typeof OBSERVATION_META_MAPS)[number],
+  state: FoldState,
+): void {
+  const base = parseObservationRecordBase(record)
+  const obsKey = observationContentKey(base.entityName, base.content)
+  if (mapName === "confirmations") {
+    state.confirmations.set(obsKey, base)
+    return
+  }
+  if (mapName === "attachments") {
+    const hash = optionalString(record, "hash")
+    const mime = optionalString(record, "mime")
+    if (hash === undefined || mime === undefined) {
+      throw new Error("corrupt checkpoint: invalid attachment record")
+    }
+    const name = optionalString(record, "name")
+    state.attachments.set(observationAttachmentKey(obsKey, hash), {
+      ...base,
+      hash,
+      mime,
+      ...(name === undefined ? {} : { name }),
+    })
+    return
+  }
+  const clearField = optionalString(record, "field")
+  if (clearField !== "annotation" && clearField !== "confirmation" && clearField !== "attachment") {
+    throw new Error("corrupt checkpoint: invalid clear field")
+  }
+  state.clears.set(observationClearKey(obsKey, clearField), { ...base, field: clearField })
+}
+
+function hydrateObservationMetaRecords(raw: Record<string, unknown>, state: FoldState): void {
+  for (const mapName of OBSERVATION_META_MAPS) {
     const list = raw[mapName]
     if (!Array.isArray(list)) {
-      throw new Error(`corrupt checkpoint: missing ${field}`)
+      throw new Error(`corrupt checkpoint: missing ${mapName}`)
     }
     for (const record of list) {
       if (!isRecord(record)) {
-        throw new Error(`corrupt checkpoint: invalid ${field}`)
+        throw new Error(`corrupt checkpoint: invalid ${mapName}`)
       }
-      const base = parseObservationRecordBase(record)
-      const obsKey = observationContentKey(base.entityName, base.content)
-      if (mapName === "confirmations") {
-        state.confirmations.set(obsKey, base)
-      } else if (mapName === "attachments") {
-        const hash = optionalString(record, "hash")
-        const mime = optionalString(record, "mime")
-        if (hash === undefined || mime === undefined) {
-          throw new Error("corrupt checkpoint: invalid attachment record")
-        }
-        state.attachments.set(observationAttachmentKey(obsKey, hash), {
-          ...base,
-          hash,
-          mime,
-          ...(optionalString(record, "name") === undefined
-            ? {}
-            : { name: optionalString(record, "name") }),
-        })
-      } else {
-        const clearField = optionalString(record, "field")
-        if (
-          clearField !== "annotation" &&
-          clearField !== "confirmation" &&
-          clearField !== "attachment"
-        ) {
-          throw new Error("corrupt checkpoint: invalid clear field")
-        }
-        state.clears.set(observationClearKey(obsKey, clearField), { ...base, field: clearField })
-      }
+      parseObservationMetaRecord(record, mapName, state)
     }
   }
-  // Newer side maps: their records are self-describing JSON; validate the
-  // common envelope fields and keep the exact logical payload.
-  for (const record of parseRecords(raw["conflictSettles"], "conflictSettles")) {
+}
+
+function hydrateConflictSettles(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "conflictSettles")) {
     const base = parseRecordBase(record)
     if (typeof record["present"] !== "boolean" || typeof record["value"] !== "string") {
       throw new Error("corrupt checkpoint: invalid conflict settle")
@@ -371,7 +378,10 @@ export function deserializeFold(raw: unknown): FoldState {
       value: record["value"],
     })
   }
-  for (const record of parseRecords(raw["aliases"], "aliases")) {
+}
+
+function hydrateAliases(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "aliases")) {
     const base = parseRecordBase(record)
     const alias = optionalString(record, "alias")
     if (alias === undefined || typeof record["removed"] !== "boolean") {
@@ -387,7 +397,10 @@ export function deserializeFold(raw: unknown): FoldState {
       removed: record["removed"],
     })
   }
-  for (const record of parseRecords(raw["purgeMarkers"], "purgeMarkers")) {
+}
+
+function hydratePurgeMarkers(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "purgeMarkers")) {
     const base = parseRecordBase(record)
     const markerId = optionalString(record, "markerId")
     const createdAt = optionalString(record, "createdAt")
@@ -404,7 +417,10 @@ export function deserializeFold(raw: unknown): FoldState {
       createdAt,
     })
   }
-  for (const record of parseRecords(raw["purgeRedactions"], "purgeRedactions")) {
+}
+
+function hydratePurgeRedactions(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "purgeRedactions")) {
     const base = parseRecordBase(record)
     const markerId = optionalString(record, "markerId")
     const targetOpId = optionalString(record, "targetOpId")
@@ -431,21 +447,25 @@ export function deserializeFold(raw: unknown): FoldState {
       ...(on === undefined ? {} : { on }),
     })
   }
-  for (const record of parseRecords(raw["purgeAcks"], "purgeAcks")) {
+}
+
+function hydratePurgeAcks(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "purgeAcks")) {
     const base = parseRecordBase(record)
     const markerId = optionalString(record, "markerId")
     const ackingNode = optionalString(record, "ackingNode")
+    const rawShards = record["shards"]
     if (
       markerId === undefined ||
       markerId === "" ||
       ackingNode === undefined ||
       ackingNode === "" ||
-      !isRecord(record["shards"])
+      !isRecord(rawShards)
     ) {
       throw new Error("corrupt checkpoint: invalid purge ack")
     }
     const shards = shardSequences()
-    for (const [key, value] of Object.entries(record["shards"])) {
+    for (const [key, value] of Object.entries(rawShards)) {
       if (typeof value !== "number" || !Number.isInteger(value)) {
         throw new Error("corrupt checkpoint: invalid purge ack shard sequence")
       }
@@ -463,7 +483,10 @@ export function deserializeFold(raw: unknown): FoldState {
       blobs,
     })
   }
-  for (const record of parseRecords(raw["idempotency"], "idempotency")) {
+}
+
+function hydrateIdempotency(raw: unknown, state: FoldState): void {
+  for (const record of parseRecords(raw, "idempotency")) {
     const base = parseRecordBase(record)
     const node = optionalString(record, "node")
     const opId = optionalString(record, "opId")
@@ -498,6 +521,26 @@ export function deserializeFold(raw: unknown): FoldState {
     }
     state.idempotency.set(idempotencyRecordKey(view), view)
   }
+}
+
+export function deserializeFold(raw: unknown): FoldState {
+  if (!isRecord(raw)) {
+    throw new Error("corrupt checkpoint: fold is not an object")
+  }
+  const state = new FoldStateClass()
+  hydrateElementMap(raw["entities"], "entities", state)
+  hydrateElementMap(raw["relations"], "relations", state)
+  hydrateObservations(raw["observations"], state)
+  hydrateAnnotations(raw["annotations"], state)
+  hydrateObservationMetaRecords(raw, state)
+  // Newer side maps: their records are self-describing JSON; validate the
+  // common envelope fields and keep the exact logical payload.
+  hydrateConflictSettles(raw["conflictSettles"], state)
+  hydrateAliases(raw["aliases"], state)
+  hydratePurgeMarkers(raw["purgeMarkers"], state)
+  hydratePurgeRedactions(raw["purgeRedactions"], state)
+  hydratePurgeAcks(raw["purgeAcks"], state)
+  hydrateIdempotency(raw["idempotency"], state)
   return state
 }
 

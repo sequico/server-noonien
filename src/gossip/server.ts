@@ -275,6 +275,108 @@ function rememberSnapshot(cache: SnapshotCache, key: string, entry: CachedSnapsh
   cache.bytes += entry.artifact.compressed.byteLength
 }
 
+interface ByteBudgetSetup {
+  readonly charge: (chunk: string | Buffer | Uint8Array) => void
+  readonly chargeRequest: RequestBodyCharge | undefined
+}
+
+type ByteBudgetResult = ByteBudgetSetup | { readonly refusal: string }
+
+/** Charge this request against its peer's bytes-per-window budget. */
+function prepareByteBudget(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+  byteLimit: number,
+  byteWindowMs: number,
+): ByteBudgetResult {
+  let byteStates = peerByteState.get(options)
+  if (byteStates === undefined) {
+    byteStates = new Map()
+    peerByteState.set(options, byteStates)
+  }
+  const limitKey = peerLimitKey(request)
+  const now = Date.now()
+  boundPeerStateMap(byteStates, limitKey)
+  const current = byteStates.get(limitKey) ?? { bytes: 0, windowStart: now }
+  if (now - current.windowStart >= byteWindowMs) {
+    current.bytes = 0
+    current.windowStart = now
+  }
+  const declared = Number(request.headers["content-length"] ?? "0")
+  const declaredBytes = Number.isFinite(declared) && declared > 0 ? declared : 0
+  if (current.bytes + declaredBytes > byteLimit) {
+    return { refusal: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` }
+  }
+  current.bytes += declaredBytes
+  byteStates.set(limitKey, current)
+  const charge = (chunk: string | Buffer | Uint8Array): void => {
+    const size = typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength
+    current.bytes += size
+    byteStates?.set(limitKey, current)
+  }
+  const hasDeclaredLength = typeof request.headers["content-length"] === "string"
+  const chargeRequest: RequestBodyCharge | undefined = hasDeclaredLength
+    ? undefined
+    : (bytes) => {
+        if (current.bytes + bytes > byteLimit) {
+          return `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}`
+        }
+        current.bytes += bytes
+        byteStates?.set(limitKey, current)
+        return undefined
+      }
+  return { charge, chargeRequest }
+}
+
+function instrumentResponse(
+  response: ServerResponse,
+  charge: (chunk: string | Buffer | Uint8Array) => void,
+): void {
+  const originalWrite = response.write.bind(response)
+  response.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
+    charge(chunk)
+    return (originalWrite as (...parameters: unknown[]) => boolean)(chunk, ...args)
+  }) as typeof response.write
+  const originalEnd = response.end.bind(response)
+  response.end = ((chunk?: string | Uint8Array, ...args: unknown[]) => {
+    if (chunk !== undefined && typeof chunk !== "function") {
+      charge(chunk)
+    }
+    return (originalEnd as (...parameters: unknown[]) => ServerResponse)(chunk, ...args)
+  }) as typeof response.end
+}
+
+function answerRequestError(
+  error: unknown,
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
+  if (error instanceof PayloadTooLargeError) {
+    // Send the status and let the connection close after the body is flushed.
+    sendJsonResponse(response, 413, { error: error.message }, { connection: "close" })
+    request.resume()
+    return
+  }
+  if (error instanceof HttpError) {
+    if (error.status === 429) {
+      sendJsonResponse(
+        response,
+        429,
+        { error: error.message },
+        { "retry-after": "1", connection: "close" },
+      )
+      request.resume()
+    } else {
+      sendJsonResponse(response, error.status, { error: error.message })
+    }
+    return
+  }
+  // Do not echo an internal error to the peer — it can leak paths and state.
+  // Log it here and answer generically.
+  warn(`request failed: ${describe(error)}`)
+  sendJsonResponse(response, 500, { error: "internal error" })
+}
+
 /** Start the HTTP/JSON service that serves this node's shards and membership. */
 export function startGossipServer(options: GossipServerOptions): Promise<GossipServer> {
   const startedAt = Date.now()
@@ -283,7 +385,14 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
   const idleWaiters: (() => void)[] = []
   const byteLimit = options.maxBytesPerRound ?? 64 * 1024 * 1024
   const byteWindowMs = options.byteBudgetWindowMs ?? 60_000
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: request handler enforces draining, budgets, routing and authentication
+  const finishRequest = (): void => {
+    activeRequests -= 1
+    if (activeRequests === 0) {
+      for (const resolve of idleWaiters.splice(0)) {
+        resolve()
+      }
+    }
+  }
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
     if (closing) {
       sendJsonResponse(response, 503, { error: "server is draining" }, { connection: "close" })
@@ -294,65 +403,12 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
       sendJsonResponse(response, 429, { error: refused }, { "retry-after": "1" })
       return
     }
-    let byteStates = peerByteState.get(options)
-    if (byteStates === undefined) {
-      byteStates = new Map()
-      peerByteState.set(options, byteStates)
-    }
-    const limitKey = peerLimitKey(request)
-    const now = Date.now()
-    boundPeerStateMap(byteStates, limitKey)
-    const current = byteStates.get(limitKey) ?? { bytes: 0, windowStart: now }
-    if (now - current.windowStart >= byteWindowMs) {
-      current.bytes = 0
-      current.windowStart = now
-    }
-    const declared = Number(request.headers["content-length"] ?? "0")
-    const declaredBytes = Number.isFinite(declared) && declared > 0 ? declared : 0
-    if (current.bytes + declaredBytes > byteLimit) {
-      sendJsonResponse(
-        response,
-        429,
-        { error: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` },
-        { "retry-after": "1" },
-      )
+    const budget = prepareByteBudget(options, request, byteLimit, byteWindowMs)
+    if ("refusal" in budget) {
+      sendJsonResponse(response, 429, { error: budget.refusal }, { "retry-after": "1" })
       return
     }
-    current.bytes += declaredBytes
-    byteStates.set(limitKey, current)
-    const charge = (chunk: string | Buffer | Uint8Array): void => {
-      const size =
-        typeof chunk === "string"
-          ? Buffer.byteLength(chunk)
-          : chunk instanceof Buffer
-            ? chunk.byteLength
-            : chunk.byteLength
-      current.bytes += size
-      byteStates?.set(limitKey, current)
-    }
-    const hasDeclaredLength = typeof request.headers["content-length"] === "string"
-    const chargeRequest: RequestBodyCharge | undefined = hasDeclaredLength
-      ? undefined
-      : (bytes) => {
-          if (current.bytes + bytes > byteLimit) {
-            return `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}`
-          }
-          current.bytes += bytes
-          byteStates?.set(limitKey, current)
-          return undefined
-        }
-    const originalWrite = response.write.bind(response)
-    response.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
-      charge(chunk)
-      return (originalWrite as (...parameters: unknown[]) => boolean)(chunk, ...args)
-    }) as typeof response.write
-    const originalEnd = response.end.bind(response)
-    response.end = ((chunk?: string | Uint8Array, ...args: unknown[]) => {
-      if (chunk !== undefined && typeof chunk !== "function") {
-        charge(chunk)
-      }
-      return (originalEnd as (...parameters: unknown[]) => ServerResponse)(chunk, ...args)
-    }) as typeof response.end
+    instrumentResponse(response, budget.charge)
     activeRequests += 1
     // A peer that hangs up mid-response is routine: a page it truncated at its own cap, a
     // restart, a network drop. The write error belongs to that connection, not to the
@@ -360,41 +416,9 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
     // daemon and stop the whole mesh.
     response.on("error", () => undefined)
     request.on("error", () => undefined)
-    void handle(options, request, response, startedAt, chargeRequest)
-      .catch((error: unknown) => {
-        if (error instanceof PayloadTooLargeError) {
-          // Send the status and let the connection close after the body is flushed.
-          sendJsonResponse(response, 413, { error: error.message }, { connection: "close" })
-          request.resume()
-          return
-        }
-        if (error instanceof HttpError) {
-          if (error.status === 429) {
-            sendJsonResponse(
-              response,
-              429,
-              { error: error.message },
-              { "retry-after": "1", connection: "close" },
-            )
-            request.resume()
-          } else {
-            sendJsonResponse(response, error.status, { error: error.message })
-          }
-          return
-        }
-        // Do not echo an internal error to the peer — it can leak paths and state.
-        // Log it here and answer generically.
-        warn(`request failed: ${describe(error)}`)
-        sendJsonResponse(response, 500, { error: "internal error" })
-      })
-      .finally(() => {
-        activeRequests -= 1
-        if (activeRequests === 0) {
-          for (const resolve of idleWaiters.splice(0)) {
-            resolve()
-          }
-        }
-      })
+    void handle(options, request, response, startedAt, budget.chargeRequest)
+      .catch((error: unknown) => answerRequestError(error, request, response))
+      .finally(finishRequest)
   }
   const server: Server =
     options.tls === undefined
@@ -682,8 +706,17 @@ function announceOf(request: IncomingMessage): Announced | undefined {
   }
 }
 
+interface GetContext {
+  readonly options: GossipServerOptions
+  readonly request: IncomingMessage
+  readonly url: URL
+  readonly response: ServerResponse
+  readonly startedAt: number
+}
+
+type GetRoute = (context: GetContext) => boolean | Promise<boolean>
+
 /** Serve the read-only metadata routes; `false` when the path is none of them. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: GET router owns every read-only metadata endpoint
 async function handleGet(
   options: GossipServerOptions,
   request: IncomingMessage,
@@ -691,256 +724,363 @@ async function handleGet(
   response: ServerResponse,
   startedAt: number,
 ): Promise<boolean> {
-  if (url.pathname === "/health") {
-    resolveScope(options, request, url)
-    sendJsonResponse(response, 200, { status: "ok" })
-    return true
-  }
-  if (url.pathname === "/info") {
-    sendJsonResponse(response, 200, {
-      ...options.membership.self(),
-      protocol: PROTOCOL_VERSION,
-      capabilities: options.capabilities ?? V2_CAPABILITIES,
-      scopes: servedScopes(options),
-      now: Date.now(),
-    })
-    return true
-  }
-  if (url.pathname === "/sync") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    sendJsonResponse(response, 200, {
-      ...(await buildSyncView(options, scope, data)),
-      now: Date.now(),
-    })
-    return true
-  }
-  if (url.pathname === "/peers") {
-    resolveScope(options, request, url)
-    sendJsonResponse(response, 200, {
-      peers: options.membership.known().map((entry) => ({
-        ...entry,
-        health: options.membership.healthOf(entry.node),
-      })),
-    })
-    return true
-  }
-  if (url.pathname === "/status") {
-    resolveScope(options, request, url)
-    sendJsonResponse(response, 200, await nodeStatus(options, startedAt))
-    return true
-  }
-  if (url.pathname === "/membership") {
-    resolveScope(options, request, url)
-    sendJsonResponse(response, 200, { peers: options.membership.known() })
-    return true
-  }
-  if (url.pathname === "/graph") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    const ceiling = options.maxGraphOps ?? MAX_GRAPH_OPS
-    const total = (await data.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
-    if (total > ceiling) {
-      sendJsonResponse(response, 413, {
-        error:
-          `the local replica holds ${total} operations, above the ${ceiling} this ` +
-          "route serves in one request; read the shards instead",
-      })
-      return true
-    }
-    const allOps = await data.replica.allOps()
-    sendJsonResponse(response, 200, foldOperations(visibleOperations(allOps).visible))
-    return true
-  }
-  if (url.pathname === "/shards") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    sendJsonResponse(response, 200, { shards: await data.replica.list() })
-    return true
-  }
-  if (url.pathname === "/shards/digest") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    await serveDigest(data, url, response)
-    return true
-  }
-  if (url.pathname === "/shards/coverage") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    sendJsonResponse(response, 200, { shards: await computeCoverage(data.replica) })
-    return true
+  const route = GET_ROUTES.get(url.pathname)
+  if (route !== undefined) {
+    return route({ options, request, url, response, startedAt })
   }
   const snapshotMatch = /^\/shards\/([^/]+)\/snapshot$/.exec(url.pathname)
   if (snapshotMatch?.[1] !== undefined) {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    let node: string
-    try {
-      node = decodeURIComponent(snapshotMatch[1])
-    } catch {
-      sendJsonResponse(response, 400, { error: "malformed node id" })
-      return true
-    }
-    if (!isSafeNodeId(node)) {
-      sendJsonResponse(response, 400, { error: "unsafe node id" })
-      return true
-    }
-    const snapshot = await data.replica.snapshotOf(node)
-    const allOps = await data.replica.allOps()
-    const signature = purgeSignature(allOps)
-    const cache = snapshotCacheFor(options)
-    const cacheKey = `${scope}|${node}`
-    const cached = cache.map.get(cacheKey)
-    let entry: CachedSnapshot
-    if (
-      cached !== undefined &&
-      cached.generation === snapshot.generation &&
-      cached.maxSeq === snapshot.maxSeq &&
-      cached.opsCount === snapshot.ops.length &&
-      cached.purgeSignature === signature
-    ) {
-      entry = cached
-    } else {
-      const purge = collectPurgeState(allOps)
-      const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
-      const ops = reconcileTransactionTags(
-        snapshot.ops.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
-        { preserveIncomplete: incompleteKeys },
-      )
-      entry = {
-        generation: snapshot.generation,
-        maxSeq: snapshot.maxSeq,
-        opsCount: snapshot.ops.length,
-        purgeSignature: signature,
-        artifact: await buildShardSnapshot({
-          scope,
-          node,
-          generation: snapshot.generation,
-          maxSeq: snapshot.maxSeq,
-          ops,
-        }),
-      }
-      rememberSnapshot(cache, cacheKey, entry)
-    }
-    const compressed = entry.artifact.compressed
-    const headers: Record<string, string> = {
-      "content-type": "application/x-ndjson",
-      "content-encoding": "gzip",
-      "x-noonien-encoding": "gzip",
-      ...snapshotHeaders(entry.artifact.manifest),
-    }
-    const range = request.headers.range
-    if (typeof range === "string") {
-      const parsed = parseByteRange(range, compressed.byteLength)
-      if (parsed === "unsupported") {
-        sendJsonResponse(response, 416, { error: "unsupported range" })
-        return true
-      }
-      if (parsed === "unsatisfiable") {
-        sendJsonResponse(
-          response,
-          416,
-          { error: "range not satisfiable" },
-          { "content-range": `bytes */${compressed.byteLength}` },
-        )
-        return true
-      }
-      const slice = compressed.subarray(parsed.start, parsed.end + 1)
-      response.writeHead(206, {
-        ...headers,
-        "content-length": String(slice.byteLength),
-        "content-range": `bytes ${parsed.start}-${parsed.end}/${compressed.byteLength}`,
-      })
-      response.end(slice)
-      return true
-    }
-    response.writeHead(200, {
-      ...headers,
-      "content-length": String(compressed.byteLength),
-    })
-    response.end(compressed)
-    return true
+    return handleSnapshotGet(options, request, url, response, snapshotMatch[1])
   }
   const blobMatch = /^\/blobs\/([0-9a-f]{64})$/.exec(url.pathname)
   if (blobMatch?.[1] !== undefined) {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    if (data.backend === undefined) {
-      sendJsonResponse(response, 404, { error: "blob store unavailable" })
-      return true
-    }
-    const store = new BlobStore(data.backend, blobLimitsFromEnv())
-    const hash = blobMatch[1]
-    if (request.method === "HEAD") {
-      const meta = await store.stat(hash)
-      if (meta === undefined) {
-        sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
-        return true
-      }
-      response.writeHead(200, {
-        "content-type": meta.mime,
-        "content-length": String(meta.size),
-        "x-noonien-sha256": meta.hash,
-      })
-      response.end()
-      return true
-    }
-    const blob = await store.get(hash).catch(() => undefined)
-    if (blob === undefined) {
-      sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
-      return true
-    }
-    const range = request.headers.range
-    if (typeof range === "string") {
-      const parsed = parseByteRange(range, blob.bytes.byteLength)
-      if (parsed === "unsupported") {
-        sendJsonResponse(response, 416, { error: "unsupported range" })
-        return true
-      }
-      if (parsed === "unsatisfiable") {
-        sendJsonResponse(
-          response,
-          416,
-          { error: "range not satisfiable" },
-          { "content-range": `bytes */${blob.bytes.byteLength}` },
-        )
-        return true
-      }
-      const slice = blob.bytes.subarray(parsed.start, parsed.end + 1)
-      response.writeHead(206, {
-        "content-type": blob.mime,
-        "content-length": String(slice.byteLength),
-        "content-range": `bytes ${parsed.start}-${parsed.end}/${blob.bytes.byteLength}`,
-        "x-noonien-sha256": blob.hash,
-      })
-      response.end(slice)
-      return true
-    }
-    response.writeHead(200, {
-      "content-type": blob.mime,
-      "content-length": String(blob.bytes.byteLength),
-      "x-noonien-sha256": blob.hash,
-    })
-    response.end(blob.bytes)
-    return true
-  }
-  if (url.pathname === "/metrics" && options.metrics !== undefined) {
-    resolveScope(options, request, url)
-    await options.refreshMetrics?.().catch(() => undefined)
-    response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
-    response.end(options.metrics.render())
-    return true
-  }
-  if (url.pathname === "/watermark") {
-    const scope = resolveScope(options, request, url)
-    const data = requireScopeData(options, scope)
-    if (data.watermark !== undefined) {
-      sendJsonResponse(response, 200, data.watermark())
-      return true
-    }
+    return handleBlobGet(options, request, url, response, blobMatch[1])
   }
   return false
 }
+
+function getHealth(context: GetContext): boolean {
+  const { options, request, url, response } = context
+  resolveScope(options, request, url)
+  sendJsonResponse(response, 200, { status: "ok" })
+  return true
+}
+
+function getInfo(context: GetContext): boolean {
+  const { options, response } = context
+  sendJsonResponse(response, 200, {
+    ...options.membership.self(),
+    protocol: PROTOCOL_VERSION,
+    capabilities: options.capabilities ?? V2_CAPABILITIES,
+    scopes: servedScopes(options),
+    now: Date.now(),
+  })
+  return true
+}
+
+async function getSync(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  sendJsonResponse(response, 200, {
+    ...(await buildSyncView(options, scope, data)),
+    now: Date.now(),
+  })
+  return true
+}
+
+function getPeers(context: GetContext): boolean {
+  const { options, request, url, response } = context
+  resolveScope(options, request, url)
+  sendJsonResponse(response, 200, {
+    peers: options.membership.known().map((entry) => ({
+      ...entry,
+      health: options.membership.healthOf(entry.node),
+    })),
+  })
+  return true
+}
+
+async function getStatus(context: GetContext): Promise<boolean> {
+  const { options, request, url, response, startedAt } = context
+  resolveScope(options, request, url)
+  sendJsonResponse(response, 200, await nodeStatus(options, startedAt))
+  return true
+}
+
+function getMembership(context: GetContext): boolean {
+  const { options, request, url, response } = context
+  resolveScope(options, request, url)
+  sendJsonResponse(response, 200, { peers: options.membership.known() })
+  return true
+}
+
+async function getGraph(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  const ceiling = options.maxGraphOps ?? MAX_GRAPH_OPS
+  const total = (await data.replica.list()).reduce((sum, shard) => sum + shard.count, 0)
+  if (total > ceiling) {
+    sendJsonResponse(response, 413, {
+      error:
+        `the local replica holds ${total} operations, above the ${ceiling} this ` +
+        "route serves in one request; read the shards instead",
+    })
+    return true
+  }
+  const allOps = await data.replica.allOps()
+  sendJsonResponse(response, 200, foldOperations(visibleOperations(allOps).visible))
+  return true
+}
+
+async function getShards(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  sendJsonResponse(response, 200, { shards: await data.replica.list() })
+  return true
+}
+
+async function getShardsDigest(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  await serveDigest(data, url, response)
+  return true
+}
+
+async function getShardsCoverage(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  sendJsonResponse(response, 200, { shards: await computeCoverage(data.replica) })
+  return true
+}
+
+async function getMetrics(context: GetContext): Promise<boolean> {
+  const { options, request, url, response } = context
+  const { metrics } = options
+  if (metrics === undefined) {
+    return false
+  }
+  resolveScope(options, request, url)
+  await options.refreshMetrics?.().catch(() => undefined)
+  response.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" })
+  response.end(metrics.render())
+  return true
+}
+
+function getWatermark(context: GetContext): boolean {
+  const { options, request, url, response } = context
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  if (data.watermark === undefined) {
+    return false
+  }
+  sendJsonResponse(response, 200, data.watermark())
+  return true
+}
+
+function decodePathNode(raw: string, response: ServerResponse): string | undefined {
+  let node: string
+  try {
+    node = decodeURIComponent(raw)
+  } catch {
+    sendJsonResponse(response, 400, { error: "malformed node id" })
+    return undefined
+  }
+  if (!isSafeNodeId(node)) {
+    sendJsonResponse(response, 400, { error: "unsafe node id" })
+    return undefined
+  }
+  return node
+}
+
+function snapshotMatches(
+  cached: CachedSnapshot | undefined,
+  snapshot: Awaited<ReturnType<ReplicaStore["snapshotOf"]>>,
+  signature: string,
+): cached is CachedSnapshot {
+  return (
+    cached !== undefined &&
+    cached.generation === snapshot.generation &&
+    cached.maxSeq === snapshot.maxSeq &&
+    cached.opsCount === snapshot.ops.length &&
+    cached.purgeSignature === signature
+  )
+}
+
+async function buildSnapshotEntry(
+  options: GossipServerOptions,
+  scope: string,
+  node: string,
+  snapshot: Awaited<ReturnType<ReplicaStore["snapshotOf"]>>,
+  allOps: readonly Operation[],
+  signature: string,
+): Promise<CachedSnapshot> {
+  const cache = snapshotCacheFor(options)
+  const cacheKey = `${scope}|${node}`
+  const cached = cache.map.get(cacheKey)
+  if (snapshotMatches(cached, snapshot, signature)) {
+    return cached
+  }
+  const purge = collectPurgeState(allOps)
+  const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
+  const ops = reconcileTransactionTags(
+    snapshot.ops.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+    { preserveIncomplete: incompleteKeys },
+  )
+  const entry: CachedSnapshot = {
+    generation: snapshot.generation,
+    maxSeq: snapshot.maxSeq,
+    opsCount: snapshot.ops.length,
+    purgeSignature: signature,
+    artifact: await buildShardSnapshot({
+      scope,
+      node,
+      generation: snapshot.generation,
+      maxSeq: snapshot.maxSeq,
+      ops,
+    }),
+  }
+  rememberSnapshot(cache, cacheKey, entry)
+  return entry
+}
+
+function sendByteRange(
+  response: ServerResponse,
+  range: string,
+  bytes: Uint8Array,
+  headers: Record<string, string>,
+): boolean {
+  const parsed = parseByteRange(range, bytes.byteLength)
+  if (parsed === "unsupported") {
+    sendJsonResponse(response, 416, { error: "unsupported range" })
+    return true
+  }
+  if (parsed === "unsatisfiable") {
+    sendJsonResponse(
+      response,
+      416,
+      { error: "range not satisfiable" },
+      { "content-range": `bytes */${bytes.byteLength}` },
+    )
+    return true
+  }
+  const slice = bytes.subarray(parsed.start, parsed.end + 1)
+  response.writeHead(206, {
+    ...headers,
+    "content-length": String(slice.byteLength),
+    "content-range": `bytes ${parsed.start}-${parsed.end}/${bytes.byteLength}`,
+  })
+  response.end(slice)
+  return true
+}
+
+function sendSnapshotResponse(
+  request: IncomingMessage,
+  response: ServerResponse,
+  entry: CachedSnapshot,
+): boolean {
+  const compressed = entry.artifact.compressed
+  const headers: Record<string, string> = {
+    "content-type": "application/x-ndjson",
+    "content-encoding": "gzip",
+    "x-noonien-encoding": "gzip",
+    ...snapshotHeaders(entry.artifact.manifest),
+  }
+  const range = request.headers.range
+  if (typeof range === "string") {
+    return sendByteRange(response, range, compressed, headers)
+  }
+  response.writeHead(200, {
+    ...headers,
+    "content-length": String(compressed.byteLength),
+  })
+  response.end(compressed)
+  return true
+}
+
+async function handleSnapshotGet(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+  url: URL,
+  response: ServerResponse,
+  rawNode: string,
+): Promise<boolean> {
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  const node = decodePathNode(rawNode, response)
+  if (node === undefined) {
+    return true
+  }
+  const snapshot = await data.replica.snapshotOf(node)
+  const allOps = await data.replica.allOps()
+  const signature = purgeSignature(allOps)
+  const entry = await buildSnapshotEntry(options, scope, node, snapshot, allOps, signature)
+  return sendSnapshotResponse(request, response, entry)
+}
+
+async function sendBlobHead(
+  store: BlobStore,
+  hash: string,
+  response: ServerResponse,
+): Promise<boolean> {
+  const meta = await store.stat(hash)
+  if (meta === undefined) {
+    sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
+    return true
+  }
+  response.writeHead(200, {
+    "content-type": meta.mime,
+    "content-length": String(meta.size),
+    "x-noonien-sha256": meta.hash,
+  })
+  response.end()
+  return true
+}
+
+function sendBlobBody(
+  request: IncomingMessage,
+  response: ServerResponse,
+  blob: NonNullable<Awaited<ReturnType<BlobStore["get"]>>>,
+): boolean {
+  const headers: Record<string, string> = {
+    "content-type": blob.mime,
+    "x-noonien-sha256": blob.hash,
+  }
+  const range = request.headers.range
+  if (typeof range === "string") {
+    return sendByteRange(response, range, blob.bytes, headers)
+  }
+  response.writeHead(200, {
+    ...headers,
+    "content-length": String(blob.bytes.byteLength),
+  })
+  response.end(blob.bytes)
+  return true
+}
+
+async function handleBlobGet(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+  url: URL,
+  response: ServerResponse,
+  hash: string,
+): Promise<boolean> {
+  const scope = resolveScope(options, request, url)
+  const data = requireScopeData(options, scope)
+  if (data.backend === undefined) {
+    sendJsonResponse(response, 404, { error: "blob store unavailable" })
+    return true
+  }
+  const store = new BlobStore(data.backend, blobLimitsFromEnv())
+  if (request.method === "HEAD") {
+    return sendBlobHead(store, hash, response)
+  }
+  const blob = await store.get(hash).catch(() => undefined)
+  if (blob === undefined) {
+    sendJsonResponse(response, 404, { error: `blob ${hash} not found` })
+    return true
+  }
+  return sendBlobBody(request, response, blob)
+}
+
+const GET_ROUTES: ReadonlyMap<string, GetRoute> = new Map<string, GetRoute>([
+  ["/health", getHealth],
+  ["/info", getInfo],
+  ["/sync", getSync],
+  ["/peers", getPeers],
+  ["/status", getStatus],
+  ["/membership", getMembership],
+  ["/graph", getGraph],
+  ["/shards", getShards],
+  ["/shards/digest", getShardsDigest],
+  ["/shards/coverage", getShardsCoverage],
+  ["/metrics", getMetrics],
+  ["/watermark", getWatermark],
+])
 
 /** F21: the replication view for one scope (also served on the local loopback listener). */
 export async function buildSyncView(
@@ -1094,8 +1234,157 @@ function parseBuckets(value: string): number[] | undefined {
   return indexes
 }
 
+function parseAfterCursor(rawAfter: string | null): number | undefined {
+  if (rawAfter === null) {
+    return -1
+  }
+  const parsed = Number(rawAfter)
+  if (rawAfter.trim() === "" || !Number.isInteger(parsed) || parsed < -1) {
+    return undefined
+  }
+  return parsed
+}
+
+async function handleOpsGet(
+  scopeData: GossipScopeData,
+  name: string,
+  url: URL,
+  response: ServerResponse,
+): Promise<boolean> {
+  const rawAfter = url.searchParams.get("after")
+  const after = parseAfterCursor(rawAfter)
+  if (after === undefined) {
+    sendJsonResponse(response, 400, { error: `invalid after cursor "${rawAfter}"` })
+    return true
+  }
+  const allOps = await scopeData.replica.allOps()
+  const purge = collectPurgeState(allOps)
+  const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
+  const shardOps = await scopeData.replica.opsAfter(name, -1)
+  const visible = reconcileTransactionTags(
+    shardOps.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
+    { preserveIncomplete: incompleteKeys },
+  )
+  const ops = visible.filter((op) => op.seq > after)
+  await writeOperations(response, ops)
+  return true
+}
+
+async function readPushedOperations(
+  request: IncomingMessage,
+  options: GossipServerOptions,
+  name: string,
+  response: ServerResponse,
+  chargeRequest?: RequestBodyCharge,
+): Promise<Operation[] | undefined> {
+  const body = await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES, chargeRequest)
+  const decodedShard = decodeShard(body, shardName(name))
+  if (decodedShard.corruptedLines.length > 0 || decodedShard.torn) {
+    sendJsonResponse(response, 400, {
+      error: `pushed operations contain malformed or invalid lines (${decodedShard.corruptedLines.join(", ") || "torn tail"})`,
+    })
+    return undefined
+  }
+  const decoded = decodedShard.ops
+  const foreign = decoded.find((op) => op.node !== name)
+  if (foreign !== undefined) {
+    sendJsonResponse(response, 400, {
+      error: `operation ${foreign.id} belongs to node "${foreign.node}", not "${name}"`,
+    })
+    return undefined
+  }
+  return decoded
+}
+
+async function filterPushedOperations(
+  replica: ReplicaStore,
+  decoded: readonly Operation[],
+): Promise<Operation[]> {
+  const existingOps = await replica.allOps()
+  const allDecoded = [...existingOps, ...decoded]
+  const purge = collectPurgeState(allDecoded)
+  const kept = decoded.filter((op) => !isOperationPurged(op, purge.markers, purge.acks))
+  return kept.length === decoded.length
+    ? kept
+    : reconcileTransactionTags(kept, {
+        preserveIncomplete: new Set(
+          incompleteTransactionGroups(allDecoded).map((group) => group.key),
+        ),
+      })
+}
+
+function recordPushKnowledge(
+  scopeData: GossipScopeData,
+  request: IncomingMessage,
+  name: string,
+  appended: number,
+  maxSeq: number,
+): void {
+  // The pusher authored what it pushed, so it holds those operations: recording that is
+  // what keeps the elements it delivered frozen even if it never exchanges again (see
+  // `GossipServerOptions.knowledge`). A one-off shard credits the node that owns it
+  // (from the certificate or its announcement), not a peer named after the variant. An
+  // empty push to a shard this store does not hold must not create a knowledge record
+  // for an invented node.
+  if (appended <= 0) {
+    return
+  }
+  scopeData.knowledge?.record(
+    pushKnowledgeNode(request, name),
+    new Map([[name, maxSeq]]),
+    Date.now(),
+  )
+}
+
+async function handleOpsPost(
+  options: GossipServerOptions,
+  request: IncomingMessage,
+  response: ServerResponse,
+  name: string,
+  scopeData: GossipScopeData,
+  chargeRequest?: RequestBodyCharge,
+): Promise<boolean> {
+  const refusal = pushRefusal(options, request, name, scopeData.replica.ownNode)
+  if (refusal !== undefined) {
+    sendJsonResponse(response, 403, { error: refusal })
+    return true
+  }
+  // Refused before the body is buffered: the caller named this node id, so at the
+  // ceiling it is the store that has no room, whatever the body turns out to be.
+  if (!(await scopeData.replica.accepts(name))) {
+    sendJsonResponse(response, 507, {
+      error: `this node already holds the maximum number of shards, so "${name}" is refused`,
+    })
+    return true
+  }
+  const decoded = await readPushedOperations(request, options, name, response, chargeRequest)
+  if (decoded === undefined) {
+    return true
+  }
+  const ops = await filterPushedOperations(scopeData.replica, decoded)
+  const appended = await scopeData.replica.receive(name, ops)
+  const maxSeq = await scopeData.replica.maxSeq(name)
+  recordPushKnowledge(scopeData, request, name, appended, maxSeq)
+  sendJsonResponse(response, 200, { appended, maxSeq })
+  return true
+}
+
+function decodeOpsNode(node: string, response: ServerResponse): string | undefined {
+  let name: string
+  try {
+    name = decodeURIComponent(node)
+  } catch {
+    sendJsonResponse(response, 400, { error: `malformed node id "${node}"` })
+    return undefined
+  }
+  if (!isSafeNodeId(name)) {
+    sendJsonResponse(response, 400, { error: `unsafe node id "${node}"` })
+    return undefined
+  }
+  return name
+}
+
 /** Serve or receive the operations of one shard; `false` when the route differs. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: operation streaming and push validation cover routing, auth, limits and cursors
 async function handleOps(
   options: GossipServerOptions,
   request: IncomingMessage,
@@ -1104,105 +1393,21 @@ async function handleOps(
   url: URL,
   chargeRequest?: RequestBodyCharge,
 ): Promise<boolean> {
-  const node = /^\/shards\/([^/]+)\/ops$/.exec(url.pathname)?.[1]
-  if (node === undefined) {
+  const rawNode = /^\/shards\/([^/]+)\/ops$/.exec(url.pathname)?.[1]
+  if (rawNode === undefined) {
     return false
   }
-  let name: string
-  try {
-    name = decodeURIComponent(node)
-  } catch {
-    sendJsonResponse(response, 400, { error: `malformed node id "${node}"` })
-    return true
-  }
-  if (!isSafeNodeId(name)) {
-    sendJsonResponse(response, 400, { error: `unsafe node id "${node}"` })
+  const name = decodeOpsNode(rawNode, response)
+  if (name === undefined) {
     return true
   }
   const scope = resolveScope(options, request, url)
   const scopeData = requireScopeData(options, scope)
   if (method === "GET") {
-    const rawAfter = url.searchParams.get("after")
-    let after = -1
-    if (rawAfter !== null) {
-      const parsed = Number(rawAfter)
-      if (rawAfter.trim() === "" || !Number.isInteger(parsed) || parsed < -1) {
-        sendJsonResponse(response, 400, { error: `invalid after cursor "${rawAfter}"` })
-        return true
-      }
-      after = parsed
-    }
-    const allOps = await scopeData.replica.allOps()
-    const purge = collectPurgeState(allOps)
-    const incompleteKeys = new Set(incompleteTransactionGroups(allOps).map((group) => group.key))
-    const shardOps = await scopeData.replica.opsAfter(name, -1)
-    const visible = reconcileTransactionTags(
-      shardOps.filter((op) => !isOperationPurged(op, purge.markers, purge.acks)),
-      { preserveIncomplete: incompleteKeys },
-    )
-    const ops = visible.filter((op) => op.seq > after)
-    await writeOperations(response, ops)
-    return true
+    return handleOpsGet(scopeData, name, url, response)
   }
   if (method === "POST") {
-    const refusal = pushRefusal(options, request, name, scopeData.replica.ownNode)
-    if (refusal !== undefined) {
-      sendJsonResponse(response, 403, { error: refusal })
-      return true
-    }
-    // Refused before the body is buffered: the caller named this node id, so at the
-    // ceiling it is the store that has no room, whatever the body turns out to be.
-    if (!(await scopeData.replica.accepts(name))) {
-      sendJsonResponse(response, 507, {
-        error: `this node already holds the maximum number of shards, so "${name}" is refused`,
-      })
-      return true
-    }
-    const body = await readBody(request, options.maxBodyBytes ?? MAX_BODY_BYTES, chargeRequest)
-    const decodedShard = decodeShard(body, shardName(name))
-    if (decodedShard.corruptedLines.length > 0 || decodedShard.torn) {
-      sendJsonResponse(response, 400, {
-        error: `pushed operations contain malformed or invalid lines (${decodedShard.corruptedLines.join(", ") || "torn tail"})`,
-      })
-      return true
-    }
-    const decoded = decodedShard.ops
-    const foreign = decoded.find((op) => op.node !== name)
-    if (foreign !== undefined) {
-      sendJsonResponse(response, 400, {
-        error: `operation ${foreign.id} belongs to node "${foreign.node}", not "${name}"`,
-      })
-      return true
-    }
-    const existingOps = await scopeData.replica.allOps()
-    const allDecoded = [...existingOps, ...decoded]
-    const purge = collectPurgeState(allDecoded)
-    const kept = decoded.filter((op) => !isOperationPurged(op, purge.markers, purge.acks))
-    const ops =
-      kept.length === decoded.length
-        ? kept
-        : reconcileTransactionTags(kept, {
-            preserveIncomplete: new Set(
-              incompleteTransactionGroups(allDecoded).map((group) => group.key),
-            ),
-          })
-    const appended = await scopeData.replica.receive(name, ops)
-    const maxSeq = await scopeData.replica.maxSeq(name)
-    // The pusher authored what it pushed, so it holds those operations: recording that is
-    // what keeps the elements it delivered frozen even if it never exchanges again (see
-    // `GossipServerOptions.knowledge`). A one-off shard credits the node that owns it
-    // (from the certificate or its announcement), not a peer named after the variant. An
-    // empty push to a shard this store does not hold must not create a knowledge record
-    // for an invented node.
-    if (appended > 0) {
-      scopeData.knowledge?.record(
-        pushKnowledgeNode(request, name),
-        new Map([[name, maxSeq]]),
-        Date.now(),
-      )
-    }
-    sendJsonResponse(response, 200, { appended, maxSeq })
-    return true
+    return handleOpsPost(options, request, response, name, scopeData, chargeRequest)
   }
   sendJsonResponse(response, 405, { error: "method not allowed" })
   return true

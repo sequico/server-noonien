@@ -69,6 +69,94 @@ function chunkLimit(
   return nextBytes > maxBytes ? "too-large" : undefined
 }
 
+type ChunkDecision =
+  | { readonly kind: "append"; readonly next: number }
+  | { readonly kind: "finish"; readonly buffer?: Buffer }
+  | { readonly kind: "too-large" }
+  | { readonly kind: "refused"; readonly message: string }
+
+function decideChunk(
+  buffer: Buffer,
+  chunks: readonly Buffer[],
+  total: number,
+  options: BoundedBodyOptions,
+): ChunkDecision {
+  const next = total + buffer.length
+  const limit = chunkLimit(options.keepFirstChunk === true, chunks.length, next, options.maxBytes)
+  if (limit === "keep-first-truncated") {
+    return { kind: "finish", buffer }
+  }
+  if (limit === "truncate") {
+    return { kind: "finish" }
+  }
+  if (limit === "too-large") {
+    return { kind: "too-large" }
+  }
+  const refusal = options.charge?.(buffer.length)
+  if (refusal !== undefined) {
+    return { kind: "refused", message: refusal }
+  }
+  return { kind: "append", next }
+}
+
+type TerminalChunkDecision = Extract<
+  ChunkDecision,
+  { readonly kind: "finish" | "too-large" | "refused" }
+>
+
+interface BodyConsumeContext {
+  readonly request: IncomingMessage
+  readonly options: BoundedBodyOptions
+  readonly tooLarge: string
+  readonly chunks: Buffer[]
+  total: number
+  isSettled(): boolean
+  finish(result: BoundedBodyResult): void
+  fail(error: Error): void
+}
+
+function finishTruncatedBody(buffer: Buffer | undefined, context: BodyConsumeContext): void {
+  if (buffer !== undefined) {
+    context.chunks.push(buffer)
+  }
+  context.request.destroy()
+  context.finish({ bytes: Buffer.concat(context.chunks), truncated: true })
+}
+
+function rejectBodyChunk(error: Error, context: BodyConsumeContext): void {
+  context.request.pause()
+  context.fail(error)
+}
+
+function applyTerminalChunkDecision(
+  decision: TerminalChunkDecision,
+  context: BodyConsumeContext,
+): void {
+  if (decision.kind === "finish") {
+    finishTruncatedBody(decision.buffer, context)
+    return
+  }
+  const error =
+    decision.kind === "too-large"
+      ? new BoundedBodyError("too-large", context.tooLarge)
+      : new BoundedBodyError("refused", decision.message)
+  rejectBodyChunk(error, context)
+}
+
+function consumeBodyChunk(chunk: Buffer | string, context: BodyConsumeContext): void {
+  if (context.isSettled()) {
+    return
+  }
+  const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+  const decision = decideChunk(buffer, context.chunks, context.total, context.options)
+  if (decision.kind === "append") {
+    context.total = decision.next
+    context.chunks.push(buffer)
+    return
+  }
+  applyTerminalChunkDecision(decision, context)
+}
+
 /** Collect one bounded HTTP request or response body through one listener lifecycle. */
 export function readBoundedBody(
   request: IncomingMessage,
@@ -83,7 +171,6 @@ export function readBoundedBody(
   }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    let total = 0
     let settled = false
     const finish = (result: BoundedBodyResult): void => {
       if (settled) {
@@ -99,45 +186,17 @@ export function readBoundedBody(
       settled = true
       reject(error)
     }
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: bounded body stream handles chunk cap, charge refusal and truncation branches
-    const consume = (chunk: Buffer | string): void => {
-      if (settled) {
-        return
-      }
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      const next = total + buffer.length
-      const limit = chunkLimit(
-        options.keepFirstChunk === true,
-        chunks.length,
-        next,
-        options.maxBytes,
-      )
-      if (limit === "keep-first-truncated") {
-        chunks.push(buffer)
-        request.destroy()
-        finish({ bytes: Buffer.concat(chunks), truncated: true })
-        return
-      }
-      if (limit === "truncate") {
-        request.destroy()
-        finish({ bytes: Buffer.concat(chunks), truncated: true })
-        return
-      }
-      if (limit === "too-large") {
-        request.pause()
-        fail(new BoundedBodyError("too-large", tooLarge))
-        return
-      }
-      const refusal = options.charge?.(buffer.length)
-      if (refusal !== undefined) {
-        request.pause()
-        fail(new BoundedBodyError("refused", refusal))
-        return
-      }
-      total = next
-      chunks.push(buffer)
+    const context: BodyConsumeContext = {
+      request,
+      options,
+      tooLarge,
+      chunks,
+      total: 0,
+      isSettled: () => settled,
+      finish,
+      fail,
     }
-    request.on("data", consume)
+    request.on("data", (chunk: Buffer | string) => consumeBodyChunk(chunk, context))
     request.on("end", () => finish({ bytes: Buffer.concat(chunks), truncated: false }))
     request.on("error", (error: Error) => fail(error))
     if (options.rejectOnAborted === true) {

@@ -218,17 +218,23 @@ export function checkToolCallLimits(
   })
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: limit checks inspect payload, hygiene, batch, size and usage bounds
-function checkToolLimits(
-  tool: string,
-  args: Record<string, unknown> | undefined,
-  limits: ServerLimits,
-  usage: LimitUsage | undefined,
-  counts: LimitCounts,
-): void {
-  if (args === undefined) {
-    return
-  }
+const BATCH_ARRAY_KEYS = [
+  "entities",
+  "relations",
+  "observations",
+  "updates",
+  "deletions",
+  "merges",
+  "elements",
+  "entries",
+  "entityNames",
+  "names",
+  "entityTypes",
+  "relationTypes",
+  "batch",
+] as const
+
+function checkInputAndPayloadBounds(args: Record<string, unknown>, limits: ServerLimits): void {
   const elements = countInputElements(args)
   if (elements > limits.maxToolInputElements) {
     throw new LimitError(
@@ -243,21 +249,29 @@ function checkToolLimits(
       `call payload ${payloadBytes} bytes exceeds the ${limits.maxPayloadBytes}-byte limit`,
     )
   }
-  if (limits.hygiene === "strict") {
-    let offending: string | undefined
-    walkStrings(args, (text) => {
-      if (offending === undefined && hasHygieneIssue(text)) {
-        offending = text
-      }
-    })
-    if (offending !== undefined) {
-      throw new LimitError(
-        "hygiene",
-        `strict content hygiene refused forbidden characters in ${JSON.stringify(offending.slice(0, 40))}`,
-      )
+}
+
+function checkStrictHygiene(args: Record<string, unknown>): void {
+  let offending: string | undefined
+  walkStrings(args, (text) => {
+    if (offending === undefined && hasHygieneIssue(text)) {
+      offending = text
     }
+  })
+  if (offending !== undefined) {
+    throw new LimitError(
+      "hygiene",
+      `strict content hygiene refused forbidden characters in ${JSON.stringify(offending.slice(0, 40))}`,
+    )
   }
-  const checkArray = (key: string): void => {
+}
+
+function checkArrayBatchBounds(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+): void {
+  for (const key of BATCH_ARRAY_KEYS) {
     const value = args[key]
     if (Array.isArray(value) && value.length > limits.maxBatchEntries) {
       throw new LimitError(
@@ -266,247 +280,430 @@ function checkToolLimits(
       )
     }
   }
-  for (const key of [
-    "entities",
-    "relations",
-    "observations",
-    "updates",
-    "deletions",
-    "merges",
-    "elements",
-    "entries",
-    "entityNames",
-    "names",
-    "entityTypes",
-    "relationTypes",
-    "batch",
-  ]) {
-    checkArray(key)
+}
+
+function checkNestedBatchEntries(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (!Array.isArray(args["batch"])) {
+    return
   }
-  if (Array.isArray(args["batch"])) {
-    for (const entry of args["batch"] as unknown[]) {
-      if (!isRecord(entry)) {
-        continue
-      }
-      const { batch: _nestedBatch, ...entryArguments } = entry
-      const entryAction = entryArguments["action"]
-      const entryTool = typeof entryAction === "string" ? entryAction : tool
-      checkToolLimits(entryTool, entryArguments, limits, usage, counts)
+  for (const entry of args["batch"] as unknown[]) {
+    if (!isRecord(entry)) {
+      continue
+    }
+    const { batch: _nestedBatch, ...entryArguments } = entry
+    const entryAction = entryArguments["action"]
+    const entryTool = typeof entryAction === "string" ? entryAction : tool
+    checkToolLimits(entryTool, entryArguments, limits, usage, counts)
+  }
+}
+
+function checkObservationString(value: unknown, path: string, limits: ServerLimits): void {
+  if (typeof value === "string" && value.length > limits.maxObservationLength) {
+    throw new LimitError(
+      "observation",
+      `${path} length ${value.length} exceeds the ${limits.maxObservationLength}-character observation limit`,
+    )
+  }
+}
+
+function projectedObservationSet(
+  entityName: string,
+  counts: LimitCounts,
+  usage: LimitUsage | undefined,
+): Set<string> | undefined {
+  if (counts.projected !== undefined) {
+    return counts.projected.get(entityName)
+  }
+  if (usage?.observationsByEntity === undefined) {
+    return undefined
+  }
+  const existing = usage.observationsByEntity.get(entityName)
+  return existing === undefined ? undefined : new Set(existing)
+}
+
+function countToolObservation(
+  entityName: unknown,
+  content: unknown,
+  counts: LimitCounts,
+  usage: LimitUsage | undefined,
+): void {
+  if (typeof content !== "string") {
+    return
+  }
+  if (counts.projected !== undefined && typeof entityName === "string") {
+    const existing = counts.projected.get(entityName)
+    recordNewObservation(counts, entityName, content, existing, existing)
+    return
+  }
+  if (usage?.observationsByEntity !== undefined && typeof entityName === "string") {
+    const existing = usage.observationsByEntity.get(entityName)
+    recordNewObservation(counts, entityName, content, existing, undefined)
+    return
+  }
+  counts.createdObservations += 1
+}
+
+function isKnownEntity(name: unknown, counts: LimitCounts, usage: LimitUsage | undefined): boolean {
+  if (counts.projected !== undefined) {
+    return counts.projected.has(name as string)
+  }
+  return usage?.entityNames?.has(name as string) === true
+}
+
+function registerCreatedEntity(
+  name: unknown,
+  seen: Set<string>,
+  counts: LimitCounts,
+  usage: LimitUsage | undefined,
+): boolean {
+  if (typeof name !== "string" || seen.has(name) || isKnownEntity(name, counts, usage)) {
+    return false
+  }
+  seen.add(name)
+  counts.createdEntities += 1
+  counts.projected?.set(name, new Set())
+  return true
+}
+
+function checkEntityObservations(
+  observations: readonly unknown[],
+  index: number,
+  name: unknown,
+  createsEntity: boolean,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (observations.length > limits.maxBatchEntries) {
+    throw new LimitError(
+      "batch",
+      `entities[${index}].observations has ${observations.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
+    )
+  }
+  for (const [obsIndex, content] of observations.entries()) {
+    checkObservationString(content, `entities[${index}].observations[${obsIndex}]`, limits)
+    if (createsEntity) {
+      countToolObservation(name, content, counts, usage)
     }
   }
-  const checkObservation = (value: unknown, path: string): void => {
-    if (typeof value === "string" && value.length > limits.maxObservationLength) {
-      throw new LimitError(
-        "observation",
-        `${path} length ${value.length} exceeds the ${limits.maxObservationLength}-character observation limit`,
+}
+
+function checkCreatedEntities(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (tool !== "create_entities" || !Array.isArray(args["entities"])) {
+    return
+  }
+  const seenEntities = new Set<string>()
+  for (const [index, entity] of (args["entities"] as unknown[]).entries()) {
+    if (!isRecord(entity)) {
+      continue
+    }
+    const record = entity as { name?: unknown; observations?: unknown }
+    const name = record.name
+    const createsEntity = registerCreatedEntity(name, seenEntities, counts, usage)
+    if (Array.isArray(record.observations)) {
+      checkEntityObservations(
+        record.observations,
+        index,
+        name,
+        createsEntity,
+        limits,
+        usage,
+        counts,
       )
     }
   }
-  const projectedObservationSet = (entityName: string): Set<string> | undefined => {
-    if (counts.projected !== undefined) {
-      return counts.projected.get(entityName)
-    }
-    if (usage?.observationsByEntity === undefined) {
-      return undefined
-    }
-    const existing = usage.observationsByEntity.get(entityName)
-    return existing === undefined ? undefined : new Set(existing)
-  }
-  const countObservation = (entityName: unknown, content: unknown): void => {
-    if (typeof content !== "string") {
-      return
-    }
-    if (counts.projected !== undefined && typeof entityName === "string") {
-      const existing = counts.projected.get(entityName)
-      recordNewObservation(counts, entityName, content, existing, existing)
-      return
-    }
-    if (usage?.observationsByEntity !== undefined && typeof entityName === "string") {
-      const existing = usage.observationsByEntity.get(entityName)
-      recordNewObservation(counts, entityName, content, existing, undefined)
-      return
-    }
-    counts.createdObservations += 1
-  }
-  if (tool === "create_entities" && Array.isArray(args["entities"])) {
-    const seenEntities = new Set<string>()
-    for (const [index, entity] of (args["entities"] as unknown[]).entries()) {
-      if (isRecord(entity)) {
-        const record = entity as { name?: unknown; entityType?: unknown; observations?: unknown }
-        const name = record.name
-        const knownEntity =
-          counts.projected !== undefined
-            ? counts.projected.has(name as string)
-            : usage?.entityNames?.has(name as string) === true
-        const createsEntity = typeof name === "string" && !seenEntities.has(name) && !knownEntity
-        if (createsEntity) {
-          seenEntities.add(name)
-          counts.createdEntities += 1
-          counts.projected?.set(name, new Set())
-        }
-        if (Array.isArray(record.observations)) {
-          if (record.observations.length > limits.maxBatchEntries) {
-            throw new LimitError(
-              "batch",
-              `entities[${index}].observations has ${record.observations.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
-            )
-          }
-          for (const [obsIndex, content] of record.observations.entries()) {
-            checkObservation(content, `entities[${index}].observations[${obsIndex}]`)
-            if (createsEntity) {
-              countObservation(name, content)
-            }
-          }
-        }
-      }
-    }
-  }
-  const updatesEntities =
+}
+
+function updatesEntitiesRequest(tool: string, args: Record<string, unknown>): boolean {
+  return (
     tool === "update_entities" || (tool === "noonien_edit" && args["action"] === "update_entities")
-  if (updatesEntities && Array.isArray(args["entities"])) {
-    for (const entity of args["entities"] as unknown[]) {
-      if (!isRecord(entity) || counts.projected === undefined) {
-        continue
-      }
-      const record = entity as { name?: unknown; newName?: unknown }
-      if (
-        typeof record.name !== "string" ||
-        typeof record.newName !== "string" ||
-        record.name === record.newName
-      ) {
-        continue
-      }
-      const observations = counts.projected.get(record.name)
-      if (observations === undefined || counts.projected.has(record.newName)) {
-        continue
-      }
-      counts.projected.delete(record.name)
-      counts.projected.set(record.newName, observations)
+  )
+}
+
+function applyEntityRenameToProjection(
+  record: { readonly name?: unknown; readonly newName?: unknown },
+  projected: Map<string, Set<string>>,
+): void {
+  if (
+    typeof record.name !== "string" ||
+    typeof record.newName !== "string" ||
+    record.name === record.newName
+  ) {
+    return
+  }
+  const observations = projected.get(record.name)
+  if (observations === undefined || projected.has(record.newName)) {
+    return
+  }
+  projected.delete(record.name)
+  projected.set(record.newName, observations)
+}
+
+function checkEntityRenames(
+  tool: string,
+  args: Record<string, unknown>,
+  counts: LimitCounts,
+): void {
+  if (
+    !updatesEntitiesRequest(tool, args) ||
+    !Array.isArray(args["entities"]) ||
+    counts.projected === undefined
+  ) {
+    return
+  }
+  for (const entity of args["entities"] as unknown[]) {
+    if (!isRecord(entity)) {
+      continue
+    }
+    const record = entity as { name?: unknown; newName?: unknown }
+    applyEntityRenameToProjection(record, counts.projected)
+  }
+}
+
+function checkObservationBatches(
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (!Array.isArray(args["observations"])) {
+    return
+  }
+  for (const [index, observation] of (args["observations"] as unknown[]).entries()) {
+    if (!isRecord(observation)) {
+      continue
+    }
+    const record = observation as { entityName?: unknown; contents?: unknown }
+    if (!Array.isArray(record.contents)) {
+      continue
+    }
+    if (record.contents.length > limits.maxBatchEntries) {
+      throw new LimitError(
+        "batch",
+        `observations[${index}].contents has ${record.contents.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
+      )
+    }
+    for (const [obsIndex, content] of record.contents.entries()) {
+      checkObservationString(content, `observations[${index}].contents[${obsIndex}]`, limits)
+      countToolObservation(record.entityName, content, counts, usage)
     }
   }
-  if (Array.isArray(args["observations"])) {
-    for (const [index, observation] of (args["observations"] as unknown[]).entries()) {
-      if (isRecord(observation)) {
-        const record = observation as { entityName?: unknown; contents?: unknown }
-        if (Array.isArray(record.contents)) {
-          if (record.contents.length > limits.maxBatchEntries) {
-            throw new LimitError(
-              "batch",
-              `observations[${index}].contents has ${record.contents.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
-            )
-          }
-          for (const [obsIndex, content] of record.contents.entries()) {
-            checkObservation(content, `observations[${index}].contents[${obsIndex}]`)
-            countObservation(record.entityName, content)
-          }
-        }
-      }
+}
+
+function checkDeletionBatches(args: Record<string, unknown>, limits: ServerLimits): void {
+  if (!Array.isArray(args["deletions"])) {
+    return
+  }
+  for (const [index, deletion] of (args["deletions"] as unknown[]).entries()) {
+    if (!isRecord(deletion)) {
+      continue
+    }
+    const record = deletion as { observations?: unknown }
+    if (!Array.isArray(record.observations)) {
+      continue
+    }
+    if (record.observations.length > limits.maxBatchEntries) {
+      throw new LimitError(
+        "batch",
+        `deletions[${index}].observations has ${record.observations.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
+      )
+    }
+    for (const [obsIndex, content] of record.observations.entries()) {
+      checkObservationString(content, `deletions[${index}].observations[${obsIndex}]`, limits)
     }
   }
-  if (Array.isArray(args["deletions"])) {
-    for (const [index, deletion] of (args["deletions"] as unknown[]).entries()) {
-      if (isRecord(deletion)) {
-        const record = deletion as { observations?: unknown }
-        if (Array.isArray(record.observations)) {
-          if (record.observations.length > limits.maxBatchEntries) {
-            throw new LimitError(
-              "batch",
-              `deletions[${index}].observations has ${record.observations.length} entries, over the ${limits.maxBatchEntries}-entry batch limit`,
-            )
-          }
-          for (const [obsIndex, content] of record.observations.entries()) {
-            checkObservation(content, `deletions[${index}].observations[${obsIndex}]`)
-          }
-        }
-      }
-    }
+}
+
+function checkUpdateBatches(args: Record<string, unknown>, limits: ServerLimits): void {
+  if (!Array.isArray(args["updates"])) {
+    return
   }
-  if (Array.isArray(args["updates"])) {
-    for (const [index, update] of (args["updates"] as unknown[]).entries()) {
-      if (isRecord(update)) {
-        const record = update as { oldContent?: unknown; newContent?: unknown }
-        checkObservation(record.oldContent, `updates[${index}].oldContent`)
-        checkObservation(record.newContent, `updates[${index}].newContent`)
-      }
+  for (const [index, update] of (args["updates"] as unknown[]).entries()) {
+    if (!isRecord(update)) {
+      continue
     }
+    const record = update as { oldContent?: unknown; newContent?: unknown }
+    checkObservationString(record.oldContent, `updates[${index}].oldContent`, limits)
+    checkObservationString(record.newContent, `updates[${index}].newContent`, limits)
   }
-  const resolvesConflicts =
+}
+
+function resolvesConflictsRequest(tool: string, args: Record<string, unknown>): boolean {
+  return (
     tool === "resolve_conflict" ||
     (tool === "noonien_decide" && args["action"] === "resolve_conflict")
-  if (resolvesConflicts && Array.isArray(args["elements"])) {
-    for (const [index, element] of (args["elements"] as unknown[]).entries()) {
-      if (!isRecord(element)) {
-        continue
-      }
-      const record = element as { entityName?: unknown; content?: unknown; keep?: unknown }
-      if (typeof record.entityName !== "string" || typeof record.content !== "string") {
-        continue
-      }
-      checkObservation(record.content, `elements[${index}].content`)
-      if (record.keep === true) {
-        countObservation(record.entityName, record.content)
-      }
+  )
+}
+
+function checkConflictElement(
+  element: unknown,
+  index: number,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (!isRecord(element)) {
+    return
+  }
+  const record = element as { entityName?: unknown; content?: unknown; keep?: unknown }
+  if (typeof record.entityName !== "string" || typeof record.content !== "string") {
+    return
+  }
+  checkObservationString(record.content, `elements[${index}].content`, limits)
+  if (record.keep === true) {
+    countToolObservation(record.entityName, record.content, counts, usage)
+  }
+}
+
+function checkConflictResolutions(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (!resolvesConflictsRequest(tool, args) || !Array.isArray(args["elements"])) {
+    return
+  }
+  for (const [index, element] of (args["elements"] as unknown[]).entries()) {
+    checkConflictElement(element, index, limits, usage, counts)
+  }
+}
+
+function setsObservationsRequest(tool: string, args: Record<string, unknown>): boolean {
+  return (
+    tool === "set_observations" ||
+    (tool === "noonien_edit" && args["action"] === "set_observations")
+  )
+}
+
+function projectSetObservation(
+  project: Set<string>,
+  key: string,
+  value: string,
+  counts: LimitCounts,
+): void {
+  const before = project.size
+  const prefix = `${key}: `
+  const content = `${prefix}${value}`
+  for (const existing of [...project]) {
+    if ((existing === key || existing.startsWith(prefix)) && existing !== content) {
+      project.delete(existing)
     }
   }
-  if (Array.isArray(args["entries"])) {
-    const setsObservations =
-      tool === "set_observations" ||
-      (tool === "noonien_edit" && args["action"] === "set_observations")
-    for (const [index, entry] of (args["entries"] as unknown[]).entries()) {
-      if (isRecord(entry)) {
-        const record = entry as { entityName?: unknown; value?: unknown; key?: unknown }
-        checkObservation(record.key, `entries[${index}].key`)
-        checkObservation(record.value, `entries[${index}].value`)
-        if (
-          setsObservations &&
-          typeof record.entityName === "string" &&
-          typeof record.key === "string" &&
-          typeof record.value === "string"
-        ) {
-          checkObservation(`${record.key}: ${record.value}`, `entries[${index}].observation`)
-          const project = projectedObservationSet(record.entityName)
-          if (project !== undefined) {
-            const before = project.size
-            const prefix = `${record.key}: `
-            const content = `${prefix}${record.value}`
-            for (const existing of [...project]) {
-              if (
-                (existing === record.key || existing.startsWith(prefix)) &&
-                existing !== content
-              ) {
-                project.delete(existing)
-              }
-            }
-            project.add(content)
-            if (project.size > before) {
-              counts.createdObservations += project.size - before
-            }
-          }
-        }
-      }
-    }
+  project.add(content)
+  if (project.size > before) {
+    counts.createdObservations += project.size - before
   }
+}
+
+function checkEntryObservation(
+  record: { readonly entityName?: unknown; readonly value?: unknown; readonly key?: unknown },
+  index: number,
+  setsObservations: boolean,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  checkObservationString(record.key, `entries[${index}].key`, limits)
+  checkObservationString(record.value, `entries[${index}].value`, limits)
+  if (
+    !setsObservations ||
+    typeof record.entityName !== "string" ||
+    typeof record.key !== "string" ||
+    typeof record.value !== "string"
+  ) {
+    return
+  }
+  checkObservationString(`${record.key}: ${record.value}`, `entries[${index}].observation`, limits)
+  const project = projectedObservationSet(record.entityName, counts, usage)
+  if (project !== undefined) {
+    projectSetObservation(project, record.key, record.value, counts)
+  }
+}
+
+function checkEntryBatches(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (!Array.isArray(args["entries"])) {
+    return
+  }
+  const setsObservations = setsObservationsRequest(tool, args)
+  for (const [index, entry] of (args["entries"] as unknown[]).entries()) {
+    if (!isRecord(entry)) {
+      continue
+    }
+    const record = entry as { entityName?: unknown; value?: unknown; key?: unknown }
+    checkEntryObservation(record, index, setsObservations, limits, usage, counts)
+  }
+}
+
+function checkUsageCounts(
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+  limits: ServerLimits,
+): void {
+  if (usage === undefined) {
+    return
+  }
+  if (counts.createdEntities > 0 && usage.entities + counts.createdEntities > limits.maxEntities) {
+    throw new LimitError(
+      "entities",
+      `creating ${counts.createdEntities} entities would exceed the ${limits.maxEntities}-entity limit`,
+    )
+  }
+  if (
+    counts.createdObservations > 0 &&
+    usage.observations + counts.createdObservations > limits.maxObservations
+  ) {
+    throw new LimitError(
+      "observations",
+      `adding ${counts.createdObservations} observations would exceed the ${limits.maxObservations}-observation limit`,
+    )
+  }
+}
+
+function checkToolLimits(
+  tool: string,
+  args: Record<string, unknown> | undefined,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (args === undefined) {
+    return
+  }
+  checkInputAndPayloadBounds(args, limits)
+  if (limits.hygiene === "strict") {
+    checkStrictHygiene(args)
+  }
+  checkArrayBatchBounds(tool, args, limits)
+  checkNestedBatchEntries(tool, args, limits, usage, counts)
+  checkCreatedEntities(tool, args, limits, usage, counts)
+  checkEntityRenames(tool, args, counts)
+  checkObservationBatches(args, limits, usage, counts)
+  checkDeletionBatches(args, limits)
+  checkUpdateBatches(args, limits)
+  checkConflictResolutions(tool, args, limits, usage, counts)
+  checkEntryBatches(tool, args, limits, usage, counts)
   // Soft entity/observation count caps: only a write that would raise the count is refused.
-  if (usage !== undefined) {
-    if (
-      counts.createdEntities > 0 &&
-      usage.entities + counts.createdEntities > limits.maxEntities
-    ) {
-      throw new LimitError(
-        "entities",
-        `creating ${counts.createdEntities} entities would exceed the ${limits.maxEntities}-entity limit`,
-      )
-    }
-    if (
-      counts.createdObservations > 0 &&
-      usage.observations + counts.createdObservations > limits.maxObservations
-    ) {
-      throw new LimitError(
-        "observations",
-        `adding ${counts.createdObservations} observations would exceed the ${limits.maxObservations}-observation limit`,
-      )
-    }
-  }
+  checkUsageCounts(usage, counts, limits)
 }
 
 /** A per-subject token bucket and concurrent-call guard (F19). */

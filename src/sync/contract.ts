@@ -24,18 +24,42 @@ function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   )
 }
 
-/**
- * F23 backend contract test kit: exercises both layers (shard operations and the
- * binary-safe object layer) with their conditional-token semantics and key
- * validation. It throws {@link BackendContractError} on the first broken promise, so
- * a test or a CI job can assert that every built-in and third-party backend keeps
- * the contract the rest of the store relies on.
- */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: the contract kit asserts every shard and object promise in order
-export async function checkBackendContract(backend: SyncBackend): Promise<void> {
+async function thrownError(
+  action: () => Promise<unknown>,
+): Promise<{ readonly error: unknown } | undefined> {
+  try {
+    await action()
+    return undefined
+  } catch (error) {
+    return { error }
+  }
+}
+
+async function raisesShardChanged(action: () => Promise<unknown>): Promise<boolean> {
+  const thrown = await thrownError(action)
+  return (
+    thrown !== undefined &&
+    (thrown.error instanceof ShardChangedError ||
+      (thrown.error instanceof Error && thrown.error.name === "ShardChangedError"))
+  )
+}
+
+async function raisesObjectChanged(action: () => Promise<unknown>): Promise<boolean> {
+  const thrown = await thrownError(action)
+  return (
+    thrown !== undefined &&
+    (thrown.error instanceof ObjectChangedError ||
+      (thrown.error instanceof Error && thrown.error.name === "ObjectChangedError"))
+  )
+}
+
+async function checkMissingShard(backend: SyncBackend): Promise<void> {
   const missing = await backend.read("contract-node.jsonl")
   assert(missing === undefined, "a missing shard must read as undefined")
   assert((await backend.stat("contract-node.jsonl")) === undefined, "missing shard has no stat")
+}
+
+async function checkShardAppend(backend: SyncBackend): Promise<void> {
   await backend.append("contract-node.jsonl", "one\n", NO_SHARD)
   assert(
     (await backend.read("contract-node.jsonl")) === "one\n",
@@ -46,45 +70,41 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
   await backend.append("contract-node.jsonl", "two\n", firstStat.token)
   const secondStat = await backend.stat("contract-node.jsonl")
   assert(secondStat !== undefined && secondStat.token !== firstStat.token, "stat token moves")
-  let staleAppend = false
-  try {
-    await backend.append("contract-node.jsonl", "stale\n", firstStat.token)
-  } catch (error) {
-    staleAppend =
-      error instanceof ShardChangedError ||
-      (error instanceof Error && error.name === "ShardChangedError")
-  }
+  const staleAppend = await raisesShardChanged(() =>
+    backend.append("contract-node.jsonl", "stale\n", firstStat.token),
+  )
   assert(staleAppend, "append with a stale token raises ShardChangedError")
+}
+
+async function checkShardReplace(backend: SyncBackend): Promise<void> {
   await backend.replace("contract-node.jsonl", "replaced\n", "one\ntwo\n")
   assert(
     (await backend.read("contract-node.jsonl")) === "replaced\n",
     "replace with the current content replaces the shard",
   )
-  let staleReplace = false
-  try {
-    await backend.replace("contract-node.jsonl", "lost\n", "one\ntwo\n")
-  } catch (error) {
-    staleReplace =
-      error instanceof ShardChangedError ||
-      (error instanceof Error && error.name === "ShardChangedError")
-  }
+  const staleReplace = await raisesShardChanged(() =>
+    backend.replace("contract-node.jsonl", "lost\n", "one\ntwo\n"),
+  )
   assert(staleReplace, "replace with stale content raises ShardChangedError")
-  assert((await backend.list()).includes("contract-node.jsonl"), "list returns present shards")
+}
+
+async function checkUnsafeShardNames(backend: SyncBackend): Promise<void> {
   await backend.putObject("unsafe..name.jsonl", "x\n", undefined)
   assert(
     !(await backend.list()).includes("unsafe..name.jsonl"),
     "list ignores shard-like objects with unsafe node ids",
   )
   for (const name of ["../escape.jsonl", "a/b.jsonl", "a..b.jsonl"]) {
-    let refused = false
-    try {
-      await backend.read(name)
-    } catch (error) {
-      refused = error instanceof Error && /unsafe shard name/.test(error.message)
-    }
+    const thrown = await thrownError(() => backend.read(name))
+    const refused =
+      thrown !== undefined &&
+      thrown.error instanceof Error &&
+      /unsafe shard name/.test(thrown.error.message)
     assert(refused, `shard name ${name} must be refused`)
   }
+}
 
+async function checkScopedView(backend: SyncBackend): Promise<void> {
   const other = backend.scoped("contract-scope")
   assert(
     (await other.read("contract-node.jsonl")) === undefined,
@@ -95,8 +115,9 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
     (await other.read("contract-scope.jsonl")) === "scoped\n",
     "a scoped view reads its own shard",
   )
+}
 
-  const binary = new Uint8Array([0, 1, 2, 127, 128, 254, 255])
+async function checkObjectRoundTrip(backend: SyncBackend, binary: Uint8Array): Promise<string> {
   assert(
     (await backend.getObject("state/contract/blob.bin")) === undefined,
     "a missing object reads as undefined",
@@ -112,30 +133,27 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
       objectStat.size === binary.length,
     "statObject matches the read token and size",
   )
-  let duplicateCreate = false
-  try {
-    await backend.putObject("state/contract/blob.bin", "x", undefined)
-  } catch (error) {
-    duplicateCreate =
-      error instanceof ObjectChangedError ||
-      (error instanceof Error && error.name === "ObjectChangedError")
-  }
+  return read.token
+}
+
+async function checkObjectConflicts(backend: SyncBackend, token: string): Promise<void> {
+  const duplicateCreate = await raisesObjectChanged(() =>
+    backend.putObject("state/contract/blob.bin", "x", undefined),
+  )
   assert(duplicateCreate, "putObject(undefined) refuses an existing object")
-  await backend.putObject("state/contract/blob.bin", "replaced", read.token)
+  await backend.putObject("state/contract/blob.bin", "replaced", token)
   const replaced = await backend.getObject("state/contract/blob.bin")
   assert(
     replaced !== undefined && Buffer.from(replaced.bytes).toString("utf8") === "replaced",
     "putObject with the current token replaces the object",
   )
-  let wrongToken = false
-  try {
-    await backend.putObject("state/contract/blob.bin", "lost", read.token)
-  } catch (error) {
-    wrongToken =
-      error instanceof ObjectChangedError ||
-      (error instanceof Error && error.name === "ObjectChangedError")
-  }
+  const wrongToken = await raisesObjectChanged(() =>
+    backend.putObject("state/contract/blob.bin", "lost", token),
+  )
   assert(wrongToken, "putObject with a stale token raises ObjectChangedError")
+}
+
+async function checkObjectListing(backend: SyncBackend): Promise<void> {
   await backend.putObject("state/contract/a.json", "a", undefined)
   const listed = await backend.listObjects("state/contract/")
   assert(
@@ -150,14 +168,12 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
     ),
     "listObjects filters by prefix",
   )
-  let staleDelete = false
-  try {
-    await backend.deleteObject("state/contract/a.json", "wrong-token")
-  } catch (error) {
-    staleDelete =
-      error instanceof ObjectChangedError ||
-      (error instanceof Error && error.name === "ObjectChangedError")
-  }
+}
+
+async function checkObjectDelete(backend: SyncBackend): Promise<void> {
+  const staleDelete = await raisesObjectChanged(() =>
+    backend.deleteObject("state/contract/a.json", "wrong-token"),
+  )
   assert(staleDelete, "deleteObject with a stale token raises ObjectChangedError")
   const aObject = await backend.statObject("state/contract/a.json")
   assert(aObject !== undefined, "object exists before deletion")
@@ -166,6 +182,9 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
     (await backend.getObject("state/contract/a.json")) === undefined,
     "deleteObject removes the object",
   )
+}
+
+async function checkUnsafeObjectKeys(backend: SyncBackend): Promise<void> {
   for (const key of [
     "",
     "/abs",
@@ -176,12 +195,33 @@ export async function checkBackendContract(backend: SyncBackend): Promise<void> 
     "back\\slash",
     "nul\u0000",
   ]) {
-    let refused = false
-    try {
-      await backend.getObject(key)
-    } catch (error) {
-      refused = error instanceof Error && /unsafe object key/.test(error.message)
-    }
+    const thrown = await thrownError(() => backend.getObject(key))
+    const refused =
+      thrown !== undefined &&
+      thrown.error instanceof Error &&
+      /unsafe object key/.test(thrown.error.message)
     assert(refused, `object key ${JSON.stringify(key)} must be refused`)
   }
+}
+
+/**
+ * F23 backend contract test kit: exercises both layers (shard operations and the
+ * binary-safe object layer) with their conditional-token semantics and key
+ * validation. It throws {@link BackendContractError} on the first broken promise, so
+ * a test or a CI job can assert that every built-in and third-party backend keeps
+ * the contract the rest of the store relies on.
+ */
+export async function checkBackendContract(backend: SyncBackend): Promise<void> {
+  await checkMissingShard(backend)
+  await checkShardAppend(backend)
+  await checkShardReplace(backend)
+  assert((await backend.list()).includes("contract-node.jsonl"), "list returns present shards")
+  await checkUnsafeShardNames(backend)
+  await checkScopedView(backend)
+  const binary = new Uint8Array([0, 1, 2, 127, 128, 254, 255])
+  const token = await checkObjectRoundTrip(backend, binary)
+  await checkObjectConflicts(backend, token)
+  await checkObjectListing(backend)
+  await checkObjectDelete(backend)
+  await checkUnsafeObjectKeys(backend)
 }

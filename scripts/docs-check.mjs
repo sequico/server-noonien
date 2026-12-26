@@ -197,10 +197,15 @@ const cliSource = readFileSync(join(root, "src", "cli.ts"), "utf8")
 const helpMatch = /const HELP = `([\s\S]*?)`\n/.exec(cliSource)
 const helpText = helpMatch?.[1] ?? ""
 const commands = new Set()
-for (const match of cliSource.matchAll(/^\s*case "([a-z-]+)"/gm)) {
-  if (match[1] !== undefined && match[1] !== "default") {
-    commands.add(match[1])
+const handlersBlock = /const CLI_HANDLERS:[\s\S]*?\n\}\n/.exec(cliSource)?.[0] ?? ""
+for (const match of handlersBlock.matchAll(/^ {2}(?:"([a-z-]+)"|([a-z-]+)):/gm)) {
+  const command = match[1] ?? match[2]
+  if (command !== undefined) {
+    commands.add(command)
   }
+}
+if (commands.size === 0) {
+  fail("could not parse CLI_HANDLERS from src/cli.ts")
 }
 for (const command of commands) {
   if (command === "help" || command === "blobs") {

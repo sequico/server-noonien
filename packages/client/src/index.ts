@@ -114,6 +114,36 @@ interface JsonRpcResponse<T> {
   readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown }
 }
 
+function parseEventStreamPayload<T>(text: string): JsonRpcResponse<T> | undefined {
+  for (const line of text.split("\n")) {
+    if (!line.startsWith("data:")) {
+      continue
+    }
+    const parsed = JSON.parse(line.slice(5).trim()) as JsonRpcResponse<T>
+    if (parsed.result !== undefined || parsed.error !== undefined) {
+      return parsed
+    }
+  }
+  return undefined
+}
+
+function parseJsonRpcPayload<T>(text: string): JsonRpcResponse<T> | undefined {
+  if (text.trim().startsWith("{")) {
+    return JSON.parse(text) as JsonRpcResponse<T>
+  }
+  return parseEventStreamPayload(text)
+}
+
+function unwrapJsonRpcResult<T>(payload: JsonRpcResponse<T> | undefined): T {
+  if (payload?.error !== undefined) {
+    throw new Error(`noonien ${payload.error.code}: ${payload.error.message}`)
+  }
+  if (payload?.result === undefined) {
+    throw new Error("noonien returned no JSON-RPC result")
+  }
+  return payload.result
+}
+
 export class NoonienHttpClient {
   private readonly url: string
   private readonly token: string | undefined
@@ -130,18 +160,20 @@ export class NoonienHttpClient {
     this.fetchImpl = options.fetch ?? fetch
   }
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: JSON-RPC response parsing has distinct branches
-  private async request<T>(method: string, params?: Record<string, unknown>): Promise<T> {
-    const headers: Record<string, string> = {
+  private requestHeaders(): Record<string, string> {
+    return {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       ...this.headers,
       ...(this.token === undefined ? {} : { authorization: `Bearer ${this.token}` }),
       ...(this.sessionId === undefined ? {} : { "mcp-session-id": this.sessionId }),
     }
+  }
+
+  private async request<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     const response = await this.fetchImpl(this.url, {
       method: "POST",
-      headers,
+      headers: this.requestHeaders(),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: this.nextId++,
@@ -162,27 +194,8 @@ export class NoonienHttpClient {
       throw new Error(`noonien HTTP ${response.status}: ${await response.text()}`)
     }
     const text = await response.text()
-    let payload: JsonRpcResponse<T> | undefined
-    if (text.trim().startsWith("{")) {
-      payload = JSON.parse(text) as JsonRpcResponse<T>
-    } else {
-      for (const line of text.split("\n")) {
-        if (line.startsWith("data:")) {
-          const parsed = JSON.parse(line.slice(5).trim()) as JsonRpcResponse<T>
-          if (parsed.result !== undefined || parsed.error !== undefined) {
-            payload = parsed
-            break
-          }
-        }
-      }
-    }
-    if (payload?.error !== undefined) {
-      throw new Error(`noonien ${payload.error.code}: ${payload.error.message}`)
-    }
-    if (payload?.result === undefined) {
-      throw new Error("noonien returned no JSON-RPC result")
-    }
-    return payload.result
+    const payload = parseJsonRpcPayload<T>(text)
+    return unwrapJsonRpcResult(payload)
   }
 
   /** Perform MCP initialize with the given client info. */

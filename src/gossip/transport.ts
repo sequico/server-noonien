@@ -144,6 +144,336 @@ interface SnapshotPartial {
 
 const snapshotPartials = new Map<string, SnapshotPartial>()
 
+interface SnapshotHeaderValues {
+  readonly generation: string | undefined
+  readonly maxSeq: string | undefined
+  readonly expectedSha: string | undefined
+  readonly compressedSha: string | undefined
+  readonly expectedLength: string | undefined
+  readonly encoding: string | undefined
+  readonly rangeStart: number | undefined
+  readonly rangeTotal: number | undefined
+  readonly contentLength: number
+}
+
+interface SnapshotDecodeAccumulator {
+  length: number
+  exceeded: boolean
+  readonly hash: ReturnType<typeof createHash>
+  readonly decoder: ReturnType<typeof createOperationStreamDecoder>
+}
+
+interface SnapshotRetry {
+  readonly kind: "retry"
+}
+
+interface SnapshotSuccess {
+  readonly kind: "snapshot"
+  readonly snapshot: FetchedSnapshot
+}
+
+type SnapshotAttemptResult = SnapshotRetry | SnapshotSuccess
+
+function snapshotContentRange(header: string | undefined): {
+  readonly start: number | undefined
+  readonly total: number | undefined
+} {
+  if (header === undefined) {
+    return { start: undefined, total: undefined }
+  }
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(header)
+  if (match?.[1] === undefined) {
+    return { start: undefined, total: undefined }
+  }
+  const total = match[3] === undefined || match[3] === "*" ? undefined : Number(match[3])
+  return { start: Number(match[1]), total }
+}
+
+function parseSnapshotHeaders(response: IncomingMessage): SnapshotHeaderValues {
+  const header = (name: string): string | undefined => headerValue(response.headers, name)
+  const range = snapshotContentRange(header("content-range"))
+  return {
+    generation: header("x-noonien-generation"),
+    maxSeq: header("x-noonien-max-seq"),
+    expectedSha: header("x-noonien-sha256"),
+    compressedSha: header("x-noonien-compressed-sha256"),
+    expectedLength: header("x-noonien-length"),
+    encoding: header("x-noonien-encoding") ?? header("content-encoding"),
+    rangeStart: range.start,
+    rangeTotal: range.total,
+    contentLength: Number(header("content-length") ?? "NaN"),
+  }
+}
+
+function snapshotPartialMatches(
+  resume: SnapshotPartial | undefined,
+  headers: SnapshotHeaderValues,
+): resume is SnapshotPartial {
+  return (
+    resume !== undefined &&
+    resume.bytes.length > 0 &&
+    resume.generation === headers.generation &&
+    resume.maxSeq === headers.maxSeq &&
+    resume.sha256 === headers.expectedSha &&
+    resume.compressedSha === headers.compressedSha &&
+    headers.rangeStart === resume.bytes.length &&
+    (headers.rangeTotal === undefined ||
+      resume.total === undefined ||
+      headers.rangeTotal === resume.total)
+  )
+}
+
+function snapshotTotal(headers: SnapshotHeaderValues): number | undefined {
+  if (
+    headers.rangeTotal !== undefined &&
+    Number.isFinite(headers.rangeTotal) &&
+    headers.rangeTotal > 0
+  ) {
+    return headers.rangeTotal
+  }
+  if (Number.isFinite(headers.contentLength) && headers.contentLength > 0) {
+    return headers.contentLength
+  }
+  return undefined
+}
+
+function prepareSnapshotPartial(
+  key: string,
+  status: number,
+  existing: SnapshotPartial | undefined,
+  headers: SnapshotHeaderValues,
+): SnapshotPartial | undefined {
+  if (status === 206) {
+    if (!snapshotPartialMatches(existing, headers)) {
+      return undefined
+    }
+    return existing
+  }
+  const total = snapshotTotal(headers)
+  const partial: SnapshotPartial = {
+    bytes: Buffer.alloc(0),
+    generation: headers.generation,
+    maxSeq: headers.maxSeq,
+    sha256: headers.expectedSha,
+    compressedSha: headers.compressedSha,
+    length: headers.expectedLength,
+    encoding: headers.encoding,
+    ...(total === undefined ? {} : { total }),
+  }
+  snapshotPartials.set(key, partial)
+  return partial
+}
+
+async function collectSnapshotResponseChunks(
+  response: IncomingMessage,
+  chunks: Buffer[],
+  startSize: number,
+  maxResponseBytes: number,
+  node: string,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let size = startSize
+    response.on("data", (chunk: Buffer) => {
+      size += chunk.byteLength
+      if (size > maxResponseBytes) {
+        response.destroy()
+        reject(new Error(`snapshot of shard "${node}" exceeds the response limit`))
+        return
+      }
+      chunks.push(chunk)
+    })
+    response.on("end", () => resolve())
+    response.on("error", (error) => reject(error))
+    response.on("aborted", () => reject(new Error("snapshot transfer interrupted")))
+  })
+}
+
+function compressedChunksDigest(chunks: readonly Buffer[]): {
+  readonly digest: string
+  readonly bytes: number
+} {
+  const hash = createHash("sha256")
+  let bytes = 0
+  for (const chunk of chunks) {
+    hash.update(chunk)
+    bytes += chunk.byteLength
+  }
+  return { digest: hash.digest("hex"), bytes }
+}
+
+function checkSnapshotComplete(
+  node: string,
+  partial: SnapshotPartial,
+  chunks: Buffer[],
+  compressedBytes: number,
+  key: string,
+  attempt: number,
+): "complete" | "retry" {
+  const total = partial.total ?? compressedBytes
+  if (compressedBytes >= total) {
+    snapshotPartials.delete(key)
+    return "complete"
+  }
+  partial.bytes = Buffer.concat(chunks)
+  partial.total = total
+  snapshotPartials.set(key, partial)
+  if (attempt < 2) {
+    return "retry"
+  }
+  snapshotPartials.delete(key)
+  throw new Error(`snapshot of shard "${node}" ended early`)
+}
+
+function consumeSnapshotChunk(
+  chunk: Uint8Array,
+  state: SnapshotDecodeAccumulator,
+  maxResponseBytes: number,
+  node: string,
+): void {
+  state.length += chunk.byteLength
+  if (state.length > maxResponseBytes) {
+    state.exceeded = true
+    throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
+  }
+  state.hash.update(chunk)
+  state.decoder.write(chunk)
+}
+
+async function consumeGzipSnapshot(
+  chunks: readonly Buffer[],
+  state: SnapshotDecodeAccumulator,
+  maxResponseBytes: number,
+  node: string,
+): Promise<void> {
+  const source = Readable.from(chunks)
+  const gunzip = createGunzip()
+  source.on("error", (error) => gunzip.destroy(error))
+  source.pipe(gunzip)
+  try {
+    for await (const chunk of gunzip) {
+      consumeSnapshotChunk(
+        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array),
+        state,
+        maxResponseBytes,
+        node,
+      )
+    }
+  } catch {
+    source.destroy()
+    if (state.exceeded) {
+      throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
+    }
+    throw new Error(`snapshot of shard "${node}" could not be decompressed`)
+  } finally {
+    source.destroy()
+  }
+}
+
+async function decodeSnapshotPayload(
+  node: string,
+  chunks: readonly Buffer[],
+  encoding: string | undefined,
+  maxResponseBytes: number,
+): Promise<{ readonly ops: Operation[]; readonly rawLength: number; readonly digest: string }> {
+  const state: SnapshotDecodeAccumulator = {
+    length: 0,
+    exceeded: false,
+    hash: createHash("sha256"),
+    decoder: createOperationStreamDecoder(shardName(node)),
+  }
+  if (encoding === "gzip" || encoding === "x-gzip") {
+    await consumeGzipSnapshot(chunks, state, maxResponseBytes, node)
+  } else {
+    for (const chunk of chunks) {
+      consumeSnapshotChunk(chunk, state, maxResponseBytes, node)
+    }
+  }
+  const ops = state.decoder.end()
+  return { ops, rawLength: state.length, digest: state.hash.digest("hex") }
+}
+
+function verifySnapshotPayload(
+  node: string,
+  actual: string,
+  rawLength: number,
+  expectedSha: string | undefined,
+  expectedLength: string | undefined,
+): void {
+  if (expectedSha !== undefined && expectedSha !== actual) {
+    throw new Error(`snapshot of shard "${node}" failed its checksum`)
+  }
+  const uncompressedLength = Number(expectedLength ?? String(rawLength))
+  if (Number.isFinite(uncompressedLength) && rawLength !== uncompressedLength) {
+    throw new Error(`snapshot of shard "${node}" had an unexpected length`)
+  }
+}
+
+function verifySnapshotOps(
+  node: string,
+  ops: readonly Operation[],
+  maxSeq: string | undefined,
+  generation: string | undefined,
+): { readonly maxSeq: number; readonly generation: number } {
+  const headerMaxSeq = Number(maxSeq ?? "-1")
+  const headerGeneration = Number(generation ?? "0")
+  const maxOpSeq = ops.reduce((max, op) => Math.max(max, op.seq), -1)
+  if (maxOpSeq > headerMaxSeq) {
+    throw new Error(
+      `snapshot of shard "${node}" contains operations beyond its maxSeq ${headerMaxSeq}`,
+    )
+  }
+  const actualGeneration = maxGeneration(ops)
+  if (actualGeneration !== headerGeneration) {
+    throw new Error(
+      `snapshot of shard "${node}" generation ${headerGeneration} does not match its body (${actualGeneration})`,
+    )
+  }
+  return { maxSeq: headerMaxSeq, generation: headerGeneration }
+}
+
+async function decodeSnapshotBody(
+  response: IncomingMessage,
+  node: string,
+  scope: string | undefined,
+  chunks: readonly Buffer[],
+  headers: SnapshotHeaderValues,
+  actualCompressed: string,
+  compressedBytes: number,
+  maxResponseBytes: number,
+): Promise<FetchedSnapshot> {
+  const {
+    ops,
+    rawLength,
+    digest: actual,
+  } = await decodeSnapshotPayload(node, chunks, headers.encoding, maxResponseBytes)
+  verifySnapshotPayload(node, actual, rawLength, headers.expectedSha, headers.expectedLength)
+  const { maxSeq: headerMaxSeq, generation: headerGeneration } = verifySnapshotOps(
+    node,
+    ops,
+    headers.maxSeq,
+    headers.generation,
+  )
+  const manifest = snapshotManifestFromHeaders(response.headers, {
+    node,
+    scope: scope ?? "default",
+    generation: headerGeneration,
+    maxSeq: headerMaxSeq,
+    opsCount: ops.length,
+    bytes: rawLength,
+    sha256: actual,
+    compressedBytes,
+    compressedSha256: actualCompressed,
+  })
+  return {
+    generation: headerGeneration,
+    maxSeq: headerMaxSeq,
+    sha256: actual,
+    length: rawLength,
+    ...(manifest === undefined ? {} : { manifest }),
+    ops,
+  }
+}
+
 export class HttpTransport implements PeerTransport {
   readonly address: string
   private readonly tls: ClientTls | undefined
@@ -243,210 +573,128 @@ export class HttpTransport implements PeerTransport {
     return new Uint8Array(bytes)
   }
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: snapshot fetch handles resume, validation and fallback state
+  private async requestSnapshotResponse(
+    path: string,
+    key: string,
+    attempt: number,
+  ): Promise<IncomingMessage | undefined> {
+    const existing = snapshotPartials.get(key)
+    const extraHeaders =
+      existing !== undefined && existing.bytes.length > 0
+        ? { range: `bytes=${existing.bytes.length}-` }
+        : undefined
+    try {
+      return await this.request("GET", path, undefined, extraHeaders)
+    } catch (error) {
+      if (existing !== undefined && attempt < 2) {
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  private async acceptSnapshotStatus(
+    response: IncomingMessage,
+    path: string,
+    key: string,
+  ): Promise<{ readonly retry: boolean; readonly status: number }> {
+    const status = response.statusCode ?? 0
+    if (status === 416) {
+      snapshotPartials.delete(key)
+      await discardResponse(response)
+      return { retry: true, status }
+    }
+    if (status < 200 || status >= 300) {
+      snapshotPartials.delete(key)
+      await discardResponse(response)
+      throw new Error(`peer ${this.address} answered ${status} for ${path}`)
+    }
+    return { retry: false, status }
+  }
+
+  private async receiveSnapshotBody(
+    response: IncomingMessage,
+    partial: SnapshotPartial,
+    key: string,
+    node: string,
+    attempt: number,
+  ): Promise<Buffer[] | undefined> {
+    const chunks: Buffer[] = partial.bytes.length > 0 ? [partial.bytes] : []
+    try {
+      await collectSnapshotResponseChunks(
+        response,
+        chunks,
+        partial.bytes.length,
+        this.maxResponseBytes,
+        node,
+      )
+      return chunks
+    } catch (error) {
+      partial.bytes = Buffer.concat(chunks)
+      snapshotPartials.set(key, partial)
+      if (attempt < 2) {
+        return undefined
+      }
+      snapshotPartials.delete(key)
+      throw error
+    }
+  }
+
+  private async attemptSnapshot(
+    node: string,
+    scope: string | undefined,
+    path: string,
+    key: string,
+    attempt: number,
+  ): Promise<SnapshotAttemptResult> {
+    const response = await this.requestSnapshotResponse(path, key, attempt)
+    if (response === undefined) {
+      return { kind: "retry" }
+    }
+    const { retry, status } = await this.acceptSnapshotStatus(response, path, key)
+    if (retry) {
+      return { kind: "retry" }
+    }
+    const headers = parseSnapshotHeaders(response)
+    const partial = prepareSnapshotPartial(key, status, snapshotPartials.get(key), headers)
+    if (partial === undefined) {
+      snapshotPartials.delete(key)
+      await discardResponse(response)
+      return { kind: "retry" }
+    }
+    const chunks = await this.receiveSnapshotBody(response, partial, key, node, attempt)
+    if (chunks === undefined) {
+      return { kind: "retry" }
+    }
+    const { digest: actualCompressed, bytes: compressedBytes } = compressedChunksDigest(chunks)
+    if (checkSnapshotComplete(node, partial, chunks, compressedBytes, key, attempt) === "retry") {
+      return { kind: "retry" }
+    }
+    if (headers.compressedSha !== undefined && actualCompressed !== headers.compressedSha) {
+      throw new Error(`snapshot of shard "${node}" failed its compressed checksum`)
+    }
+    return {
+      kind: "snapshot",
+      snapshot: await decodeSnapshotBody(
+        response,
+        node,
+        scope,
+        chunks,
+        headers,
+        actualCompressed,
+        compressedBytes,
+        this.maxResponseBytes,
+      ),
+    }
+  }
+
   async snapshot(node: string, scope?: string): Promise<FetchedSnapshot> {
     const path = scopedPath(`/shards/${encodeURIComponent(node)}/snapshot`, scope)
     const key = `${this.address}|${scope ?? "default"}|${node}`
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const existing = snapshotPartials.get(key)
-      const extraHeaders =
-        existing !== undefined && existing.bytes.length > 0
-          ? { range: `bytes=${existing.bytes.length}-` }
-          : undefined
-      let response: IncomingMessage
-      try {
-        response = await this.request("GET", path, undefined, extraHeaders)
-      } catch (error) {
-        if (existing !== undefined && attempt < 2) {
-          continue
-        }
-        throw error
-      }
-      const status = response.statusCode ?? 0
-      if (status === 416) {
-        snapshotPartials.delete(key)
-        await discardResponse(response)
-        continue
-      }
-      const header = (name: string): string | undefined => headerValue(response.headers, name)
-      if (status < 200 || status >= 300) {
-        snapshotPartials.delete(key)
-        await discardResponse(response)
-        throw new Error(`peer ${this.address} answered ${status} for ${path}`)
-      }
-      const generation = header("x-noonien-generation")
-      const maxSeq = header("x-noonien-max-seq")
-      const expectedSha = header("x-noonien-sha256")
-      const compressedSha = header("x-noonien-compressed-sha256")
-      const expectedLength = header("x-noonien-length")
-      const encoding = header("x-noonien-encoding") ?? header("content-encoding")
-      const contentRange = header("content-range")
-      const rangeMatch =
-        contentRange === undefined ? null : /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(contentRange)
-      const rangeStart = rangeMatch?.[1] === undefined ? undefined : Number(rangeMatch[1])
-      const rangeTotal =
-        rangeMatch?.[3] === undefined || rangeMatch[3] === "*" ? undefined : Number(rangeMatch[3])
-      const contentLength = Number(header("content-length") ?? "NaN")
-      let partial: SnapshotPartial
-      if (status === 206) {
-        const resume = existing
-        const matches =
-          resume !== undefined &&
-          resume.bytes.length > 0 &&
-          resume.generation === generation &&
-          resume.maxSeq === maxSeq &&
-          resume.sha256 === expectedSha &&
-          resume.compressedSha === compressedSha &&
-          rangeStart === resume.bytes.length &&
-          (rangeTotal === undefined || resume.total === undefined || rangeTotal === resume.total)
-        if (!matches || resume === undefined) {
-          snapshotPartials.delete(key)
-          await discardResponse(response)
-          continue
-        }
-        partial = resume
-      } else {
-        partial = {
-          bytes: Buffer.alloc(0),
-          generation,
-          maxSeq,
-          sha256: expectedSha,
-          compressedSha,
-          length: expectedLength,
-          encoding,
-          ...(rangeTotal !== undefined && Number.isFinite(rangeTotal) && rangeTotal > 0
-            ? { total: rangeTotal }
-            : Number.isFinite(contentLength) && contentLength > 0
-              ? { total: contentLength }
-              : {}),
-        }
-        snapshotPartials.set(key, partial)
-      }
-      const chunks: Buffer[] = partial.bytes.length > 0 ? [partial.bytes] : []
-      try {
-        await new Promise<void>((resolve, reject) => {
-          let size = partial.bytes.length
-          response.on("data", (chunk: Buffer) => {
-            size += chunk.byteLength
-            if (size > this.maxResponseBytes) {
-              response.destroy()
-              reject(new Error(`snapshot of shard "${node}" exceeds the response limit`))
-              return
-            }
-            chunks.push(chunk)
-          })
-          response.on("end", () => resolve())
-          response.on("error", (error) => reject(error))
-          response.on("aborted", () => reject(new Error("snapshot transfer interrupted")))
-        })
-      } catch (error) {
-        partial.bytes = Buffer.concat(chunks)
-        snapshotPartials.set(key, partial)
-        if (attempt < 2) {
-          continue
-        }
-        snapshotPartials.delete(key)
-        throw error
-      }
-      const compressedHash = createHash("sha256")
-      let compressedBytes = 0
-      for (const chunk of chunks) {
-        compressedHash.update(chunk)
-        compressedBytes += chunk.byteLength
-      }
-      const total = partial.total ?? compressedBytes
-      if (compressedBytes < total) {
-        partial.bytes = Buffer.concat(chunks)
-        partial.total = total
-        snapshotPartials.set(key, partial)
-        if (attempt < 2) {
-          continue
-        }
-        snapshotPartials.delete(key)
-        throw new Error(`snapshot of shard "${node}" ended early`)
-      }
-      snapshotPartials.delete(key)
-      const actualCompressed = compressedHash.digest("hex")
-      if (compressedSha !== undefined && actualCompressed !== compressedSha) {
-        throw new Error(`snapshot of shard "${node}" failed its compressed checksum`)
-      }
-      const decoder = createOperationStreamDecoder(shardName(node))
-      const rawHash = createHash("sha256")
-      let rawLength = 0
-      let exceededDecompressed = false
-      const consume = (chunk: Uint8Array): void => {
-        rawLength += chunk.byteLength
-        if (rawLength > this.maxResponseBytes) {
-          exceededDecompressed = true
-          throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
-        }
-        rawHash.update(chunk)
-        decoder.write(chunk)
-      }
-      if (encoding === "gzip" || encoding === "x-gzip") {
-        const source = Readable.from(chunks)
-        const gunzip = createGunzip()
-        source.on("error", (error) => gunzip.destroy(error))
-        source.pipe(gunzip)
-        try {
-          for await (const chunk of gunzip) {
-            consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
-          }
-        } catch {
-          source.destroy()
-          if (exceededDecompressed) {
-            throw new Error(`snapshot of shard "${node}" exceeds the decompressed limit`)
-          }
-          throw new Error(`snapshot of shard "${node}" could not be decompressed`)
-        } finally {
-          source.destroy()
-        }
-      } else {
-        for (const chunk of chunks) {
-          consume(chunk)
-        }
-      }
-      const ops = decoder.end()
-      const actual = rawHash.digest("hex")
-      if (expectedSha !== undefined && expectedSha !== actual) {
-        throw new Error(`snapshot of shard "${node}" failed its checksum`)
-      }
-      const uncompressedLength = Number(expectedLength ?? String(rawLength))
-      if (Number.isFinite(uncompressedLength) && rawLength !== uncompressedLength) {
-        throw new Error(`snapshot of shard "${node}" had an unexpected length`)
-      }
-      const headerMaxSeq = Number(maxSeq ?? "-1")
-      const headerGeneration = Number(generation ?? "0")
-      const maxOpSeq = ops.reduce((max, op) => Math.max(max, op.seq), -1)
-      if (maxOpSeq > headerMaxSeq) {
-        throw new Error(
-          `snapshot of shard "${node}" contains operations beyond its maxSeq ${headerMaxSeq}`,
-        )
-      }
-      const actualGeneration = maxGeneration(ops)
-      if (actualGeneration !== headerGeneration) {
-        throw new Error(
-          `snapshot of shard "${node}" generation ${headerGeneration} does not match its body (${actualGeneration})`,
-        )
-      }
-      const manifest = snapshotManifestFromHeaders(response.headers, {
-        node,
-        scope: scope ?? "default",
-        generation: headerGeneration,
-        maxSeq: headerMaxSeq,
-        opsCount: ops.length,
-        bytes: rawLength,
-        sha256: actual,
-        compressedBytes,
-        compressedSha256: actualCompressed,
-      })
-      return {
-        generation: headerGeneration,
-        maxSeq: headerMaxSeq,
-        sha256: actual,
-        length: rawLength,
-        ...(manifest === undefined ? {} : { manifest }),
-        ops,
+      const outcome = await this.attemptSnapshot(node, scope, path, key, attempt)
+      if (outcome.kind === "snapshot") {
+        return outcome.snapshot
       }
     }
     throw new Error(`snapshot of shard "${node}" could not be transferred`)

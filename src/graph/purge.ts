@@ -69,130 +69,113 @@ export function purgeRedactionKey(markerId: string, targetOpId: string): string 
   return JSON.stringify(["purge-redaction", markerId, targetOpId])
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: digest extraction branches over every operation type and target kind
+const DIGEST_VALUE_EXTRACTORS: Record<PurgeDigestKind, (op: Operation) => string[]> = {
+  entityName: entityNameDigestValues,
+  observation: observationDigestValues,
+  content: contentDigestValues,
+  key: keyDigestValues,
+  relationKey: relationKeyDigestValues,
+}
+
+function compactValues(values: readonly (string | undefined)[]): string[] {
+  return values.filter((value): value is string => value !== undefined)
+}
+
+function entityNameDigestValues(op: Operation): string[] {
+  switch (op.type) {
+    case "entity.create":
+    case "entity.delete":
+      return [op.name]
+    case "observation.add":
+    case "observation.delete":
+    case "observation.annotate":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return [op.entityName]
+    case "relation.add":
+    case "relation.delete":
+      return [op.from, op.to]
+    case "entity.alias":
+      return compactValues([op.alias, op.target])
+    case "entity.alias.remove":
+      return [op.alias]
+    case "conflict.settle":
+      return compactValues([op.target.entityName, op.target.from, op.target.to])
+    default:
+      return []
+  }
+}
+
+function observationDigestValues(op: Operation): string[] {
+  switch (op.type) {
+    case "observation.add":
+    case "observation.delete":
+    case "observation.annotate":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return [observationDigestValue(op.entityName, op.content)]
+    case "conflict.settle":
+      if (op.target.entityName === undefined || op.target.content === undefined) {
+        return []
+      }
+      return [observationDigestValue(op.target.entityName, op.target.content)]
+    default:
+      return []
+  }
+}
+
+function contentDigestValues(op: Operation): string[] {
+  switch (op.type) {
+    case "observation.add":
+    case "observation.delete":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return [op.content]
+    case "observation.annotate":
+      return compactValues([op.content, op.source])
+    case "conflict.settle":
+      return compactValues([op.target.content, op.value])
+    default:
+      return []
+  }
+}
+
+function keyDigestValues(op: Operation): string[] {
+  switch (op.type) {
+    case "observation.add":
+    case "observation.delete":
+    case "observation.annotate":
+    case "observation.confirm":
+    case "observation.metadata.clear":
+    case "observation.attachment":
+      return [keyDigestValue(op.entityName, observationKeyToken(op.content))]
+    default:
+      return []
+  }
+}
+
+function relationKeyDigestValues(op: Operation): string[] {
+  switch (op.type) {
+    case "relation.add":
+    case "relation.delete":
+      return [relationDigestValue(op.from, op.to, op.relationType)]
+    case "conflict.settle": {
+      const { from, to, relationType } = op.target
+      if (from === undefined || to === undefined || relationType === undefined) {
+        return []
+      }
+      return [relationDigestValue(from, to, relationType)]
+    }
+    default:
+      return []
+  }
+}
+
 function valuesOfType(op: Operation, kind: PurgeDigestKind): string[] {
-  const values: string[] = []
-  const add = (value: string | undefined): void => {
-    if (value !== undefined) {
-      values.push(value)
-    }
-  }
-  switch (kind) {
-    case "entityName": {
-      switch (op.type) {
-        case "entity.create":
-        case "entity.delete":
-          add(op.name)
-          break
-        case "observation.add":
-        case "observation.delete":
-        case "observation.annotate":
-        case "observation.confirm":
-        case "observation.metadata.clear":
-        case "observation.attachment":
-          add(op.entityName)
-          break
-        case "relation.add":
-        case "relation.delete":
-          add(op.from)
-          add(op.to)
-          break
-        case "entity.alias":
-          add(op.alias)
-          add(op.target)
-          break
-        case "entity.alias.remove":
-          add(op.alias)
-          break
-        case "conflict.settle":
-          add(op.target.entityName)
-          add(op.target.from)
-          add(op.target.to)
-          break
-        default:
-          break
-      }
-      break
-    }
-    case "observation": {
-      switch (op.type) {
-        case "observation.add":
-        case "observation.delete":
-        case "observation.annotate":
-        case "observation.confirm":
-        case "observation.metadata.clear":
-        case "observation.attachment":
-          add(observationDigestValue(op.entityName, op.content))
-          break
-        case "conflict.settle":
-          if (op.target.entityName !== undefined && op.target.content !== undefined) {
-            add(observationDigestValue(op.target.entityName, op.target.content))
-          }
-          break
-        default:
-          break
-      }
-      break
-    }
-    case "content": {
-      switch (op.type) {
-        case "observation.add":
-        case "observation.delete":
-        case "observation.annotate":
-        case "observation.confirm":
-        case "observation.metadata.clear":
-        case "observation.attachment":
-          add(op.content)
-          if (op.type === "observation.annotate") {
-            add(op.source)
-          }
-          break
-        case "conflict.settle":
-          add(op.target.content)
-          add(op.value)
-          break
-        default:
-          break
-      }
-      break
-    }
-    case "key": {
-      switch (op.type) {
-        case "observation.add":
-        case "observation.delete":
-        case "observation.annotate":
-        case "observation.confirm":
-        case "observation.metadata.clear":
-        case "observation.attachment":
-          add(keyDigestValue(op.entityName, observationKeyToken(op.content)))
-          break
-        default:
-          break
-      }
-      break
-    }
-    case "relationKey": {
-      switch (op.type) {
-        case "relation.add":
-        case "relation.delete":
-          add(relationDigestValue(op.from, op.to, op.relationType))
-          break
-        case "conflict.settle":
-          if (
-            op.target.from !== undefined &&
-            op.target.to !== undefined &&
-            op.target.relationType !== undefined
-          ) {
-            add(relationDigestValue(op.target.from, op.target.to, op.target.relationType))
-          }
-          break
-        default:
-          break
-      }
-      break
-    }
-  }
-  return values
+  return DIGEST_VALUE_EXTRACTORS[kind](op)
 }
 
 /** The first digest target matching an operation, or undefined. */
@@ -223,40 +206,57 @@ export function operationMatchesDigest(op: Operation, marker: PurgeMarkerRecord)
  * and its acknowledgement rule. `purge.redacted` is explicitly excluded so it
  * stays visible as the proof of scrubbing.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: purge tests match operation ids and every digest target
+function isPurgeProofOperation(op: Operation): boolean {
+  return op.type === "purge.redacted" || op.type === "purge.marker" || op.type === "purge.ack"
+}
+
+function purgedByAckRule(
+  op: Operation,
+  marker: PurgeMarkerRecord,
+  acks: ReadonlyMap<string, PurgeAckRecord>,
+): boolean {
+  let found = false
+  let maxSeq = Number.NEGATIVE_INFINITY
+  for (const ack of acks.values()) {
+    if (ack.markerId !== marker.markerId) {
+      continue
+    }
+    if (!Object.hasOwn(ack.shards, op.node)) {
+      continue
+    }
+    found = true
+    const seq = ack.shards[op.node] ?? Number.NEGATIVE_INFINITY
+    if (seq > maxSeq) {
+      maxSeq = seq
+    }
+  }
+  return !found || op.seq <= maxSeq
+}
+
+function purgedByMarker(
+  op: Operation,
+  marker: PurgeMarkerRecord,
+  acks: ReadonlyMap<string, PurgeAckRecord>,
+): boolean {
+  if (marker.targets.opIds.includes(op.id)) {
+    return true
+  }
+  if (!operationMatchesDigest(op, marker)) {
+    return false
+  }
+  return purgedByAckRule(op, marker, acks)
+}
+
 export function isOperationPurged(
   op: Operation,
   markers: ReadonlyMap<string, PurgeMarkerRecord>,
   acks: ReadonlyMap<string, PurgeAckRecord>,
 ): boolean {
-  if (op.type === "purge.redacted" || op.type === "purge.marker" || op.type === "purge.ack") {
-    return false
-  }
-  if (markers.size === 0) {
+  if (isPurgeProofOperation(op) || markers.size === 0) {
     return false
   }
   for (const marker of markers.values()) {
-    if (marker.targets.opIds.includes(op.id)) {
-      return true
-    }
-    if (!operationMatchesDigest(op, marker)) {
-      continue
-    }
-    let found = false
-    let maxSeq = Number.NEGATIVE_INFINITY
-    for (const ack of acks.values()) {
-      if (ack.markerId !== marker.markerId) {
-        continue
-      }
-      if (Object.hasOwn(ack.shards, op.node)) {
-        found = true
-        const seq = ack.shards[op.node] ?? Number.NEGATIVE_INFINITY
-        if (seq > maxSeq) {
-          maxSeq = seq
-        }
-      }
-    }
-    if (!found || op.seq <= maxSeq) {
+    if (purgedByMarker(op, marker, acks)) {
       return true
     }
   }
@@ -289,48 +289,70 @@ export function visibleOperations(
   return { complete, purge, visible: reconcileTransactionTags(filtered) }
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: purge state collects markers, redactions and acks from the log
+type PurgeMarkerOperation = Extract<Operation, { type: "purge.marker" }>
+type PurgeAckOperation = Extract<Operation, { type: "purge.ack" }>
+
+function recordPurgeMarker(
+  markers: Map<string, PurgeMarkerRecord>,
+  op: PurgeMarkerOperation,
+): void {
+  const order = stampOf(op)
+  const existing = markers.get(op.markerId)
+  if (existing !== undefined && compareStamps(order, existing.order) <= 0) {
+    return
+  }
+  markers.set(op.markerId, {
+    order,
+    at: op.at ?? op.createdAt ?? op.ts,
+    by: op.by ?? op.node,
+    markerId: op.markerId,
+    targets: op.targets,
+    createdAt: op.createdAt,
+  })
+}
+
+function initialPurgeAck(op: PurgeAckOperation): PurgeAckRecord {
+  return {
+    order: stampOf(op),
+    at: op.at ?? op.ts,
+    by: op.by ?? op.node,
+    markerId: op.markerId,
+    ackingNode: op.ackingNode,
+    shards: copyShardSequences(op.shards),
+    blobs: [...(op.blobs ?? [])],
+  }
+}
+
+function mergePurgeAck(existing: PurgeAckRecord, op: PurgeAckOperation): PurgeAckRecord {
+  const shards = mergeShardSequences(existing.shards, op.shards)
+  const blobs = [...new Set([...existing.blobs, ...(op.blobs ?? [])])].sort()
+  const newer = compareStamps(stampOf(op), existing.order) > 0
+  return {
+    ...existing,
+    shards,
+    blobs,
+    ...(newer ? { order: stampOf(op), at: op.at ?? op.ts, by: op.by ?? op.node } : {}),
+  }
+}
+
+function recordPurgeAck(acks: Map<string, PurgeAckRecord>, op: PurgeAckOperation): void {
+  const key = purgeAckKey(op.markerId, op.ackingNode)
+  const existing = acks.get(key)
+  if (existing === undefined) {
+    acks.set(key, initialPurgeAck(op))
+    return
+  }
+  acks.set(key, mergePurgeAck(existing, op))
+}
+
 export function collectPurgeState(ops: readonly Operation[]): PurgeState {
   const markers = new Map<string, PurgeMarkerRecord>()
   const acks = new Map<string, PurgeAckRecord>()
   for (const op of completeTransactionOperations(ops)) {
     if (op.type === "purge.marker") {
-      const order = stampOf(op)
-      const existing = markers.get(op.markerId)
-      if (existing === undefined || compareStamps(order, existing.order) > 0) {
-        markers.set(op.markerId, {
-          order,
-          at: op.at ?? op.createdAt ?? op.ts,
-          by: op.by ?? op.node,
-          markerId: op.markerId,
-          targets: op.targets,
-          createdAt: op.createdAt,
-        })
-      }
+      recordPurgeMarker(markers, op)
     } else if (op.type === "purge.ack") {
-      const key = purgeAckKey(op.markerId, op.ackingNode)
-      const existing = acks.get(key)
-      if (existing === undefined) {
-        acks.set(key, {
-          order: stampOf(op),
-          at: op.at ?? op.ts,
-          by: op.by ?? op.node,
-          markerId: op.markerId,
-          ackingNode: op.ackingNode,
-          shards: copyShardSequences(op.shards),
-          blobs: [...(op.blobs ?? [])],
-        })
-      } else {
-        const shards = mergeShardSequences(existing.shards, op.shards)
-        const blobs = [...new Set([...existing.blobs, ...(op.blobs ?? [])])].sort()
-        const newer = compareStamps(stampOf(op), existing.order) > 0
-        acks.set(key, {
-          ...existing,
-          shards,
-          blobs,
-          ...(newer ? { order: stampOf(op), at: op.at ?? op.ts, by: op.by ?? op.node } : {}),
-        })
-      }
+      recordPurgeAck(acks, op)
     }
   }
   return { markers, acks }

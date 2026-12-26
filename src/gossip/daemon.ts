@@ -25,7 +25,7 @@ import { type DaemonRuntimeFile, defaultLocalStateFile } from "../local-state.js
 import { Metrics } from "../metrics.js"
 import { scopeDirectory } from "../paths.js"
 import { quotaUsage } from "../quota.js"
-import { loadSealingKey, SealedBackend } from "../sealing.js"
+import { loadSealingKey, SealedBackend, type SealingKey } from "../sealing.js"
 import {
   freezeResolvedEnv,
   loadSettingsSnapshot,
@@ -189,6 +189,604 @@ interface Watcher {
 /** A peer counted in the watermark whose shard set we have not observed yet. */
 const EMPTY_SHARDS: ReadonlyMap<string, number> = new Map()
 
+/** Expand forbidden node ids into every own-shard variant they own. */
+function ignoredPeerNodes(forbiddenPeers: ReadonlySet<string>): Set<string> {
+  const ignored = new Set<string>()
+  for (const node of forbiddenPeers) {
+    if (isSafeNodeId(node)) {
+      for (const variant of ownShardNodes(node)) {
+        ignored.add(variant)
+      }
+    } else {
+      ignored.add(node)
+    }
+  }
+  return ignored
+}
+
+/** Log startup configuration warnings that do not stop the daemon. */
+function logTlsConfigWarnings(config: GossipConfig, log: (message: string) => void): void {
+  if (config.tls !== undefined && !config.tls.requireClient) {
+    log(
+      "daemon.tls.requireClient false: TLS encrypts but does not authenticate — any client " +
+        "can push any node's shard, and daemon.revoked / daemon.departed cannot take effect",
+    )
+  }
+  if ((config.revoked.size > 0 || config.departed.size > 0) && config.tls?.requireClient !== true) {
+    log(
+      "daemon.revoked / daemon.departed have no effect without mTLS: a peer has no " +
+        "identity to refuse without a client certificate (set daemon.tls.cert/key/ca)",
+    )
+  }
+}
+
+/** Publish the TLS certificate expiry gauge and warn when renewal is near. */
+function recordCertificateExpiry(
+  metrics: Metrics,
+  config: GossipConfig,
+  tls: Tls | undefined,
+  log: (message: string) => void,
+): void {
+  if (tls === undefined) {
+    return
+  }
+  try {
+    const expiryMs = Date.parse(new X509Certificate(tls.server.cert).validTo)
+    const seconds = Math.max(0, Math.round((expiryMs - Date.now()) / 1000))
+    for (const scope of config.scopes) {
+      metrics.gauge(
+        "noonien_gossip_cert_expiry_seconds",
+        "Seconds until the TLS certificate expires",
+        seconds,
+        { scope },
+      )
+    }
+    if (seconds < 30 * 24 * 60 * 60) {
+      log(`TLS certificate expires in ${Math.round(seconds / 86400)} day(s)`)
+    }
+  } catch {
+    // X509Certificate cannot parse a test/non-standard cert; skip the gauge.
+  }
+}
+
+/** Create the per-scope runtime state, recording knowledge files this daemon created. */
+async function initializeRuntimes(
+  config: GossipConfig,
+  metrics: Metrics,
+  sealingKey: SealingKey | undefined,
+  backendForDirectory: (scope: string, directory: string) => SyncBackend,
+  createdKnowledge: string[],
+): Promise<ScopeRuntime[]> {
+  const runtimes: ScopeRuntime[] = []
+  for (const scope of config.scopes) {
+    const directory = scopeDirectory(config.directory, scope)
+    await mkdir(directory, { recursive: true })
+    const knowledgeExisted = await hasPeerKnowledge(directory)
+    const knowledge = await loadPeerKnowledge(directory, sealingKey)
+    if (!knowledgeExisted) {
+      createdKnowledge.push(peersPath(directory))
+    }
+    // Write the record from the start, even when it is empty: that file is how a daemon
+    // announces it owns the directory, and the server and `noonien compact` consult it
+    // before deciding whether a collection without it is allowed.
+    await knowledge.save()
+    const backend = backendForDirectory(scope, directory)
+    runtimes.push({
+      scope,
+      directory,
+      replica: new ReplicaStore(directory, config.nodeId, undefined, backend),
+      shardLog: config.gc ? new ShardLog(backend, config.nodeId, metrics) : undefined,
+      knowledge,
+      stable: new Map(),
+      lastWatermark: undefined,
+      absence: new Set(),
+      graph: undefined,
+      metricsCache: undefined,
+    })
+  }
+  return runtimes
+}
+
+/** Watch every scope's owned shards when push-on-change is enabled. */
+function watchOwnedShards(
+  runtimes: readonly ScopeRuntime[],
+  nodeId: string,
+  onChange: () => void,
+): Watcher[] {
+  const watchers: Watcher[] = []
+  for (const runtime of runtimes) {
+    const watcher = watchDirectory(runtime.directory, nodeId, onChange)
+    if (watcher !== undefined) {
+      watchers.push(watcher)
+    }
+  }
+  return watchers
+}
+
+/** Remove departed nodes' replicas and forget them in every scope's knowledge. */
+async function departDeparted(
+  runtimes: readonly ScopeRuntime[],
+  departed: ReadonlySet<string>,
+): Promise<void> {
+  for (const runtime of runtimes) {
+    await discardDeparted(runtime.directory, departed)
+    for (const node of departed) {
+      runtime.knowledge.depart(node)
+    }
+  }
+}
+
+/** Exchange the membership channel with its small peer sample. */
+async function exchangeMembershipChannel(
+  peers: readonly PeerEntry[],
+  config: GossipConfig,
+  random: () => number,
+  transportFor: (address: string) => PeerTransport,
+  membership: Membership,
+  metrics: Metrics,
+  log: (message: string) => void,
+): Promise<void> {
+  // Membership rides its own channel: a small sample exchanges the peer set,
+  // so the data exchanges below carry none of it. A failure is surfaced like
+  // a data exchange's, so a broken membership channel is not silent.
+  const membershipPeers = selectPeers(peers, MEMBERSHIP_CHANNEL_PEERS, random, config.relay)
+  const membershipResults = await Promise.allSettled(
+    membershipPeers.map((peer) => syncMembership(transportFor(peer.address), membership)),
+  )
+  membershipResults.forEach((result, index) => {
+    const peer = membershipPeers[index]
+    if (peer !== undefined && !(result.status === "fulfilled" && result.value)) {
+      metrics.counter(
+        "noonien_gossip_membership_channel_failures_total",
+        "Membership-channel exchanges that failed",
+      )
+      log(`membership gossip with ${peer.node} (${peer.address}) failed`)
+    }
+  })
+}
+
+function pruneTransports(transports: Map<string, PeerTransport>, membership: Membership): void {
+  for (const address of [...transports.keys()]) {
+    if (!membership.known().some((entry) => entry.address === address)) {
+      transports.delete(address)
+    }
+  }
+}
+
+function peerCoveredScope(membership: Membership, scope: string, node: string): boolean {
+  if (scope === "default") {
+    return true
+  }
+  return (
+    membership.capabilitiesOf(node)?.includes("scopes") === true &&
+    membership.scopesOf(node)?.includes(scope) === true
+  )
+}
+
+function recordPeerCoverage(
+  runtime: ScopeRuntime,
+  membership: Membership,
+  scopePeers: readonly PeerEntry[],
+  results: readonly PromiseSettledResult<SyncResult>[],
+  local: readonly ShardSummary[],
+  now: number,
+): Set<string> {
+  const covered = new Set<string>()
+  const held = new Set(local.map((summary) => summary.node))
+  results.forEach((result, index) => {
+    const peer = scopePeers[index]
+    if (
+      peer !== undefined &&
+      result.status === "fulfilled" &&
+      result.value.ok &&
+      peerCoveredScope(membership, runtime.scope, peer.node)
+    ) {
+      covered.add(peer.node)
+      runtime.knowledge.record(
+        peer.node,
+        new Map([...result.value.shards].filter(([author]) => held.has(author))),
+        now,
+        {
+          capabilities: membership.capabilitiesOf(peer.node),
+          scopes: membership.scopesOf(peer.node),
+        },
+      )
+    }
+  })
+  return covered
+}
+
+function publishReplicationGauges(
+  metrics: Metrics,
+  config: GossipConfig,
+  membership: Membership,
+  runtime: ScopeRuntime,
+  local: readonly ShardSummary[],
+  now: number,
+  startedAt: number,
+): void {
+  // F21 per-scope replication gauges: lag in operations and clock skew per peer.
+  const labels = { scope: runtime.scope }
+  for (const name of [
+    "noonien_gossip_sync_lag_ops",
+    "noonien_gossip_sync_lag_seconds",
+    "noonien_gossip_clock_skew_seconds",
+  ]) {
+    metrics.removeMatching(name, labels)
+  }
+  const localMaxByNode = new Map(local.map((summary) => [summary.node, summary.maxSeq]))
+  for (const entry of membership.known()) {
+    if (entry.node === config.nodeId) {
+      continue
+    }
+    const frontier = runtime.knowledge.frontier(entry.node)
+    let lag = 0
+    for (const [author, maxSeq] of localMaxByNode) {
+      const acked = frontier?.get(author) ?? -1
+      lag += Math.max(0, maxSeq - acked)
+    }
+    metrics.gauge(
+      "noonien_gossip_sync_lag_ops",
+      "Per-peer replication lag in operations for this scope",
+      lag,
+      { scope: runtime.scope, node: entry.node },
+    )
+    const lastSuccess = membership.lastSuccessOf(entry.node)
+    metrics.gauge(
+      "noonien_gossip_sync_lag_seconds",
+      "Seconds since the peer was last reached",
+      Math.max(0, (now - (lastSuccess ?? startedAt)) / 1000),
+      { scope: runtime.scope, node: entry.node },
+    )
+    metrics.gauge(
+      "noonien_gossip_clock_skew_seconds",
+      "Median RTT-adjusted clock skew against a peer",
+      membership.clockSkewOf(entry.node) / 1000,
+      { scope: runtime.scope, node: entry.node },
+    )
+  }
+}
+
+async function notifyWatermarkAdvance(
+  config: GossipConfig,
+  metrics: Metrics,
+  runtime: ScopeRuntime,
+): Promise<void> {
+  // Sorted, so two rounds with the same content produce the same string and the hook
+  // does not fire on an insertion-order change alone.
+  const watermark = Object.fromEntries(
+    [...runtime.stable.entries()].sort(([left], [right]) => compareStrings(left, right)),
+  )
+  const previous = runtime.lastWatermark
+  runtime.lastWatermark = new Map(runtime.stable)
+  // Only an advance: the stable watermark drops when a peer joins with no frontier yet
+  // (an unknown shard reads as -1), and that is not new data to announce.
+  if (config.hookUrl !== undefined && advancedWatermark(previous, runtime.lastWatermark)) {
+    await notifyHook(
+      config.hookUrl,
+      {
+        node: config.nodeId,
+        watermark,
+        ...(runtime.scope === "default" ? {} : { scope: runtime.scope }),
+      },
+      { metrics },
+    )
+  }
+}
+
+function addWantedAttachment(
+  wanted: Map<string, { mime: string; name?: string | undefined }>,
+  attachment: { readonly hash: string; readonly mime: string; readonly name?: string | undefined },
+): void {
+  if (wanted.has(attachment.hash)) {
+    return
+  }
+  wanted.set(attachment.hash, {
+    mime: attachment.mime,
+    ...(attachment.name === undefined ? {} : { name: attachment.name }),
+  })
+}
+
+function collectWantedBlobs(
+  state: ReturnType<typeof foldState>,
+): Map<string, { mime: string; name?: string | undefined }> {
+  const wanted = new Map<string, { mime: string; name?: string | undefined }>()
+  for (const byContent of state.metadataView().observations.values()) {
+    for (const entry of byContent.values()) {
+      for (const attachment of entry.attachments ?? []) {
+        addWantedAttachment(wanted, attachment)
+      }
+    }
+  }
+  return wanted
+}
+
+async function hasLocalBlob(blobStore: BlobStore, hash: string): Promise<boolean> {
+  try {
+    return (await blobStore.get(hash)) !== undefined
+  } catch {
+    // A corrupt blob object is worse than a missing one: remove it and re-fetch.
+    await blobStore.delete(hash).catch(() => false)
+    return false
+  }
+}
+
+function peerAdvertisesBlobs(membership: Membership, node: string, scope: string): boolean {
+  if (membership.capabilitiesOf(node)?.includes("blobs") !== true) {
+    return false
+  }
+  return scope === "default" || membership.scopesOf(node)?.includes(scope) === true
+}
+
+async function fetchBlobFromPeer(
+  runtime: ScopeRuntime,
+  peer: PeerEntry,
+  hash: string,
+  meta: { readonly mime: string; readonly name?: string | undefined },
+  membership: Membership,
+  transportFor: (address: string) => PeerTransport,
+  blobStore: BlobStore,
+): Promise<boolean> {
+  if (!peerAdvertisesBlobs(membership, peer.node, runtime.scope)) {
+    return false
+  }
+  const transport = transportFor(peer.address)
+  if (transport.blob === undefined) {
+    return false
+  }
+  try {
+    const bytes = await transport.blob(hash, runtime.scope)
+    const actual = sha256Hex(bytes)
+    if (actual !== hash) {
+      return false
+    }
+    await blobStore.put(bytes, meta.mime, meta.name)
+    return true
+  } catch {
+    // try the next peer; retry on the next round if none had it yet
+    return false
+  }
+}
+
+async function pullMissingBlobs(
+  runtime: ScopeRuntime,
+  scopePeers: readonly PeerEntry[],
+  membership: Membership,
+  transportFor: (address: string) => PeerTransport,
+  blobStore: BlobStore,
+  wanted: ReadonlyMap<string, { mime: string; name?: string | undefined }>,
+): Promise<void> {
+  for (const [hash, meta] of wanted) {
+    if (await hasLocalBlob(blobStore, hash)) {
+      continue
+    }
+    for (const peer of scopePeers) {
+      if (await fetchBlobFromPeer(runtime, peer, hash, meta, membership, transportFor, blobStore)) {
+        break
+      }
+    }
+  }
+}
+
+function canCollectBlobs(collectionState: ReturnType<typeof meshState> | undefined): boolean {
+  return (
+    collectionState !== undefined &&
+    !collectionState.suspended &&
+    collectionState.peers.every(
+      (peer) => peer !== undefined && !exceedsLocal(peer, collectionState.local),
+    )
+  )
+}
+
+interface SyncScopeBlobsInput {
+  readonly runtime: ScopeRuntime
+  readonly scopePeers: readonly PeerEntry[]
+  readonly membership: Membership
+  readonly transportFor: (address: string) => PeerTransport
+  readonly backendForDirectory: (scope: string, directory: string) => SyncBackend
+  readonly env: NodeJS.ProcessEnv
+  readonly collectionState: ReturnType<typeof meshState> | undefined
+  readonly log: (message: string) => void
+}
+
+async function syncScopeBlobs(input: SyncScopeBlobsInput): Promise<void> {
+  const { runtime } = input
+  try {
+    const state = foldState(await runtime.replica.allOps())
+    const wanted = collectWantedBlobs(state)
+    const blobStore = new BlobStore(
+      input.backendForDirectory(runtime.scope, runtime.directory),
+      blobLimitsFromEnv(input.env),
+    )
+    if (wanted.size > 0) {
+      await pullMissingBlobs(
+        runtime,
+        input.scopePeers,
+        input.membership,
+        input.transportFor,
+        blobStore,
+        wanted,
+      )
+    }
+    if (canCollectBlobs(input.collectionState)) {
+      const removed = await blobStore.collect(new Set(referencedBlobHashes(state)))
+      if (removed.length > 0) {
+        input.log(`blob gc collected ${removed.length} blob(s) for scope ${runtime.scope}`)
+      }
+    }
+  } catch (error) {
+    input.log(`blob sync failed for scope ${runtime.scope}: ${describe(error)}`)
+  }
+}
+
+async function runScopeMaintenance(
+  environmentForScope: (scope: string) => NodeJS.ProcessEnv,
+  graphForScope: (runtime: ScopeRuntime) => MemoryGraph,
+  runtime: ScopeRuntime,
+  metrics: Metrics,
+  log: (message: string) => void,
+): Promise<void> {
+  const scopeEnv = environmentForScope(runtime.scope)
+  const scopeGraph = graphForScope(runtime)
+  try {
+    await applyPendingPurgeMarkers(scopeEnv).catch(() => undefined)
+    await enforceRetentionForGraph(scopeGraph, scopeEnv).catch(() => undefined)
+  } catch (error) {
+    log(`maintenance failed for scope ${runtime.scope}: ${describe(error)}`)
+  }
+  try {
+    await publishScopeMetrics(metrics, scopeGraph, runtime)
+  } catch (error) {
+    log(`health metrics failed for scope ${runtime.scope}: ${describe(error)}`)
+  }
+}
+
+function publishRoundMetrics(
+  metrics: Metrics,
+  started: number,
+  bytesBefore: number,
+  membership: Membership,
+  totalShards: number,
+  totalReplicated: number,
+): void {
+  metrics.gauge("noonien_gossip_shards", "Shards held locally", totalShards)
+  metrics.gauge(
+    "noonien_gossip_stable_shards",
+    "Shards caught up on every contactable peer",
+    totalReplicated,
+  )
+  metrics.gauge(
+    "noonien_gossip_membership_size",
+    "Peers known by membership",
+    membership.known().length,
+  )
+  metrics.gauge("noonien_gossip_up", "Daemon is up", 1)
+  metrics.gauge(
+    "noonien_gossip_round_seconds",
+    "Duration of the last anti-entropy round",
+    (performance.now() - started) / 1000,
+  )
+  metrics.gauge(
+    "noonien_gossip_round_bytes",
+    "Bytes sent and received in the last round",
+    Math.max(0, bytesMoved(metrics) - bytesBefore),
+  )
+}
+
+interface ScopeRoundInput {
+  readonly runtime: ScopeRuntime
+  readonly runtimes: readonly ScopeRuntime[]
+  readonly config: GossipConfig
+  readonly env: NodeJS.ProcessEnv
+  readonly membership: Membership
+  readonly ignored: ReadonlySet<string>
+  readonly sample: readonly PeerEntry[]
+  readonly peers: readonly PeerEntry[]
+  readonly metrics: Metrics
+  readonly log: (message: string) => void
+  readonly transportFor: (address: string) => PeerTransport
+  readonly transports: Map<string, PeerTransport>
+  readonly backendForDirectory: (scope: string, directory: string) => SyncBackend
+  readonly environmentForScope: (scope: string) => NodeJS.ProcessEnv
+  readonly graphForScope: (runtime: ScopeRuntime) => MemoryGraph
+  readonly startedAt: number
+}
+
+interface ScopeRoundResult {
+  readonly succeeded: number
+  readonly shards: number
+  readonly replicated: number
+}
+
+async function runScopeRound(input: ScopeRoundInput): Promise<ScopeRoundResult> {
+  const { runtime } = input
+  const scopePeers = input.sample.filter((peer) =>
+    peerServesScope(input.membership, peer.node, runtime.scope),
+  )
+  const corruptReplicas = new Set(
+    (await runtime.replica.corruptShards()).filter(
+      (node) => !isOwnShardNode(input.config.nodeId, node),
+    ),
+  )
+  if (corruptReplicas.size > 0) {
+    input.log(
+      `corrupt replica shard(s) in scope ${runtime.scope}; re-pulling from owners: ${[...corruptReplicas].join(", ")}`,
+    )
+  }
+  const results = await exchangeWithSample({
+    sample: scopePeers,
+    transportFor: input.transportFor,
+    replica: runtime.replica,
+    membership: input.membership,
+    config: input.config,
+    ignored: input.ignored,
+    metrics: input.metrics,
+    log: input.log,
+    scope: runtime.scope,
+    ...(corruptReplicas.size === 0 ? {} : { forceReplace: corruptReplicas }),
+  })
+  pruneTransports(input.transports, input.membership)
+  const now = Date.now()
+  const local = await runtime.replica.list()
+  const covered = recordPeerCoverage(runtime, input.membership, scopePeers, results, local, now)
+  await runtime.knowledge.save()
+  const remotes = stableRemotes(input.peers, input.membership, runtime.scope, runtime.knowledge)
+  const replicated = fillStableWatermark(runtime.stable, local, remotes)
+  publishReplicationGauges(
+    input.metrics,
+    input.config,
+    input.membership,
+    runtime,
+    local,
+    now,
+    input.startedAt,
+  )
+  await notifyWatermarkAdvance(input.config, input.metrics, runtime)
+  const collectionState = await collect({
+    shardLog: runtime.shardLog,
+    membership: input.membership,
+    ignored: input.ignored,
+    covered,
+    knowledge: runtime.knowledge,
+    now,
+    startedAt: input.startedAt,
+    metrics: input.metrics,
+    log: input.log,
+    local: new Map(local.map((summary) => [summary.node, summary.maxSeq])),
+    forgetAfterMs: input.config.forgetAfterMs,
+    absence: runtime.absence,
+    inScope: (node) => peerServesScope(input.membership, node, runtime.scope),
+    scope: runtime.scope,
+    discardMembership: (node) =>
+      !input.runtimes.some((other) => other !== runtime && other.knowledge.nodes().includes(node)),
+  })
+  // Retirement mutates the durable knowledge after the pre-collection save;
+  // persist it before the round can end or crash.
+  await runtime.knowledge.save()
+  await syncScopeBlobs({
+    runtime,
+    scopePeers,
+    membership: input.membership,
+    transportFor: input.transportFor,
+    backendForDirectory: input.backendForDirectory,
+    env: input.env,
+    collectionState,
+    log: input.log,
+  })
+  await runScopeMaintenance(
+    input.environmentForScope,
+    input.graphForScope,
+    runtime,
+    input.metrics,
+    input.log,
+  )
+  return {
+    succeeded: results.filter((result) => result.status === "fulfilled" && result.value.ok).length,
+    shards: local.length,
+    replicated,
+  }
+}
+
 /**
  * Start the gossip daemon: serve this node's shards and membership over HTTP,
  * reconcile with peers on a timer and on local shard changes, keep the peer set up
@@ -196,7 +794,6 @@ const EMPTY_SHARDS: ReadonlyMap<string, number> = new Map()
  * never authors graph operations and writes metadata only to its own shards for
  * recovery, compaction, retention and purge acknowledgements, never a peer's.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: daemon startup wires every transport, scope and recovery path
 export async function startGossip(
   source: NodeJS.ProcessEnv = process.env,
   options: StartOptions = {},
@@ -217,47 +814,9 @@ export async function startGossip(
   // node's own shards include its import, restore and daemon suffixes, which are
   // its writes too.
   const forbiddenPeers = new Set([...config.revoked, ...config.departed])
-  const ignored = new Set<string>()
-  for (const node of forbiddenPeers) {
-    if (isSafeNodeId(node)) {
-      for (const variant of ownShardNodes(node)) {
-        ignored.add(variant)
-      }
-    } else {
-      ignored.add(node)
-    }
-  }
-  if (config.tls !== undefined && !config.tls.requireClient) {
-    log(
-      "daemon.tls.requireClient false: TLS encrypts but does not authenticate — any client " +
-        "can push any node's shard, and daemon.revoked / daemon.departed cannot take effect",
-    )
-  }
-  if ((config.revoked.size > 0 || config.departed.size > 0) && config.tls?.requireClient !== true) {
-    log(
-      "daemon.revoked / daemon.departed have no effect without mTLS: a peer has no " +
-        "identity to refuse without a client certificate (set daemon.tls.cert/key/ca)",
-    )
-  }
-  if (tls !== undefined) {
-    try {
-      const expiryMs = Date.parse(new X509Certificate(tls.server.cert).validTo)
-      const seconds = Math.max(0, Math.round((expiryMs - Date.now()) / 1000))
-      for (const scope of config.scopes) {
-        metrics.gauge(
-          "noonien_gossip_cert_expiry_seconds",
-          "Seconds until the TLS certificate expires",
-          seconds,
-          { scope },
-        )
-      }
-      if (seconds < 30 * 24 * 60 * 60) {
-        log(`TLS certificate expires in ${Math.round(seconds / 86400)} day(s)`)
-      }
-    } catch {
-      // X509Certificate cannot parse a test/non-standard cert; skip the gauge.
-    }
-  }
+  const ignored = ignoredPeerNodes(forbiddenPeers)
+  logTlsConfigWarnings(config, log)
+  recordCertificateExpiry(metrics, config, tls, log)
   const membership = new Membership({
     self: { node: config.nodeId, address: config.advertise, version: Date.now() },
     suspectAfter: config.suspectAfter,
@@ -295,40 +854,21 @@ export async function startGossip(
   // Every running daemon holds the store's shared lock for its lifetime, so
   // `noonien upgrade` refuses while it is live.
   const storeLock = await acquireStoreLock(config.directory, "shared")
-  const runtimes: ScopeRuntime[] = []
   const createdKnowledge: string[] = []
   const removeNewKnowledge = async (): Promise<void> => {
     for (const path of createdKnowledge) {
       await rm(path, { force: true })
     }
   }
+  let runtimes: ScopeRuntime[]
   try {
-    for (const scope of config.scopes) {
-      const directory = scopeDirectory(config.directory, scope)
-      await mkdir(directory, { recursive: true })
-      const knowledgeExisted = await hasPeerKnowledge(directory)
-      const knowledge = await loadPeerKnowledge(directory, sealingKey)
-      if (!knowledgeExisted) {
-        createdKnowledge.push(peersPath(directory))
-      }
-      // Write the record from the start, even when it is empty: that file is how a daemon
-      // announces it owns the directory, and the server and `noonien compact` consult it
-      // before deciding whether a collection without it is allowed.
-      await knowledge.save()
-      const backend = backendForDirectory(scope, directory)
-      runtimes.push({
-        scope,
-        directory,
-        replica: new ReplicaStore(directory, config.nodeId, undefined, backend),
-        shardLog: config.gc ? new ShardLog(backend, config.nodeId, metrics) : undefined,
-        knowledge,
-        stable: new Map(),
-        lastWatermark: undefined,
-        absence: new Set(),
-        graph: undefined,
-        metricsCache: undefined,
-      })
-    }
+    runtimes = await initializeRuntimes(
+      config,
+      metrics,
+      sealingKey,
+      backendForDirectory,
+      createdKnowledge,
+    )
   } catch (error) {
     await removeNewKnowledge()
     await storeLock.release()
@@ -458,17 +998,11 @@ export async function startGossip(
   // The last triggered round, so `close` can let an in-flight write finish before
   // the caller removes the directory.
   let inFlight: Promise<unknown> = Promise.resolve()
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one anti-entropy round handles every scope and feature
   const runRound = async (): Promise<number> => {
     const started = performance.now()
     const bytesBefore = bytesMoved(metrics)
     metrics.counter("noonien_gossip_rounds_total", "Anti-entropy rounds")
-    for (const runtime of runtimes) {
-      await discardDeparted(runtime.directory, config.departed)
-      for (const node of config.departed) {
-        runtime.knowledge.depart(node)
-      }
-    }
+    await departDeparted(runtimes, config.departed)
     const roundAt = Date.now()
     candidates.retainKnown(membership.known(), config.nodeId)
     if (config.discoverIntervalMs > 0 && roundAt - discoveredAt >= config.discoverIntervalMs) {
@@ -486,290 +1020,35 @@ export async function startGossip(
       config.fanout,
     )
     if (config.channels) {
-      // Membership rides its own channel: a small sample exchanges the peer set,
-      // so the data exchanges below carry none of it. A failure is surfaced like
-      // a data exchange's, so a broken membership channel is not silent.
-      const membershipPeers = selectPeers(peers, MEMBERSHIP_CHANNEL_PEERS, random, config.relay)
-      const membershipResults = await Promise.allSettled(
-        membershipPeers.map((peer) => syncMembership(transportFor(peer.address), membership)),
-      )
-      membershipResults.forEach((result, index) => {
-        const peer = membershipPeers[index]
-        if (peer !== undefined && !(result.status === "fulfilled" && result.value)) {
-          metrics.counter(
-            "noonien_gossip_membership_channel_failures_total",
-            "Membership-channel exchanges that failed",
-          )
-          log(`membership gossip with ${peer.node} (${peer.address}) failed`)
-        }
-      })
+      await exchangeMembershipChannel(peers, config, random, transportFor, membership, metrics, log)
     }
     let totalSucceeded = 0
     let totalShards = 0
     let totalReplicated = 0
     for (const runtime of runtimes) {
-      const scopePeers = sample.filter((peer) =>
-        peerServesScope(membership, peer.node, runtime.scope),
-      )
-      const corruptReplicas = new Set(
-        (await runtime.replica.corruptShards()).filter(
-          (node) => !isOwnShardNode(config.nodeId, node),
-        ),
-      )
-      if (corruptReplicas.size > 0) {
-        log(
-          `corrupt replica shard(s) in scope ${runtime.scope}; re-pulling from owners: ${[...corruptReplicas].join(", ")}`,
-        )
-      }
-      const results = await exchangeWithSample({
-        sample: scopePeers,
-        transportFor,
-        replica: runtime.replica,
-        membership,
+      const result = await runScopeRound({
+        runtime,
+        runtimes,
         config,
-        ignored,
-        metrics,
-        log,
-        scope: runtime.scope,
-        ...(corruptReplicas.size === 0 ? {} : { forceReplace: corruptReplicas }),
-      })
-      for (const address of [...transports.keys()]) {
-        if (!membership.known().some((entry) => entry.address === address)) {
-          transports.delete(address)
-        }
-      }
-      // Record every synced peer's frontier and when it was reached. The record is
-      // durable: a peer gone for a year keeps blocking only the elements it knew.
-      const now = Date.now()
-      const covered = new Set<string>()
-      const local = await runtime.replica.list()
-      const held = new Set(local.map((summary) => summary.node))
-      results.forEach((result, index) => {
-        const peer = scopePeers[index]
-        if (
-          peer !== undefined &&
-          result.status === "fulfilled" &&
-          result.value.ok &&
-          (runtime.scope === "default" ||
-            (membership.capabilitiesOf(peer.node)?.includes("scopes") === true &&
-              membership.scopesOf(peer.node)?.includes(runtime.scope) === true))
-        ) {
-          covered.add(peer.node)
-          runtime.knowledge.record(
-            peer.node,
-            new Map([...result.value.shards].filter(([author]) => held.has(author))),
-            now,
-            {
-              capabilities: membership.capabilitiesOf(peer.node),
-              scopes: membership.scopesOf(peer.node),
-            },
-          )
-        }
-      })
-      await runtime.knowledge.save()
-      // The stable watermark is observability: every contactable peer in this scope
-      // contributes its last frontier (a lower bound), whether or not fanout sampled it
-      // this round; one never reached counts empty.
-      const remotes = stableRemotes(peers, membership, runtime.scope, runtime.knowledge)
-      const replicated = fillStableWatermark(runtime.stable, local, remotes)
-      // F21 per-scope replication gauges: lag in operations and clock skew per peer.
-      const labels = { scope: runtime.scope }
-      for (const name of [
-        "noonien_gossip_sync_lag_ops",
-        "noonien_gossip_sync_lag_seconds",
-        "noonien_gossip_clock_skew_seconds",
-      ]) {
-        metrics.removeMatching(name, labels)
-      }
-      const localMaxByNode = new Map(local.map((summary) => [summary.node, summary.maxSeq]))
-      for (const entry of membership.known()) {
-        if (entry.node === config.nodeId) {
-          continue
-        }
-        const frontier = runtime.knowledge.frontier(entry.node)
-        let lag = 0
-        for (const [author, maxSeq] of localMaxByNode) {
-          const acked = frontier?.get(author) ?? -1
-          lag += Math.max(0, maxSeq - acked)
-        }
-        metrics.gauge(
-          "noonien_gossip_sync_lag_ops",
-          "Per-peer replication lag in operations for this scope",
-          lag,
-          { scope: runtime.scope, node: entry.node },
-        )
-        const lastSuccess = membership.lastSuccessOf(entry.node)
-        metrics.gauge(
-          "noonien_gossip_sync_lag_seconds",
-          "Seconds since the peer was last reached",
-          Math.max(0, (now - (lastSuccess ?? startedAt)) / 1000),
-          { scope: runtime.scope, node: entry.node },
-        )
-        metrics.gauge(
-          "noonien_gossip_clock_skew_seconds",
-          "Median RTT-adjusted clock skew against a peer",
-          membership.clockSkewOf(entry.node) / 1000,
-          { scope: runtime.scope, node: entry.node },
-        )
-      }
-      // Sorted, so two rounds with the same content produce the same string and the hook
-      // does not fire on an insertion-order change alone.
-      const watermark = Object.fromEntries(
-        [...runtime.stable.entries()].sort(([left], [right]) => compareStrings(left, right)),
-      )
-      const previous = runtime.lastWatermark
-      runtime.lastWatermark = new Map(runtime.stable)
-      // Only an advance: the stable watermark drops when a peer joins with no frontier yet
-      // (an unknown shard reads as -1), and that is not new data to announce.
-      if (config.hookUrl !== undefined && advancedWatermark(previous, runtime.lastWatermark)) {
-        await notifyHook(
-          config.hookUrl,
-          {
-            node: config.nodeId,
-            watermark,
-            ...(runtime.scope === "default" ? {} : { scope: runtime.scope }),
-          },
-          { metrics },
-        )
-      }
-      const collectionState = await collect({
-        shardLog: runtime.shardLog,
+        env,
         membership,
         ignored,
-        covered,
-        knowledge: runtime.knowledge,
-        now,
-        startedAt,
+        sample,
+        peers,
         metrics,
         log,
-        local: new Map(local.map((summary) => [summary.node, summary.maxSeq])),
-        forgetAfterMs: config.forgetAfterMs,
-        absence: runtime.absence,
-        inScope: (node) => peerServesScope(membership, node, runtime.scope),
-        scope: runtime.scope,
-        discardMembership: (node) =>
-          !runtimes.some((other) => other !== runtime && other.knowledge.nodes().includes(node)),
+        transportFor,
+        transports,
+        backendForDirectory,
+        environmentForScope,
+        graphForScope,
+        startedAt,
       })
-      // Retirement mutates the durable knowledge after the pre-collection save;
-      // persist it before the round can end or crash.
-      await runtime.knowledge.save()
-      totalSucceeded += results.filter(
-        (result) => result.status === "fulfilled" && result.value.ok,
-      ).length
-      totalShards += local.length
-      totalReplicated += replicated
-      // F32: pull any referenced blob missing locally from a peer advertising blobs.
-      try {
-        const state = foldState(await runtime.replica.allOps())
-        const wanted = new Map<string, { mime: string; name?: string }>()
-        for (const byContent of state.metadataView().observations.values()) {
-          for (const entry of byContent.values()) {
-            for (const attachment of entry.attachments ?? []) {
-              if (!wanted.has(attachment.hash)) {
-                wanted.set(attachment.hash, {
-                  mime: attachment.mime,
-                  ...(attachment.name === undefined ? {} : { name: attachment.name }),
-                })
-              }
-            }
-          }
-        }
-        const blobStore = new BlobStore(
-          backendForDirectory(runtime.scope, runtime.directory),
-          blobLimitsFromEnv(env),
-        )
-        if (wanted.size > 0) {
-          for (const [hash, meta] of wanted) {
-            let localBlob: Awaited<ReturnType<BlobStore["get"]>>
-            try {
-              localBlob = await blobStore.get(hash)
-            } catch {
-              // A corrupt blob object is worse than a missing one: remove it and re-fetch.
-              await blobStore.delete(hash).catch(() => false)
-              localBlob = undefined
-            }
-            if (localBlob !== undefined) {
-              continue
-            }
-            for (const peer of scopePeers) {
-              if (membership.capabilitiesOf(peer.node)?.includes("blobs") !== true) {
-                continue
-              }
-              if (
-                runtime.scope !== "default" &&
-                membership.scopesOf(peer.node)?.includes(runtime.scope) !== true
-              ) {
-                continue
-              }
-              const transport = transportFor(peer.address)
-              if (transport.blob === undefined) {
-                continue
-              }
-              try {
-                const bytes = await transport.blob(hash, runtime.scope)
-                const actual = sha256Hex(bytes)
-                if (actual !== hash) {
-                  continue
-                }
-                await blobStore.put(bytes, meta.mime, meta.name)
-                break
-              } catch {
-                // try the next peer; retry on the next round if none had it yet
-              }
-            }
-          }
-        }
-        if (
-          collectionState !== undefined &&
-          !collectionState.suspended &&
-          collectionState.peers.every(
-            (peer) => peer !== undefined && !exceedsLocal(peer, collectionState.local),
-          )
-        ) {
-          const removed = await blobStore.collect(new Set(referencedBlobHashes(state)))
-          if (removed.length > 0) {
-            log(`blob gc collected ${removed.length} blob(s) for scope ${runtime.scope}`)
-          }
-        }
-      } catch (error) {
-        log(`blob sync failed for scope ${runtime.scope}: ${describe(error)}`)
-      }
-      const scopeEnv = environmentForScope(runtime.scope)
-      const scopeGraph = graphForScope(runtime)
-      try {
-        await applyPendingPurgeMarkers(scopeEnv).catch(() => undefined)
-        await enforceRetentionForGraph(scopeGraph, scopeEnv).catch(() => undefined)
-      } catch (error) {
-        log(`maintenance failed for scope ${runtime.scope}: ${describe(error)}`)
-      }
-      try {
-        await publishScopeMetrics(metrics, scopeGraph, runtime)
-      } catch (error) {
-        log(`health metrics failed for scope ${runtime.scope}: ${describe(error)}`)
-      }
+      totalSucceeded += result.succeeded
+      totalShards += result.shards
+      totalReplicated += result.replicated
     }
-    metrics.gauge("noonien_gossip_shards", "Shards held locally", totalShards)
-    metrics.gauge(
-      "noonien_gossip_stable_shards",
-      "Shards caught up on every contactable peer",
-      totalReplicated,
-    )
-    metrics.gauge(
-      "noonien_gossip_membership_size",
-      "Peers known by membership",
-      membership.known().length,
-    )
-    metrics.gauge("noonien_gossip_up", "Daemon is up", 1)
-    metrics.gauge(
-      "noonien_gossip_round_seconds",
-      "Duration of the last anti-entropy round",
-      (performance.now() - started) / 1000,
-    )
-    metrics.gauge(
-      "noonien_gossip_round_bytes",
-      "Bytes sent and received in the last round",
-      Math.max(0, bytesMoved(metrics) - bytesBefore),
-    )
+    publishRoundMetrics(metrics, started, bytesBefore, membership, totalShards, totalReplicated)
     return totalSucceeded
   }
   const syncOnce = (): Promise<number> => {
@@ -807,15 +1086,7 @@ export async function startGossip(
 
   // Push on change watches every owned shard of every scope (base plus the F5
   // own suffixes), so writing a replica from a peer does not feed back into a round.
-  const watchers: Watcher[] = []
-  if (config.push) {
-    for (const runtime of runtimes) {
-      const watcher = watchDirectory(runtime.directory, config.nodeId, trigger)
-      if (watcher !== undefined) {
-        watchers.push(watcher)
-      }
-    }
-  }
+  const watchers = config.push ? watchOwnedShards(runtimes, config.nodeId, trigger) : []
   const timer = setInterval(trigger, config.intervalMs)
   log(
     `node ${config.nodeId} listening on ${config.listenHost}:${config.listenPort} (advertise ${config.advertise})`,

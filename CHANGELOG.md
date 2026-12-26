@@ -8,7 +8,7 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 2.0.1 (2026-12-26)
 
 - **Tool descriptions**: sharpened the listed MCP tool and grouped-extension descriptions — purpose, sibling routing, parameter interactions and failure/transaction behavior — without changing any tool names, schemas or results.
 

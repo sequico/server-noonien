@@ -55,6 +55,7 @@ import {
   buildSyncView,
   type GossipServer,
   type GossipServerOptions,
+  scopeDataFor,
   type ServerTls,
   startGossipServer,
 } from "./server.js"
@@ -890,15 +891,7 @@ async function startLocalSyncServer(
       sendJsonResponse(response, 403, { error: `scope ${scope} is not served by this node` })
       return
     }
-    const data =
-      gossipOptions.scopeData?.(scope) ??
-      (scope === "default" && gossipOptions.replica !== undefined
-        ? {
-            replica: gossipOptions.replica,
-            watermark: gossipOptions.watermark,
-            knowledge: gossipOptions.knowledge,
-          }
-        : undefined)
+    const data = scopeDataFor(gossipOptions, scope)
     if (data === undefined) {
       sendJsonResponse(response, 403, { error: `scope ${scope} is not available on this node` })
       return

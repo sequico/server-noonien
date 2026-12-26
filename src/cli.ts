@@ -29,7 +29,9 @@ import {
   forgetStatusFor,
   parseForgetTarget,
 } from "./forget.js"
+import { parseStaticPeers } from "./gossip/bootstrap.js"
 import { collectionGuard } from "./gossip/collection.js"
+import { DEFAULT_GOSSIP_PORT } from "./gossip/config.js"
 import { resealPeerKnowledgeFiles } from "./gossip/knowledge.js"
 import { ReplicaStore } from "./gossip/replica.js"
 import { type ClientTls, HttpTransport } from "./gossip/transport.js"
@@ -68,7 +70,6 @@ import {
   type Snapshot,
   verifySnapshotObject,
 } from "./snapshot.js"
-
 import { acquireStoreLock } from "./store/lock.js"
 import type { CollectionResult, PruneResult } from "./store/log.js"
 import { ShardLog } from "./store/log.js"
@@ -893,14 +894,9 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
     return { pulled: [], skipped: [] }
   }
   const seeds = new Map<string, string>()
-  for (const raw of (env["NOONIEND_PEERS"] ?? "").split(",")) {
-    const entry = raw.trim()
-    if (entry === "") {
-      continue
-    }
-    const at = entry.indexOf("@")
-    if (at > 0) {
-      seeds.set(entry.slice(0, at), entry.slice(at + 1))
+  for (const seed of parseStaticPeers(env["NOONIEND_PEERS"] ?? "", DEFAULT_GOSSIP_PORT)) {
+    if (seed.node !== undefined) {
+      seeds.set(seed.node, seed.address)
     }
   }
   const certPath = env["NOONIEND_TLS_CERT"]?.trim()

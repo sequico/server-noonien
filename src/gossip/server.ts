@@ -456,7 +456,10 @@ function servedScopes(options: GossipServerOptions): readonly string[] {
 }
 
 /** Runtime state for one scope, falling back to the legacy single-scope options. */
-function scopeDataFor(options: GossipServerOptions, scope: string): GossipScopeData | undefined {
+export function scopeDataFor(
+  options: GossipServerOptions,
+  scope: string,
+): GossipScopeData | undefined {
   const fromMap = options.scopeData?.(scope)
   if (fromMap !== undefined) {
     return fromMap

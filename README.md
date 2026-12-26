@@ -538,8 +538,9 @@ Every v2 write goes through the shared write path. A single operation is committ
 operation; a write that produces two or more operations is a **transaction** — one closed append
 batch on the author's shard with additive `tx` metadata, applied all-or-nothing by v2 peers and
 degraded to ordinary CRDT operations by v1. Extension write actions accept a preview `dryRun` and
-an actor/scope-scoped `idempotencyKey`; HTTP accepts `Idempotency-Key`/`X-Idempotency-Key` and
-`X-Dry-Run` headers. CLI flags are `--dry-run` on the commands that document it and
+an actor/scope-scoped `idempotencyKey`; HTTP extension write calls accept
+`Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run` headers, while official tools ignore them.
+CLI flags are `--dry-run` on the commands that document it and
 `--idempotency-key` on `restore`, `revert` and `alias add/remove` (other commands refuse it).
 Retries with the same payload return the stored result, a different payload with the same key is
 refused, and concurrent cross-node same-key writes converge on the canonical LWW record with the

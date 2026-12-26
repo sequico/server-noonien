@@ -295,12 +295,14 @@ noonien forget key:Ada:role --apply                    # write purge marker + sc
 noonien forget --status --json                         # peer acknowledgements
 ```
 
-Purge markers are contentless (salted digests), scrub authored shards and
-blobs, and hide covered operations immediately in every view; peers acknowledge
-with `purge.ack`, retried until complete. Exported snapshots outside the store
-cannot be certified: `state/<node>/export.json` markers list retained snapshots,
-`memory://health` reports last verification and warns when purge markers coexist
-with them.
+Purge markers are contentless (salted digests), scrub authored shards, and
+remove unreferenced blobs where local collection is allowed (`memory`, `s3`, or
+a daemon-less `file` store with `gc: true`; a daemon-owned directory is
+collected by the daemon after `blobs.graceMs`); they hide covered operations
+immediately in every view, and peers acknowledge with `purge.ack`, retried until
+complete. Exported snapshots outside the store cannot be certified:
+`state/<node>/export.json` markers list retained snapshots, `memory://health`
+reports last verification and warns when purge markers coexist with them.
 
 Automatic expiry: set `retention: "enforce"` so maintenance purges facts past
 their `expiresAt`; without it expired

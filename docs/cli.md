@@ -28,7 +28,8 @@ configuration file or running migration, and `noonien help <command>` or
   operation stays plain. `--idempotency-key <key>` is accepted by `restore`, `revert` and
   `alias add/remove` (retries return the stored result and refuse a different payload); other
   commands refuse the flag. `--dry-run` is accepted where documented.
-  HTTP write calls accept `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`.
+  HTTP extension write calls (`noonien_edit`/`noonien_decide` and their deprecated aliases) accept
+  `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`; official tools ignore those headers.
 - **Write safety**: commands that touch the store take the store lock on `file`;
   `forget` and `revert` default to a no-write plan or dry run and require
   `--apply` to write. `--dry-run` never writes and is mutually exclusive with
@@ -172,8 +173,11 @@ A bare argument containing `": "` is a content target, a bare
 entity name. Without `--apply` the command only prints the plan and writes
 nothing; `--dry-run` is the explicit form of that plan. `--apply` writes a
 contentless `purge.marker`, scrubs the author's shards, records
-`purge.redacted` proofs and a `purge.ack`, and removes unreferenced blobs.
-`--status` lists marker statuses and pending peers.
+`purge.redacted` proofs and a `purge.ack`. It removes unreferenced blobs where
+local collection is allowed: on `memory` and `s3`, or on a daemon-less `file`
+store with `"gc": true`; where a daemon owns the directory, blob removal is
+left to the daemon's collection gate and grace window. `--status` lists marker
+statuses and pending peers.
 
 ```sh
 noonien forget entity:Ada observation:Ada:old --apply

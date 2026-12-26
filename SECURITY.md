@@ -86,12 +86,14 @@ trust report for the listing): that is the capability, not a vulnerability.
 
 ## Purge and erasure limits
 
-`noonien forget` erases covered operations from authored shards, checkpoints, quarantine and
-unreferenced blobs and records opaque digests/markers/acks; the purge view hides covered content in
-every read, search, export and doctor surface even before replicas are replaced. Erasure cannot
-reach copies already exported outside the store, or revoked or unreachable nodes; completion is
-certified only by acknowledgements from reachable replicas and blob-absence acks. Exported snapshot
-paths are reported as warnings.
+`noonien forget` erases covered operations from authored shards, checkpoints and quarantine, and
+removes unreferenced blobs where local collection is permitted (`memory`, `s3`, a daemon-less `file`
+store with `gc: true`, or the daemon's gated collection after `blobs.graceMs` in a daemon-owned
+directory), and records opaque digests/markers/acks; the purge view hides covered content in every
+read, search, export and doctor surface even before replicas are replaced. Erasure cannot reach
+copies already exported outside the store, or revoked or unreachable nodes; completion is certified
+only by acknowledgements from reachable replicas and the blob-absence acks recorded for collected
+blobs. Exported snapshot paths are reported as warnings.
 
 ## Supported versions
 

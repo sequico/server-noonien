@@ -100,7 +100,9 @@ is a relation target, and any other bare argument is an entity name.
 Without --apply the command prints what it would purge and writes nothing;
 --dry-run is the explicit form of that no-write plan.
 --apply writes a contentless purge.marker, scrubs the author's shards, records
-redaction proofs and a purge.ack, and removes referenced blobs no longer used.
+redaction proofs and a purge.ack, and removes referenced blobs no longer used
+where local collection is allowed: memory and s3 always, a daemon-less file
+store only with gc: true; a daemon-owned directory is collected by the daemon.
 --status lists markers and per-peer acknowledgement status.
 Options: --apply, --dry-run, --status, --json.
 Exit status: 0 on success; 1 on a malformed target or failed purge.
@@ -417,8 +419,9 @@ s3), scope (default default), profile, tools, auth, keyFile, gc, retention,
 hygiene and the S3/limits/auth/HTTP/daemon sections.
 Every v2 write that produces more than one operation is one transaction (tx
 metadata; all-or-nothing on v2 peers); a single operation stays plain. Extension
-writes accept dryRun, idempotencyKey and batch; HTTP also accepts Idempotency-Key
-(or X-Idempotency-Key) and X-Dry-Run; the nine official tools are unchanged.
+writes accept dryRun, idempotencyKey and batch; HTTP extension write calls also
+accept Idempotency-Key (or X-Idempotency-Key) and X-Dry-Run; official tools
+ignore those headers. The nine official tools are unchanged.
 Peer-to-peer replication is the separate daemon nooniend (run nooniend --help);
 the maintenance CLI is noonien (run noonien help).
 

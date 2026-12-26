@@ -40,8 +40,9 @@ an external document.
   (actor/scope scoped: same payload retry returns the stored result, a different
   payload is refused, concurrent cross-node duplicates flag the loser in
   read_conflicts/doctor for revert) and batch (ordered write actions committed
-  as one transaction). HTTP write calls also accept Idempotency-Key or
-  X-Idempotency-Key and X-Dry-Run headers. The nine official tools are unchanged.
+  as one transaction). HTTP extension write calls also accept Idempotency-Key or
+  X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine
+  official tools are unchanged.
 - Live facts: **memory://health** (counts/warnings), **memory://quota**,
   **memory://guide**.
 - Capabilities: as-of reads, versions and graph diffs; BM25 with matched-observation

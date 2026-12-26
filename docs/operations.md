@@ -77,11 +77,14 @@ facts during the server maintenance, daemon and `compact` runs.
 `noonien forget <target…>` plans erasure of entity names, observations, contents, keys or
 relations (`entity:`, `observation:`, `content:`, `key:`, `relation:<from>|<to>|<type>`);
 `--apply` writes a contentless `purge.marker`, scrubs the author's shards, records redaction proofs
-and a `purge.ack`. `noonien forget --status` shows peer acknowledgements. The purge view hides
-covered operations immediately in folds, history, changes, search, conflicts, exports and doctor,
-even before compaction replaces replicas. Copies exported outside the store cannot be certified;
-the export markers under `state/<node>/export.json` list retained snapshots, `memory://health`
-reports last verification and warns when purge markers coexist with retained snapshots.
+and a `purge.ack`. On `memory` and `s3`, or on a daemon-less `file` store with `gc: true`,
+`--apply` also removes unreferenced blobs; in a daemon-owned directory the daemon's blob collection
+does so after `blobs.graceMs`. `noonien forget --status` shows peer acknowledgements. The purge view
+hides covered operations immediately in folds, history, changes, search, conflicts, exports and
+doctor, even before compaction replaces replicas. Copies exported outside the store cannot be
+certified; the export markers under `state/<node>/export.json` list retained snapshots,
+`memory://health` reports last verification and warns when purge markers coexist with retained
+snapshots.
 
 ## Quotas
 

@@ -37,9 +37,10 @@ Shared rules in one paragraph:
   (ordered `{ action, ...fields }` write entries of that tool, validated against
   each action schema and committed as one transaction; a refused entry aborts the
   batch and writes nothing). `dryRun` also skips blob writes and resource
-  notifications. HTTP write calls also read `Idempotency-Key` or
-  `X-Idempotency-Key` and `X-Dry-Run` headers. The nine official tools keep their
-  exact schemas.
+  notifications. HTTP extension write calls (`noonien_edit`/`noonien_decide` and
+  their deprecated aliases) also read `Idempotency-Key` or `X-Idempotency-Key`
+  and `X-Dry-Run` headers; the nine official tools ignore those headers and keep
+  their exact schemas.
 - JSON-result tools return JSON text in `content` and the same value as
   `structuredContent` (grouped tools add `action` to `structuredContent`). The
   official delete tools return their message string in `content` (with

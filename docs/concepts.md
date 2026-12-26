@@ -220,13 +220,16 @@ the whole view because shadowed operations are the evidence the gate reads.
 
 **Verified deletion (`forget`)** is distinct from tombstone collection: it
 writes a contentless `purge.marker` with salted digests, scrubs matching
-operations and blobs, leaves `purge.redacted` proofs and records `purge.ack`
-per peer, and hides covered operations immediately in every view (folds,
-history, changes, search, conflicts, exports, doctor) even before replicas are
-compacted. Copies exported outside the store cannot be certified; the export
-markers under `state/<node>/export.json` list retained snapshots,
-`memory://health` reports the last verification and warns when purge markers
-coexist with retained snapshots.
+operations, removes unreferenced blobs where local collection is allowed
+(`memory`, `s3`, or a daemon-less `file` store with `gc: true`; a daemon-owned
+directory is collected by the daemon after `blobs.graceMs`), leaves
+`purge.redacted` proofs and records `purge.ack` per peer, and hides covered
+operations immediately in every view (folds, history, changes, search,
+conflicts, exports, doctor) even before replicas are compacted. Copies exported
+outside the store cannot be certified; the export markers under
+`state/<node>/export.json` list retained snapshots, `memory://health` reports
+the last verification and warns when purge markers coexist with retained
+snapshots.
 
 ## Search, provenance and time
 

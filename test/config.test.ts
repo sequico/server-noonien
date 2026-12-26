@@ -211,7 +211,7 @@ describe("collectionDecision", () => {
     // Not declared → prune only, and the reason says how to declare it.
     const undeclared = await collectionDecision(config(), log)
     expect(undeclared).toMatchObject({ allowed: false, contradicted: false, daemon: false })
-    expect(undeclared.reason).toMatch(/NOONIEN_GC/)
+    expect(undeclared.reason).toMatch(/gc: true/)
 
     expect(await collectionDecision(config({ NOONIEN_GC: "true" }), log)).toEqual({
       allowed: true,

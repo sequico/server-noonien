@@ -215,7 +215,7 @@ export async function collectionDecision(
       allowed: false,
       contradicted: false,
       daemon: false,
-      reason: "prune only: set NOONIEN_GC=true where this directory is written by this node alone",
+      reason: "prune only: set gc: true where this directory is written by this node alone",
     }
   }
   const foreign = (await log.shards()).filter((name) => !isOwnShardFile(config.nodeId, name))
@@ -225,7 +225,7 @@ export async function collectionDecision(
       contradicted: true,
       daemon: false,
       reason:
-        `NOONIEN_GC is set, but the directory holds another node's shard ` +
+        `gc is set, but the directory holds another node's shard ` +
         `(${foreign.join(", ")}): collecting could lose its unsynced writes, so only ` +
         "the shadowed operations were pruned",
     }

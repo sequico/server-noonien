@@ -5,9 +5,9 @@
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 
-/** The home directory a path expands against: explicit HOME first, then the OS user. */
+/** The home directory a path expands against: HOME, then USERPROFILE, then the OS user. */
 export function homeDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  return env["HOME"] || homedir()
+  return env["HOME"] || env["USERPROFILE"] || homedir()
 }
 
 /**

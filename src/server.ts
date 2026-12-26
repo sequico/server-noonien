@@ -6,7 +6,7 @@ import type { Implementation, ServerContext } from "@modelcontextprotocol/server
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import { type OperationActor, stdioActor, withAuthoringContext } from "./actor.js"
-import { blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
+import { type BlobMeta, blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
 import { logStructured, setNoticeSink } from "./diagnostics.js"
 import { describe } from "./errors.js"
 import {
@@ -918,7 +918,7 @@ function registerMemoryToolDefinitions(
       if (data === undefined && hash === undefined) {
         throw new Error("attach_blob requires either data or hash")
       }
-      let meta: { hash: string; mime: string; size: number; name?: string }
+      let meta: BlobMeta
       if (data !== undefined) {
         if (mime === undefined || mime.trim() === "") {
           throw new Error("attach_blob with data requires a mime type")
@@ -1023,6 +1023,44 @@ interface CollectedExtensionTool {
     input: Record<string, unknown>,
     ctx: ServerContext,
   ) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>
+}
+
+/** The structured refusal returned when a configured limit refuses a call. */
+function limitRefusal(
+  limit: string,
+  message: string,
+  text = message,
+): {
+  readonly isError: true
+  readonly content: readonly { readonly type: "text"; readonly text: string }[]
+  readonly structuredContent: {
+    readonly refused: "limit"
+    readonly limit: string
+    readonly message: string
+  }
+} {
+  return {
+    isError: true,
+    content: [textResult(text)],
+    structuredContent: { refused: "limit", limit, message },
+  }
+}
+
+/** The structured refusal returned when an idempotency key was reused with another payload. */
+function idempotencyRefusal(error: IdempotencyConflictError): {
+  readonly isError: true
+  readonly content: readonly { readonly type: "text"; readonly text: string }[]
+  readonly structuredContent: {
+    readonly refused: "idempotency"
+    readonly key: string
+    readonly message: string
+  }
+} {
+  return {
+    isError: true,
+    content: [textResult(error.message)],
+    structuredContent: { refused: "idempotency", key: error.key, message: error.message },
+  }
 }
 
 /** The structured refusal returned when an optimistic-concurrency precondition is stale. */
@@ -1259,15 +1297,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
             : await execute()
         } catch (error) {
           if (error instanceof IdempotencyConflictError) {
-            return {
-              isError: true,
-              content: [textResult(error.message)],
-              structuredContent: {
-                refused: "idempotency",
-                key: error.key,
-                message: error.message,
-              },
-            } as never
+            return idempotencyRefusal(error) as never
           }
           throw error
         }
@@ -1656,11 +1686,7 @@ export function createMemoryServer(
         if (error instanceof LimitError) {
           outcome = "refused"
           logStructured("tool_call_refused", { scope, tool, outcome, error: error.message })
-          return {
-            isError: true,
-            content: [textResult(error.message)],
-            structuredContent: { refused: "limit", limit: error.limit, message: error.message },
-          }
+          return limitRefusal(error.limit, error.message)
         }
         throw error
       }
@@ -1721,19 +1747,11 @@ export function createMemoryServer(
         }, 0)
         if (responseBytes > activeLimits.maxResponseBytes) {
           outcome = "refused"
-          return {
-            isError: true,
-            content: [
-              textResult(
-                `response: response is ${responseBytes} bytes, above the ${activeLimits.maxResponseBytes}-byte limit; page the read with limit/offset`,
-              ),
-            ],
-            structuredContent: {
-              refused: "limit",
-              limit: "response",
-              message: `response exceeds ${activeLimits.maxResponseBytes} bytes`,
-            },
-          }
+          return limitRefusal(
+            "response",
+            `response exceeds ${activeLimits.maxResponseBytes} bytes`,
+            `response: response is ${responseBytes} bytes, above the ${activeLimits.maxResponseBytes}-byte limit; page the read with limit/offset`,
+          )
         }
       }
       return result
@@ -1744,15 +1762,7 @@ export function createMemoryServer(
       }
       if (error instanceof IdempotencyConflictError) {
         outcome = "refused"
-        return {
-          isError: true,
-          content: [textResult(error.message)],
-          structuredContent: {
-            refused: "idempotency",
-            key: error.key,
-            message: error.message,
-          },
-        }
+        return idempotencyRefusal(error)
       }
       outcome = "error"
       logStructured("tool_call_refused", {

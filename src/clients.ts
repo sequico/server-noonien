@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { homeDirectory } from "./paths.js"
 
 /** The server entry name setup writes into a client configuration. */
 export const SERVER_ENTRY_NAME = "noonien"
@@ -27,32 +27,39 @@ export interface ClientDefinition {
   snippet(entryName: string): Record<string, unknown>
 }
 
-function home(env: NodeJS.ProcessEnv): string {
-  return env["HOME"] || env["USERPROFILE"] || homedir()
-}
-
 function claudeDesktopPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   if (platform === "darwin") {
-    return join(home(env), "Library", "Application Support", "Claude", "claude_desktop_config.json")
-  }
-  if (platform === "win32") {
     return join(
-      env["APPDATA"] ?? join(home(env), "AppData", "Roaming"),
+      homeDirectory(env),
+      "Library",
+      "Application Support",
       "Claude",
       "claude_desktop_config.json",
     )
   }
-  return join(home(env), ".config", "Claude", "claude_desktop_config.json")
+  if (platform === "win32") {
+    return join(
+      env["APPDATA"] ?? join(homeDirectory(env), "AppData", "Roaming"),
+      "Claude",
+      "claude_desktop_config.json",
+    )
+  }
+  return join(homeDirectory(env), ".config", "Claude", "claude_desktop_config.json")
 }
 
 function vscodePath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   if (platform === "darwin") {
-    return join(home(env), "Library", "Application Support", "Code", "User", "mcp.json")
+    return join(homeDirectory(env), "Library", "Application Support", "Code", "User", "mcp.json")
   }
   if (platform === "win32") {
-    return join(env["APPDATA"] ?? join(home(env), "AppData", "Roaming"), "Code", "User", "mcp.json")
+    return join(
+      env["APPDATA"] ?? join(homeDirectory(env), "AppData", "Roaming"),
+      "Code",
+      "User",
+      "mcp.json",
+    )
   }
-  return join(home(env), ".config", "Code", "User", "mcp.json")
+  return join(homeDirectory(env), ".config", "Code", "User", "mcp.json")
 }
 
 const STDIO_ENTRY = {
@@ -77,14 +84,14 @@ export const CLIENTS: readonly ClientDefinition[] = [
     id: "claude-code",
     name: "Claude Code",
     shape: "mcpServers",
-    configPath: (env) => join(home(env), ".claude.json"),
+    configPath: (env) => join(homeDirectory(env), ".claude.json"),
     snippet: (name) => ({ mcpServers: { [name]: STDIO_ENTRY } }),
   },
   {
     id: "cursor",
     name: "Cursor",
     shape: "mcpServers",
-    configPath: (env) => join(home(env), ".cursor", "mcp.json"),
+    configPath: (env) => join(homeDirectory(env), ".cursor", "mcp.json"),
     snippet: (name) => ({ mcpServers: { [name]: STDIO_ENTRY } }),
   },
   {
@@ -100,7 +107,7 @@ export const CLIENTS: readonly ClientDefinition[] = [
     id: "zed",
     name: "Zed",
     shape: "context_servers",
-    configPath: (env) => join(home(env), ".config", "zed", "settings.json"),
+    configPath: (env) => join(homeDirectory(env), ".config", "zed", "settings.json"),
     snippet: (name) => ({
       ["context_servers"]: {
         [name]: {
@@ -117,14 +124,14 @@ export const CLIENTS: readonly ClientDefinition[] = [
     id: "windsurf",
     name: "Windsurf",
     shape: "mcpServers",
-    configPath: (env) => join(home(env), ".codeium", "windsurf", "mcp_config.json"),
+    configPath: (env) => join(homeDirectory(env), ".codeium", "windsurf", "mcp_config.json"),
     snippet: (name) => ({ mcpServers: { [name]: STDIO_ENTRY } }),
   },
   {
     id: "opencode",
     name: "OpenCode",
     shape: "opencode",
-    configPath: (env) => join(home(env), ".config", "opencode", "opencode.json"),
+    configPath: (env) => join(homeDirectory(env), ".config", "opencode", "opencode.json"),
     snippet: (name) => ({
       $schema: "https://opencode.ai/config.json",
       mcp: {

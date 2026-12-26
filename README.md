@@ -803,7 +803,8 @@ The same endpoint carries the transport and liveness families — `noonien_gossi
 `ShardLog` contributes `noonien_mcp_shards_merged`, `noonien_mcp_shard_stat_total`,
 `noonien_mcp_ops_decoded_total` and `noonien_mcp_compacted_total`. The Streamable HTTP server's
 `/metrics` carries the remaining `noonien_mcp_*` series — per-request
-`noonien_mcp_server_create_total`/`_seconds`, `noonien_mcp_tool_calls_total`/`_seconds`, and the
+`noonien_mcp_server_create_total`/`noonien_mcp_server_create_seconds`,
+`noonien_mcp_tool_calls_total`/`noonien_mcp_tool_seconds`, and the
 graph/log counters (`noonien_mcp_folds_total`, `noonien_mcp_fold_seconds`,
 `noonien_mcp_ops_appended_total`, `noonien_mcp_compaction_failed_total`,
 `noonien_mcp_compaction_skipped_total`).
@@ -1006,8 +1007,9 @@ and in full only where it is needed.
   checkpoints, state, config, blobs, quarantine and daemon peer knowledge, authenticated per key
   location and scope so plaintext, repositioned or cross-scope ciphertext is refused; `noonien reseal`
   seals a plaintext store or rotates the key under an exclusive store lock on the `file` backend
-  (for plaintext, set `keyFile` to the key and pass the same path to `--new-key-file`). A sealed
-  shared area requires every writer to be a current v2 node,
+  (for plaintext, set `keyFile` to the key and pass the same path to `--new-key-file`; after
+  rotation put the new key at the configured `keyFile` path or edit `keyFile` before restarting). A
+  sealed shared area requires every writer to be a current v2 node,
   while a node-local sealed store behind `nooniend` stays compatible with v1 peers because the
   daemon transfers ordinary operations over mTLS.
 - **Reporting a vulnerability.** Do not open a public issue — see [`SECURITY.md`](SECURITY.md).

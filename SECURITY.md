@@ -76,7 +76,8 @@ trust report for the listing): that is the capability, not a vulnerability.
   quarantine objects and the daemon's `.nooniend-peers.json`, from a key file or the OS keyring
   (`keyring:<name>`, with a `keyring` setting override); `noonien reseal --new-key-file` seals a
   plaintext store (set `keyFile` to that key and pass the same path) or rotates all of them under
-  an exclusive store lock on the `file` backend and is resumable. A wrong key
+  an exclusive store lock on the `file` backend and is resumable; after rotation put the new key at
+  the configured `keyFile` path or edit `keyFile` before restarting. A wrong key
   fails loudly and never falls back to plaintext. A shared sealed area requires v2 writers on every
   node; a node-local sealed store behind `nooniend` is compatible with v1 peers because the daemon
   decrypts for transfer.

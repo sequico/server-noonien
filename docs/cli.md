@@ -314,12 +314,14 @@ noonien upgrade
 Seal a plaintext store or re-encrypt every shard and object, including daemon
 peer-knowledge files, under a new key. Requires `keyFile` in the settings file;
 for a plaintext store set `keyFile` to the key and pass the same path to
-`--new-key-file`. Holds the exclusive store lock on `file`; resumable by
-re-running. Distribute the new key to every node before writers resume.
+`--new-key-file`. For rotation, put the new key at the configured `keyFile`
+path or edit `keyFile` before restarting the services. Holds the exclusive
+store lock on `file`; resumable by re-running. Distribute the new key to every
+node before writers resume.
 
 ```sh
 noonien reseal --new-key-file /etc/noonien/key      # seal plaintext; keyFile names this key
-noonien reseal --new-key-file /etc/noonien/new.key  # rotate
+noonien reseal --new-key-file /etc/noonien/new.key  # rotate; then update keyFile target before restart
 ```
 
 ### `noonien repair [--pull-replicas] [--json]`

@@ -368,12 +368,15 @@ settings file selects the partition (default keeps the store root; named scopes 
 under scopes/<name>/); non-default scopes require mTLS with a certificate URI SAN
 grant (urn:noonien:scope:<name> or noonien://scope/<name>), and daemon.scopes lists
 the scopes a daemon serves (a non-default daemon scope refuses startup without
-mTLS). URI grants are an exact allowlist: no grant serves default only, while any
-grant serves only the listed scopes (list default too when needed). keyFile
+mTLS). URI grants are an exact allowlist: with no URI grant the certificate
+serves default only, while any grant serves only the listed scopes (list default
+too when needed). keyFile
 seals shards, checkpoints, state, config, blobs and daemon peer knowledge with
 AES-256-GCM; a wrong key fails loudly and
 noonien reseal seals a plaintext store or rotates it (set keyFile to the key and
-pass the same path to --new-key-file to seal plaintext). Per-scope quotas live in
+pass the same path to --new-key-file to seal plaintext; after rotation put the
+new key at the configured keyFile path or edit keyFile before restarting).
+Per-scope quotas live in
 config/quotas.json and report in memory://quota. Back up and restore with
 noonien export --verify --with-blobs, noonien verify-backup and noonien restore;
 erase with noonien forget (purge markers and acks propagate across the mesh). The CLI

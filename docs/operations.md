@@ -120,9 +120,10 @@ takes `x-noonien-session` or `_meta["io.noonien/session"]`, defaulting to a fres
 (a hint longer than 256 characters or containing control characters is ignored). On the CLI,
 `--session <id>` filters `audit` and selects the target of a session `revert`; the inverse
 operations of a session revert get a fresh CLI session.
-`noonien_find` action `read_history` accepts `session`, `noonien audit --session <id>` shows the same operations, and
-`noonien revert --entity <name> --to <version|ISO>` or `--session <id> [--node <id>]` plans the
-inverse batch (dry-run by default; `--apply` writes it). Entity revert restores observations,
+`noonien_find` action `read_history` accepts `session`, and `noonien audit --session <id>`
+filters the audit trail the same way; `noonien revert --entity <name> --to <version|ISO>` or
+`--session <id> [--node <id>]` plans the inverse batch (dry-run by default; `--apply` writes it).
+Entity revert restores observations,
 entity type, relations, metadata and aliases under an atomic precondition and refuses a stale
 target; a session revert inverts graph and metadata operations, rewrites aliases, reports purges as
 non-invertible, and never resurrects purged content. A revert is itself

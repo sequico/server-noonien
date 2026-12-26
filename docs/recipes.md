@@ -139,9 +139,9 @@ journalctl --user -u nooniend -f
 
 Each node has a certificate whose **common name is its node id**; the
 certificate also needs a SAN for the address peers dial and any scope grants. URI
-scope grants are an exact allowlist: no URI grant serves `default` only, while
-any URI grant serves only the listed scopes, so list `default` when it is also
-needed.
+scope grants are an exact allowlist: with no URI grant the certificate serves
+`default` only, while any URI grant serves only the listed scopes, so list
+`default` when it is also needed.
 
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 \

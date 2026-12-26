@@ -280,8 +280,9 @@ snapshots.
 `scopes/<name>/` with their own shards, state, config, blobs, quarantine and
 daemon knowledge. Non-default scopes require mTLS and certificate URI SAN grants
 (`urn:noonien:scope:<name>` or `noonien://scope/<name>`). URI grants are an exact
-allowlist: no grant serves `default` only, while any grant serves only the listed
-scopes, so include `default` alongside a non-default scope when both are needed.
+allowlist: with no URI grant the certificate serves `default` only, while any
+grant serves only the listed scopes, so include `default` alongside a non-default
+scope when both are needed.
 
 `keyFile` (a key file: base64, hex or raw 32 bytes, or `keyring:<name>`)
 enables AES-256-GCM sealing of shards, objects, checkpoints,
@@ -292,7 +293,8 @@ writer to be v2; a node-local sealed store behind `nooniend` stays compatible
 with v1 peers because the daemon decrypts ordinary operations for transfer over
 mTLS. `noonien reseal` seals a plaintext store or re-encrypts under a new key under an
 exclusive lock on `file`; set `keyFile` to the key and pass the same path to seal plaintext, or
-pass a new key file to rotate. See [Scopes and deployment](scopes.md).
+pass a new key file to rotate and then put that key at the configured `keyFile` path (or edit
+`keyFile`) before restarting. See [Scopes and deployment](scopes.md).
 
 ## Snapshots and backups
 

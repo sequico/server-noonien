@@ -255,9 +255,10 @@ Example:
 Seal a plaintext store or re-encrypt every shard and object, including daemon
 peer-knowledge files, under the new key. Requires keyFile in the settings file;
 for a plaintext store set keyFile to the key and pass the same path to
---new-key-file. Holds an exclusive store lock on the file backend, so it is
-resumable and refuses a concurrent writer. Distribute the new key to every node
-before writers resume.
+--new-key-file. For rotation, put the new key at the configured keyFile path or
+edit keyFile before restarting the services. Holds an exclusive store lock on
+the file backend, so it is resumable and refuses a concurrent writer. Distribute
+the new key to every node before writers resume.
 Options:
   --new-key-file <path>  key file (base64, hex or raw 32 bytes) with the new key
 
@@ -531,7 +532,8 @@ Scopes and replication routes (HTTP/JSON):
   POST /shards/{node}/ops (NDJSON append)
   Every route except /info accepts ?scope=<name>; certificate URI SAN grants
   (urn:noonien:scope:<name> or noonien://scope/<name>) are an exact allowlist
-  (no grant serves default only; with grants, list default too).
+  (with no URI grant the certificate serves default only; with grants, list
+  default too).
 
 Examples (config.json; v1 setting variables are first-start migration inputs
 only):

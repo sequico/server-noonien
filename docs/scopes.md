@@ -61,10 +61,10 @@ parameter. The default scope keeps the v1 store layout at the root; a non-defaul
   daemon knowledge, digest, watermark and collection gate.
 - Scopes require mTLS for replication: certificate URI SAN grants
   (`urn:noonien:scope:<name>` or `noonien://scope/<name>`) are the exact set of
-  scopes the certificate may access — no URI grant serves `default` only, while
-  any URI grant serves only the listed scopes (`default` included only when
-  listed). Plain HTTP serves only `default`, and configuring a non-default daemon
-  scope without mTLS fails at startup.
+  scopes the certificate may access — with no URI grant the certificate serves
+  `default` only, while any URI grant serves only the listed scopes (`default`
+  included only when listed). Plain HTTP serves only `default`, and configuring a
+  non-default daemon scope without mTLS fails at startup.
 - `daemon.scopes` lists the scopes a daemon serves and replicates. The daemon advertises the
   additive capabilities `digest`, `v2`, `scopes`, `coverage`, `sync-view`, `snapshots` and `blobs`;
   every route except `/info` takes an optional `?scope=<name>` parameter (malformed `400`, ungranted

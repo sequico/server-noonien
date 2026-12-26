@@ -219,8 +219,9 @@ configured (on s3, writing its .keep marker, sealed when a key is configured).
 On startup an unversioned v1 config file and recognised v1 setting environment
 variables are migrated automatically into the versioned v2 JSON settings file
 (version: 2, $XDG_CONFIG_HOME/noonien/config.json, fallback
-~/.config/noonien/config.json; mode 0600) with a .v1.bak backup; afterwards v1
-environment variables are ignored and reported by status/doctor. Without
+~/.config/noonien/config.json; mode 0600); an existing v1 config file is backed
+up as .v1.bak, while an environment-only migration has no config backup.
+Afterwards v1 environment variables are ignored and reported by status/doctor. Without
 --check it creates the starter config file when missing; an explicit
 NOONIEN_CONFIG_FILE path must already exist. It refuses while another process
 holds the store lock.
@@ -407,9 +408,10 @@ Configuration is read from one versioned JSON settings file
 ~/.config/noonien/config.json; a leading ~ expands; version: 2). The JSON file
 is the single runtime source and CLI operation flags win. On first v2 start an
 unversioned v1 config file and recognised v1 NOONIEN_*/NOONIEND_* setting
-environment variables are migrated automatically into the v2 JSON with a
-.v1.bak backup and mode 0600; afterwards those variables are ignored and
-status/doctor report a migration hint. Common keys: dir (default ~/.noonien),
+environment variables are migrated automatically into the v2 JSON with mode
+0600; an existing v1 config file is backed up as .v1.bak, while an
+environment-only migration has no config backup. Afterwards those variables are
+ignored and status/doctor report a migration hint. Common keys: dir (default ~/.noonien),
 nodeId (default hostname; unique writer per shard), backend (file, memory or
 s3), scope (default default), profile, tools, auth, keyFile, gc, retention,
 hygiene and the S3/limits/auth/HTTP/daemon sections.

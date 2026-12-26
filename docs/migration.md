@@ -11,9 +11,10 @@ migration guide.
    stays at the store root and **no shard move is needed**.
 3. Update the npm package and restart the MCP server, keeping the same
    `NOONIEN_DIR` and `NOONIEN_NODE_ID`. Existing v1 config/environment settings
-   migrate automatically into the versioned v2 JSON file (`version: 2`) on the
-   first start, with the old file backed up as `config.json.v1.bak` and mode
-   `0600`; afterwards v1 setting environment variables are ignored and reported
+   migrate automatically into the versioned v2 JSON file (`version: 2`, mode
+   `0600`) on the first start; an existing v1 config file is backed up as
+   `config.json.v1.bak`, while an environment-only migration has no config
+   backup. Afterwards v1 setting environment variables are ignored and reported
    by `status`/`doctor`.
 4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
    extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the flat

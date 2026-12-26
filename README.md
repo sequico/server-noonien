@@ -524,8 +524,9 @@ Settings live in one JSON configuration file — `$NOONIEN_CONFIG_FILE`, or
 marker, grouped by area (`nodeId`, `dir`, `limits`, `auth`, `http`, `blobs`,
 `daemon`, ...). It is the single runtime settings source: CLI operation flags override the JSON
 file, and v1 setting environment variables are migration inputs only. On the first v2 start (or
-`noonien upgrade`) v1 config/env settings are migrated automatically into the v2 JSON with a
-`.v1.bak` backup and mode `0600`; afterwards v1 environment variables are ignored and reported by
+`noonien upgrade`) v1 config/env settings are migrated automatically into the v2 JSON with mode
+`0600`; an existing v1 config file is backed up as `.v1.bak`, while an environment-only migration
+writes the v2 file without a backup. Afterwards v1 environment variables are ignored and reported by
 `status`/`doctor` as a migration hint. `SIGHUP` or `POST /admin/reload` reapplies the reloadable
 subset (profile, limits/hygiene, HTTP auth/origin policy and runtime policy) without a restart. The
 complete reference, defaults, reloadable fields and v1 migration variables are in
@@ -906,7 +907,7 @@ binaries.
 The full graph is exposed at the `memory://knowledge-graph` resource (with `asOf`, `meta=1`
 and `attachments=1` queries), and the changes window of `noonien_find` action
 `read_changes` at `memory://changes` (the last five minutes) or
-`memory://changes{?since,until,entity,entityType,relation,node}`. Clients can subscribe to them and
+`memory://changes{?since,until,entity,entityType,relation,node,limit,offset}`. Clients can subscribe to them and
 receive `notifications/resources/updated` when a mutation matches — via `resources/subscribe` on the
 legacy protocol era, or a `subscriptions/listen` stream on the modern protocol era (revision
 `2026-07-28`). The server speaks both: it answers the `initialize` handshake for legacy-era clients

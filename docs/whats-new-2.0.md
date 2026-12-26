@@ -110,8 +110,9 @@ See [Authentication and tool profiles](authentication.md), [Configuration](confi
 (`$NOONIEN_CONFIG_FILE`, or `$XDG_CONFIG_HOME/noonien/config.json` falling back to
 `~/.config/noonien/config.json`). Upgrading takes no manual step: on
 first start, an existing v1 configuration file and v1 setting environment variables are migrated
-automatically using the old precedence, with a **backup of the old file** and an atomic write with
-mode **`0600`**. Migration is idempotent; leftover v1 environment variables are reported by
+automatically using the old precedence, with an atomic write with mode **`0600`**; an existing v1
+configuration file is backed up first, while an environment-only migration creates the JSON file
+without a backup. Migration is idempotent; leftover v1 environment variables are reported by
 `status`/`doctor` instead of silently applied. Existing CLI commands, options and 1.x MCP tool
 aliases keep working. See [Configuration](configuration.md) and [Migration](migration.md).
 

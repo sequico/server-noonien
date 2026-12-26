@@ -11,10 +11,11 @@
   are not read as runtime values or aliases.
 - **Seamless automatic v1 migration**: every v2 entry point (stdio server, HTTP server, daemon,
   one-shot CLI) detects an unversioned v1 config file and/or recognised v1 environment variables,
-  merges them with v1 precedence (`env > file > defaults`), backs up the old file as
-  `config.json.v1.bak`, writes the canonical v2 JSON atomically with mode `0600`, and continues.
-  Once the v2 JSON exists, v1 environment variables are ignored and `status`/`doctor` report a
-  named migration hint.
+  merges them with v1 precedence (`env > file > defaults`), writes the canonical v2 JSON atomically
+  with mode `0600`, and continues. An existing unversioned v1 config file is backed up as
+  `config.json.v1.bak`; an environment-only migration creates the v2 file without a backup. Once
+  the v2 JSON exists, v1 environment variables are ignored and `status`/`doctor` report a named
+  migration hint.
 - **Unknown fields and wrong types fail at load** with the field path; a file
   holding `auth.token` or `keyring` must be mode `0600`.
 - **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile,

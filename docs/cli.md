@@ -20,7 +20,8 @@ configuration file or running migration, and `noonien help <command>` or
   inputs only and are ignored once it exists (with a `status`/`doctor` hint).
 - **Configuration file**: `$NOONIEN_CONFIG_FILE` or `$XDG_CONFIG_HOME/noonien/config.json`
   (`~/.config/noonien/config.json`); v1 config/env settings migrate automatically on first start
-  with a `.v1.bak` backup and mode `0600`. See [Configuration](configuration.md) and
+  with mode `0600` (an existing v1 config file is backed up as `.v1.bak`; an environment-only
+  migration has no config backup). See [Configuration](configuration.md) and
   [Legacy environment reference](configuration-env.md).
 - **Transactions and idempotency**: v2 writes with two or more operations commit as one closed
   transaction (`tx` metadata; v2 all-or-nothing, v1 degrades to untagged operations); a single
@@ -70,8 +71,10 @@ Examples:
 ```sh
 npx -y server-noonien
 npx -y server-noonien --transport streamable-http
-NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1 server-noonien
 server-noonien --profile read-only
+
+# First-start migration inputs; in config.json use dir and nodeId instead:
+NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1 server-noonien
 ```
 
 The server exposes 12 listed tools (nine official + three grouped extension
@@ -85,10 +88,10 @@ and [Configuration](configuration.md).
 ### `noonien serve`
 
 Run the MCP memory server over stdio, the same as `server-noonien`. No options.
-Environment: shared/server configuration.
+Configuration: the shared/server fields of the v2 JSON settings file.
 
 ```sh
-NOONIEN_DIR=~/.noonien noonien serve
+noonien serve
 ```
 
 ### `noonien setup`
@@ -125,9 +128,11 @@ import shard is pruned on the way out. A versioned snapshot has its purge view
 applied and any bundled blobs verified by hash.
 
 ```sh
-NOONIEN_DIR=~/.noonien noonien import ./memory.jsonl
+noonien import ./memory.jsonl
 noonien import ./graph-2026-01-01T00-00-00-000Z.json
 ```
+
+(`NOONIEN_DIR=~/.noonien` remains a first-start migration input for the `dir` setting.)
 
 Output: `Imported N of M entities and R of S relations ...` or `Imported
 snapshot from <file>: ...`.

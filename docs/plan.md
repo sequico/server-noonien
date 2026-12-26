@@ -315,9 +315,10 @@ The full graph is served at the `memory://knowledge-graph` resource and the chan
 `resources/read` dispatcher; the complete resource table (versions, aliases, diff, health, quota
 and blobs) is in README's Resources section. On the
 legacy protocol era a client subscribes with `resources/subscribe` and receives
-`notifications/resources/updated` after every mutation; on the modern protocol era (revision
-`2026-07-28`) it opens a `subscriptions/listen` stream instead. The server speaks both protocol eras
-and both transports (stdio and Streamable HTTP).
+`notifications/resources/updated` for mutations that change the graph and match its subscription
+(metadata-only changes notify only the changes resources; a mutation that writes nothing is silent);
+on the modern protocol era (revision `2026-07-28`) it opens a `subscriptions/listen` stream
+instead. The server speaks both protocol eras and both transports (stdio and Streamable HTTP).
 
 ## CLI
 

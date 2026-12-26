@@ -30,8 +30,9 @@ noonien setup --print            # print only the JSON snippet
   `NOONIEN_DIR=~/.noonien`; add `NOONIEN_NODE_ID=<unique-name>` for a machine
   that participates in a mesh. On the first v2 start those v1 environment
   values migrate automatically into the versioned JSON settings file
-  (`version: 2`, `.v1.bak` backup, mode `0600`); afterwards the JSON file is the
-  single runtime source and those variables are reported as a migration hint.
+  (`version: 2`, mode `0600`; an environment-only migration has no config
+  backup); afterwards the JSON file is the single runtime source and those
+  variables are reported as a migration hint.
 - Detection uses the first existing client config; `--client <id>` makes the
   choice explicit. A malformed existing JSON file is refused instead of
   overwritten.

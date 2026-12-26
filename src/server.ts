@@ -1497,15 +1497,18 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
 
 /**
  * Let clients subscribe to the graph and the changes resources, and return a notifier
- * that fans `notifications/resources/updated` out on every mutation.
+ * that fans `notifications/resources/updated` out for mutations that change the graph and
+ * match a subscription; metadata-only changes notify changes resources but not the graph
+ * resource, and a mutation that writes nothing is silent.
  *
  * The two protocol eras deliver an update differently. The legacy era has no
  * server-side subscription filter, so the notifier tracks the clients that
- * called `resources/subscribe` and notifies exactly those (matching the official
- * server's behaviour). The modern era (protocol revision 2026-07-28 and later)
- * delivers `resources/updated` only on a client's `subscriptions/listen`
- * stream, and the SDK filters by that stream's filter, so the notifier
- * publishes the update and lets the SDK decide who receives it.
+ * called `resources/subscribe` and notifies exactly those that match the
+ * mutation hint (matching the official server's behaviour). The modern era
+ * (protocol revision 2026-07-28 and later) delivers `resources/updated` only on
+ * a client's `subscriptions/listen` stream, and the SDK filters by that stream's
+ * filter, so the notifier publishes the update and lets the SDK decide who
+ * receives it.
  */
 function registerGraphSubscriptions(
   server: McpServer,
@@ -1640,7 +1643,7 @@ SEARCH — noonien_find action "find_nodes" is BM25-ranked with language-neutral
 
 PROVENANCE AND HISTORY — set_observations accepts source, expiresAt (TTL) and confirm (record freshness for an unchanged value without rewriting). Expired facts are flagged, not hidden, unless retention enforcement is on. read_changes returns changed entities and deleted names; with both since and until the window is the HLC-physical half-open (since, until] with no overlap, with until alone since defaults to five minutes before until, and without until the window ends at this node's clock and reaches five minutes before since. read_history lists operations newest first with actor and session, and accepts content, key, since or until filters to trace one observation fact across entities or a time window.
 
-RESOURCES AND WORKFLOWS — memory://guide is the self-contained field guide with workflows, limits and examples; read it for the full contract. memory://health reports stale facts, conflicts, expiry, unconfirmed facts, purges, missing blobs, hygiene and mesh health; memory://quota reports quotas. memory://knowledge-graph supports asOf, meta=1 and attachments=1; memory://diff{?from,to} compares two cuts and reports added, removed and changed entities and relations; memory://entity/{name}/versions pages history (aliases resolved); memory://changes{?since,until,entity,entityType,relation,node} and filtered subscriptions notify changes; memory://alias/{name} follows aliases; memory://blobs/{hash} reads attachments linked by noonien_edit action attach_blob.
+RESOURCES AND WORKFLOWS — memory://guide is the self-contained field guide with workflows, limits and examples; read it for the full contract. memory://health reports stale facts, conflicts, expiry, unconfirmed facts, purges, missing blobs, hygiene and mesh health; memory://quota reports quotas. memory://knowledge-graph supports asOf, meta=1 and attachments=1; memory://diff{?from,to} compares two cuts and reports added, removed and changed entities and relations; memory://entity/{name}/versions pages history (aliases resolved); memory://changes{?since,until,entity,entityType,relation,node,limit,offset} and filtered subscriptions notify changes; memory://alias/{name} follows aliases; memory://blobs/{hash} reads attachments linked by noonien_edit action attach_blob.
 
 CONFLICTS AND OPERATIONS — noonien_find action "read_conflicts" lists contested elements and resolve_conflict settles them. Tool profiles full/read-only/custom intersect with token scopes; scopes partition the mesh; AES-256-GCM seals at rest; the maintenance CLI (noonien help) covers review, repair, forget, audit, revert, doctor, status, quota, blobs and exports. Settings live in one versioned v2 JSON file (version: 2, $NOONIEN_CONFIG_FILE or $XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json); v1 config and NOONIEN_*/NOONIEND_* environment settings migrate automatically on first start with a .v1.bak backup and mode 0600, then v1 variables are ignored and reported as a migration hint.
 

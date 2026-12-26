@@ -153,8 +153,9 @@ export interface GossipConfig {
  *   same per-element decisions, one map bounded by the shards this node holds) and an
  *   unaccounted peer leaves a durable *blanket*. Nothing is forfeited — that stays
  *   `NOONIEND_DEPARTED` — so this only bounds the metadata the gate depends on.
- * - `NOONIEND_HOOK_URL` — `http(s)` URL POSTed with `{ node, watermark }` when the stable
- *   watermark advances, so a listener learns a peer wrote something (best effort).
+ * - `NOONIEND_HOOK_URL` — `http(s)` URL POSTed with `{ node, watermark, scope? }` when the
+ *   stable watermark advances, so a listener learns a peer wrote something (best effort;
+ *   `scope` is included for non-default scopes).
  * - `NOONIEND_TLS_CERT` / `_KEY` / `_CA` / `_REQUIRE_CLIENT` — enable TLS;
  *   a client certificate is required by default (mTLS).
  */

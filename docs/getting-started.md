@@ -86,9 +86,10 @@ Settings live in the versioned v2 JSON file (`version: 2`); see
 [Configuration](configuration.md). Precedence is CLI operation flags > JSON
 settings > defaults. On the first v2 start an unversioned v1 config file and
 recognised v1 `NOONIEN_*`/`NOONIEND_*` setting environment variables (like the
-client snippet above) are migrated automatically into the JSON file with a
-`.v1.bak` backup and mode `0600`; afterwards those variables are ignored and
-reported by `status`/`doctor`. The environment examples below therefore work as
+client snippet above) are migrated automatically into the JSON file with mode
+`0600` (an existing v1 config file is backed up as `.v1.bak`; an
+environment-only migration has no config backup); afterwards those variables
+are ignored and reported by `status`/`doctor`. The environment examples below therefore work as
 first-start migration inputs; on an existing v2 install put the same values in
 `config.json` (see [`configuration.md`](configuration.md)) or use CLI flags
 where the command supports them.

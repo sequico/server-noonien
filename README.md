@@ -41,7 +41,7 @@ with descriptions and the self-contained `memory://guide` resource.
 
 - **New here?** [Getting started](docs/getting-started.md) takes one machine to a working memory and a mesh in steps.
 - **New to 2.0?** [What's new in 2.0](docs/whats-new-2.0.md) highlights scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption; [Migration](docs/migration.md) covers upgrading from 1.x.
-- **Using the tools?** [MCP tools and resources](docs/mcp-tools.md) documents every tool, action, resource, prompt and example.
+- **Using the tools?** [MCP tools and resources](docs/mcp-tools.md) documents every tool, action, resource and example.
 - **Running maintenance?** [CLI reference](docs/cli.md) covers all three commands, and [Operations](docs/operations.md) covers backups, retention and health.
 - **All documents, by audience and level:** [docs/README.md](docs/README.md).
 
@@ -1072,7 +1072,7 @@ detailed reference and examples; the full map by audience and reading level is
   order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings
   migration and adoption.
 - [`docs/getting-started.md`](docs/getting-started.md) — install, connect a client, first calls and sharing one memory.
-- [`docs/mcp-tools.md`](docs/mcp-tools.md) — every tool and grouped action, resource, prompt, protocol and HTTP-surface feature with examples.
+- [`docs/mcp-tools.md`](docs/mcp-tools.md) — every tool and grouped action, resource, protocol and HTTP-surface feature with examples.
 - [`docs/cli.md`](docs/cli.md) — the complete reference for `server-noonien`, `noonien` and `nooniend`.
 - [`docs/recipes.md`](docs/recipes.md) — task-oriented cookbook with end-to-end examples.
 - [`docs/concepts.md`](docs/concepts.md) — how the graph, CRDT metadata, search, scopes, sealing and deletion gate work.

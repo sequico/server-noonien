@@ -31,7 +31,10 @@ The graph remembers how it got here:
 
 - **As-of reads and entity versions** for the knowledge graph, with explicit time windows on
   changes.
-- **Historical search** that can include deleted facts.
+- **Graph diff** at `memory://diff{?from,to}`: entities and relations added, removed or changed
+  between two cuts.
+- **Historical search** that can include deleted facts, and `read_history` filters by
+  `content`, `key`, `since` and `until`.
 - **Filtered subscriptions** that watch exactly the changes you care about, on both MCP protocol
   eras.
 
@@ -53,8 +56,9 @@ See [Recipes](recipes.md) and [Operations](operations.md).
 Search is no longer a single literal pass: **BM25 ranking** with language-neutral Unicode
 tokenization, accent stripping and CJK segmentation, matched-observation results with
 `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, **structured filters**,
-**graph proximity**, plus paging on reads and cached
-indexes. See [MCP tools and resources](mcp-tools.md) and [Evaluation report](evaluation.md).
+**graph proximity**, `sort: "recent"` with `updatedAt`/`changedBy` on results, and
+`relationTypes` filtering on `expand_nodes`, plus paging on reads and cached indexes. See
+[MCP tools and resources](mcp-tools.md) and [Evaluation report](evaluation.md).
 
 ## 6. Safe transactions and idempotency
 
@@ -132,7 +136,7 @@ leaner core with consolidated internals; plus other fixes and improvements.
 ## Where to go next
 
 - [Getting started](getting-started.md) — install, connect a client and share one memory.
-- [MCP tools and resources](mcp-tools.md) — every tool, action, resource, prompt and example.
+- [MCP tools and resources](mcp-tools.md) — every tool, action, resource and example.
 - [Migration](migration.md) — the flat-to-grouped tool mapping and mixed-version compatibility.
 - [Evaluation report](evaluation.md) — measured efficiency, effectiveness, validation evidence and
   limits.

@@ -368,9 +368,13 @@ variables.
 
 ## Documentation
 
-`README.md` and the documents under `docs/` are the project's current-state documentation: they
-describe how things are now — no history, no before/after, no changelog — and are revised alongside
-the code (`CHANGELOG.md` is the one historical artifact, kept concise by hand: one line per release).
+`README.md` and the guides under `docs/` are the project's snapshot documentation: they describe
+how things are now, without history or before/after diffs, and are revised alongside the code.
+`CHANGELOG.md` is the one historical log, kept concise by hand with one line per release; release
+highlights ([`whats-new-2.0.md`](whats-new-2.0.md)), upgrade guides
+([`migration.md`](migration.md), [`configuration-env.md`](configuration-env.md)), frozen reports
+([`paper.md`](paper.md), [`evaluation.md`](evaluation.md)) and forward-looking plans
+([`wayforward/`](wayforward/)) are the deliberate exceptions.
 `README.md` is the user-facing overview: what server-noonien is, the three commands, sharing across
 machines, the configuration summary, how the CRDT and compaction work, drop-in compatibility and
 security. Each guide under `docs/` opens with a quick summary and continues with a detailed reference

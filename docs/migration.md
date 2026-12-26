@@ -77,6 +77,16 @@ form:
 Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
 `noonien_decide` are write. `NOONIEN_TOOLS` accepts a deprecated name and resolves it to its group.
 
+## Removed from 1.x
+
+- **`find_duplicates`** is no longer an action or a deprecated alias. Use `find_nodes` or
+  `open_nodes` to inspect candidates and `noonien_edit` action `merge_entities` (with `dryRun`
+  first) to merge a pair. The duplicate-pair count is gone from `memory://health` and metrics.
+- **`noonien merge`** is removed. Use `noonien stats --json` for the merged counts and the MCP
+  `read_graph` or `read_history` tools for the graph and operation view.
+- **`noonien query <text>`** is removed. Use the MCP `search_nodes` tool or `noonien_find` action
+  `find_nodes` (with `includeDeleted` for historical matches).
+
 ## Mixed v1/v2 compatibility matrix
 
 | What                                                      | v1 peer / client                                                                        | v2 peer / client                                                                     |

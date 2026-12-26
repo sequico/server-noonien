@@ -131,7 +131,7 @@ Each scope has a directory (or S3 prefix):
   <node>.jsonl                 own append-only shard
   <node>-import.jsonl          import/adoption shard
   <node>-restore.jsonl         snapshot restore shard
-  <node>-daemon.jsonl          purge/acknowledgement metadata shard (server, CLI and daemon)
+  <node>-daemon.jsonl          live purge/acknowledgement metadata shard (server, CLI and daemon)
   state/<node>/                checkpoint, export/import markers
   config/                      quotas.json
   blobs/<sha256>               content-addressed attachments
@@ -222,11 +222,15 @@ the whole view because shadowed operations are the evidence the gate reads.
 writes a contentless `purge.marker` with salted digests, scrubs matching
 operations, removes unreferenced blobs where local collection is allowed
 (`memory`, `s3`, or a daemon-less `file` store with `gc: true`; a daemon-owned
-directory is collected by the daemon after `blobs.graceMs`), leaves
+directory is collected by the daemon after `blobs.graceMs`, and a daemon-less
+`file` store with `gc: false` keeps them until collection is allowed), leaves
 `purge.redacted` proofs and records `purge.ack` per peer, and hides covered
 operations immediately in every view (folds, history, changes, search,
-conflicts, exports, doctor) even before replicas are compacted. Copies exported
-outside the store cannot be certified; the export markers under
+conflicts, exports, doctor) even before replicas are compacted. Applying a
+pending purge marker or enforced retention erases any attachment blobs the node
+still holds for the purged operations immediately when no remaining operation
+references them, regardless of that collection gate and grace window. Copies
+exported outside the store cannot be certified; the export markers under
 `state/<node>/export.json` list retained snapshots, `memory://health` reports
 the last verification and warns when purge markers coexist with retained
 snapshots.

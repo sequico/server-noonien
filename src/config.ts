@@ -163,7 +163,7 @@ export interface CollectionDecision {
   readonly allowed: boolean
   /** Why the tombstones must be kept; `undefined` when collection is allowed. */
   readonly reason: string | undefined
-  /** True when `NOONIEN_GC` is set but the directory contradicts it (report loudly). */
+  /** True when `gc: true` is set but the directory contradicts it (report loudly). */
   readonly contradicted: boolean
   /**
    * True when a daemon owns the directory and holds the peer knowledge. Its presence is

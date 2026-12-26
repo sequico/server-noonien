@@ -175,9 +175,14 @@ nothing; `--dry-run` is the explicit form of that plan. `--apply` writes a
 contentless `purge.marker`, scrubs the author's shards, records
 `purge.redacted` proofs and a `purge.ack`. It removes unreferenced blobs where
 local collection is allowed: on `memory` and `s3`, or on a daemon-less `file`
-store with `"gc": true`; where a daemon owns the directory, blob removal is
-left to the daemon's collection gate and grace window. `--status` lists marker
-statuses and pending peers.
+store with `"gc": true`. Where a daemon owns the directory, the daemon's gated
+collection removes them after `blobs.graceMs`; on a daemon-less `file` store
+with `gc: false` they stay until collection is allowed. Applying a pending
+purge marker on a node (for example a peer's marker) or enforced retention
+erases any attachment blobs the node still holds for the purged operations
+immediately when no remaining operation references them, regardless of that gate
+and grace window. `--status` lists marker statuses and pending peers; deferred
+local blob collection is not a pending peer ack.
 
 ```sh
 noonien forget entity:Ada observation:Ada:old --apply

@@ -377,12 +377,12 @@ wildcard address.
 How it behaves:
 
 - **Never authors graph operations.** The MCP server writes graph operations to its own base
-  `<node>.jsonl` (with first-start auto-import in `<node>-import`), while `<node>-daemon` is the
-  purge/acknowledgement metadata shard written by the server, CLI and daemon; no node writes
-  another node's shard. The daemon keeps replicas of the peers' shards and only ever pushes its own
-  shards — the base shard and its one-off `-import`, `-restore` and `-daemon` shards — so the
-  single-writer rule holds. It also restores its own shards from a peer's replica when the local
-  copy is behind.
+  `<node>.jsonl` (with first-start auto-import in `<node>-import`), while `<node>-daemon` holds the
+  live purge/acknowledgement metadata written by the server, CLI and daemon (explicit `forget`,
+  pending-marker application and enforced retention); no node writes another node's shard. The
+  daemon keeps replicas of the peers' shards and only ever pushes its own shards — the base shard
+  and its one-off `-import`, `-restore` and `-daemon` shards — so the single-writer rule holds. It
+  also restores its own shards from a peer's replica when the local copy is behind.
 - **Push on change + periodic anti-entropy.** On a local change (`daemon.push`) and every
   `daemon.interval` seconds it compares the per-shard high-water `seq` and moves the delta in
   whichever direction is behind. Operations are idempotent, so delivery may be best-effort — no

@@ -8,7 +8,7 @@ import { nonEmptyTrimmed } from "./env.js"
 import type { SyncBackend } from "./sync/backend.js"
 import { assertObjectKey, isSafeNodeId, SHARD_EXTENSION } from "./sync/backend.js"
 
-/** The scope used when NOONIEN_SCOPE is unset and the only scope a v1 peer sees. */
+/** The scope used when `scope` is unset and the only scope a v1 peer sees. */
 export const DEFAULT_SCOPE = "default"
 
 /** One-off shard suffixes owned by a node alongside its base shard. */
@@ -16,7 +16,7 @@ export const IMPORT_SHARD_SUFFIX = "-import"
 export const RESTORE_SHARD_SUFFIX = "-restore"
 export const DAEMON_SHARD_SUFFIX = "-daemon"
 
-/** Parse and validate NOONIEN_SCOPE: safe and bounded like a node id. */
+/** Parse and validate a `scope` setting: safe and bounded like a node id. */
 export function parseScopeName(value: string | undefined): string {
   const trimmed = nonEmptyTrimmed(value)
   if (trimmed === undefined) {

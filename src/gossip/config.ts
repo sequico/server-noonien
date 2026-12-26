@@ -44,7 +44,7 @@ export interface GossipTlsConfig {
 export interface GossipConfig {
   readonly directory: string
   readonly nodeId: string
-  /** F5 scopes this daemon serves and replicates; default is NOONIEN_SCOPE only. */
+  /** F5 scopes this daemon serves and replicates; default is the `scope` setting only. */
   readonly scopes: readonly string[]
   readonly listenHost: string
   readonly listenPort: number
@@ -268,7 +268,7 @@ function assertScopesUseMtls(scopes: readonly string[], tls: GossipTlsConfig | u
   }
 }
 
-/** Parse NOONIEND_SCOPES: comma-separated scope names; absent means NOONIEN_SCOPE only. */
+/** Parse `daemon.scopes`: comma-separated scope names; absent means the `scope` setting only. */
 function parseDaemonScopes(value: string | undefined, fallback: string): readonly string[] {
   const trimmed = nonEmptyTrimmed(value)
   if (trimmed === undefined) {

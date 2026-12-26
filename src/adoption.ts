@@ -44,11 +44,11 @@ export function importMarkerKey(nodeId: string): string {
 }
 
 /**
- * Honour `MEMORY_FILE_PATH` on the first start of the MCP server: import the
- * official memory file into the current scope as one atomic `<node>-import`
- * batch and write the content-hash marker. A present marker with the same hash
- * makes the call a no-op; a populated scope with foreign shards is never
- * auto-imported.
+ * Honour the `memoryFilePath` setting on the first start of the MCP server:
+ * import the official memory file into the current scope as one atomic
+ * `<node>-import` batch and write the content-hash marker. A present marker
+ * with the same hash makes the call a no-op; a populated scope with foreign
+ * shards is never auto-imported.
  */
 export async function autoImportFromMemoryFile(
   sourceEnv: NodeJS.ProcessEnv,

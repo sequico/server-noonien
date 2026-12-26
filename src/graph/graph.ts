@@ -1674,7 +1674,7 @@ export class MemoryGraph {
   /**
    * Import a parsed knowledge graph as one atomic append: missing entities are
    * created, relations whose endpoints exist are created, and present elements
-   * are skipped. Used by both `noonien import` and `MEMORY_FILE_PATH` auto-import.
+   * are skipped. Used by both `noonien import` and `memoryFilePath` auto-import.
    */
   async importGraph(
     source: KnowledgeGraph,

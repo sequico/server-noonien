@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { createImportGraph, createMemoryGraph } from "../src/config.js"
 import { readAllExportMarkers, writeExportMarker } from "../src/export-store.js"
+import { decodeOperations } from "../src/graph/codec.js"
 import {
   applyForget,
   applyPendingPurgeMarkers,
@@ -584,7 +585,10 @@ describe("F18 verified deletion and retention", () => {
     const daemonOps = await new ShardLog(new FileBackend(directory), "n1-daemon").read()
     expect(daemonOps.some((operation) => operation.type === "purge.marker")).toBe(true)
     expect(daemonOps.some((operation) => operation.type === "purge.ack")).toBe(true)
-    const baseOps = await new ShardLog(new FileBackend(directory), "n1").read()
+    const baseOps = decodeOperations(
+      await readFile(join(directory, "n1.jsonl"), "utf8"),
+      "n1.jsonl",
+    )
     expect(
       baseOps.some(
         (operation) => operation.type === "purge.marker" || operation.type === "purge.ack",

@@ -88,7 +88,7 @@ describe("MEMORY_FILE_PATH auto-import", () => {
       env: {
         NOONIEN_CONFIG_FILE: "",
         NOONIEN_DIR: store,
-        NOONIEN_NODE_ID: "http-import",
+        NOONIEN_NODE_ID: "http-import-node",
         MEMORY_FILE_PATH: source,
       },
       host: "127.0.0.1",
@@ -96,7 +96,7 @@ describe("MEMORY_FILE_PATH auto-import", () => {
     })
     try {
       const marker = JSON.parse(
-        await readFile(join(store, "state", "http-import", "import.json"), "utf8"),
+        await readFile(join(store, "state", "http-import-node", "import.json"), "utf8"),
       ) as { sha256?: string }
       expect(typeof marker.sha256).toBe("string")
     } finally {

@@ -106,8 +106,8 @@ describe("F13 encryption at rest", () => {
     await alpha.putObject(".keep", "", undefined)
     expect(await raw.getObject("scopes/alpha/.keep")).toBeDefined()
     expect(await alpha.reseal(newKey)).toEqual({ shards: 0, objects: 1 })
-    expect(
-      await new SealedBackend(raw.scoped("alpha"), oldKey, { scope: "alpha" }).getObject(".keep"),
+    await expect(
+      new SealedBackend(raw.scoped("alpha"), oldKey, { scope: "alpha" }).getObject(".keep"),
     ).rejects.toThrow(/wrong key/)
     const rotated = await new SealedBackend(raw.scoped("alpha"), newKey, {
       scope: "alpha",

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { pullCorruptReplicas, runCli } from "../src/cli.js"
+import { decodeOperations } from "../src/graph/codec.js"
 import { ReplicaStore } from "../src/gossip/replica.js"
 import { type GossipServer, startGossipServer } from "../src/gossip/server.js"
 import { repairShards } from "../src/repair.js"
@@ -75,8 +76,8 @@ describe("F12 repair workflows", () => {
       expect(text).toMatch(/^NOONIEN-SEALED-OBJECT-1/)
       expect(text).not.toContain("corrupt")
     }
-    const sealed = new ShardLog(new SealedBackend(new FileBackend(directory), key), "n1")
-    const operations = await sealed.read()
+    const sealed = new SealedBackend(new FileBackend(directory), key)
+    const operations = decodeOperations((await sealed.read("n1.jsonl")) ?? "", "n1.jsonl")
     expect(operations.some((operation) => operation.type === "shard.compact")).toBe(true)
     expect(
       operations.some(

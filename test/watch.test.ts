@@ -544,9 +544,12 @@ describe("filtered watch", () => {
       await response.text()
       return response.headers.get("mcp-session-id") ?? ""
     }
-    const ids: string[] = []
-    for (let index = 0; index < MAX_LEGACY_SESSIONS + 1; index += 1) {
-      ids.push(await initialize())
+    const ids: string[] = [await initialize()]
+    // The first session is registered alone so it is deterministically the oldest;
+    // the rest can open concurrently without changing which one is evicted.
+    for (let index = 0; index < MAX_LEGACY_SESSIONS; index += 32) {
+      const batch = Math.min(32, MAX_LEGACY_SESSIONS - index)
+      ids.push(...(await Promise.all(Array.from({ length: batch }, initialize))))
     }
     expect(new Set(ids).size).toBe(MAX_LEGACY_SESSIONS + 1)
     const send = (session: string) =>
@@ -562,7 +565,7 @@ describe("filtered watch", () => {
     const evicted = await send(ids[0] ?? "")
     expect(evicted.status).toBe(404)
     await evicted.text()
-    const retained = await send(ids[ids.length - 1] ?? "")
+    const retained = await send(ids[1] ?? "")
     expect(retained.status).toBe(202)
     await retained.text()
   })

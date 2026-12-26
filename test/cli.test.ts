@@ -832,12 +832,13 @@ describe("noonien import", () => {
     const file = join(directory, "snapshot.json")
     await writeFile(file, JSON.stringify(snapshot))
     const restore = vi.spyOn(MemoryGraph.prototype, "restoreSnapshot")
+    let imported: MemoryGraph | undefined
     try {
       await importFile(file, env(directory, { NOONIEN_BACKEND: "memory" }))
+      imported = restore.mock.instances[0] as unknown as MemoryGraph | undefined
     } finally {
       restore.mockRestore()
     }
-    const imported = restore.mock.instances[0] as unknown as MemoryGraph | undefined
     expect(imported).toBeDefined()
     const stored = await imported?.blobStore()?.get(blob.hash)
     expect(Buffer.from(stored?.bytes ?? []).toString("utf8")).toBe("memory blob")

@@ -201,11 +201,12 @@ shards compacted and page reads.
 
 **Goal**: bring an existing `memory.jsonl` into the shared graph.
 
-Automatic adoption: set `MEMORY_FILE_PATH=/path/to/memory.jsonl` on the first
-start of the MCP server in an empty scope. The server imports the file into
-`<node>-import` once, records its hash in `state/<node>/import.json`, never
-modifies the source and does not re-import an unchanged file. A scope with
-another node's shard is never auto-imported.
+Automatic adoption: set `memoryFilePath` in the v2 settings file to
+`/path/to/memory.jsonl` (or set the legacy `MEMORY_FILE_PATH` before the first
+start, as a migration input) and start the MCP server in an empty scope. The
+server imports the file into `<node>-import` once, records its hash in
+`state/<node>/import.json`, never modifies the source and does not re-import an
+unchanged file. A scope with another node's shard is never auto-imported.
 
 Manual:
 

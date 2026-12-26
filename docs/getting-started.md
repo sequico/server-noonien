@@ -262,11 +262,12 @@ See [Scopes and deployment](scopes.md).
 
 ## Migrating from the official memory server or 1.x
 
-- **Automatic adoption**: start the MCP server with `MEMORY_FILE_PATH` pointing
-  at the official `memory.jsonl`. On a first start with an empty scope (or only
-  this node's own one-off shards), the server imports the file into
-  `<node>-import` once, records the file hash in `state/<node>/import.json` and
-  never modifies the source. A restart with the unchanged file is a no-op.
+- **Automatic adoption**: set `memoryFilePath` in the v2 settings file (or
+  `MEMORY_FILE_PATH` as a first-start migration input) to the official
+  `memory.jsonl`. On a first start with an empty scope (or only this node's own
+  one-off shards), the server imports the file into `<node>-import` once, records
+  the file hash in `state/<node>/import.json` and never modifies the source. A
+  restart with the unchanged file is a no-op.
 - **Manual import**: `noonien import ./memory.jsonl` imports the same format
   online; `noonien restore snapshot.json` restores a versioned snapshot.
 - **Upgrade from 1.x**: no shard move is needed; run `noonien upgrade --check`

@@ -258,7 +258,9 @@ corrupt line locations, orphan relations, unmoved shards (a week untouched,
 informational), incomplete transactions, idempotency conflicts, hygiene
 findings, warnings, fold milliseconds and checkpoint status. Exits `1` on parse
 errors, torn lines, orphan relations, incomplete transactions or idempotency
-conflicts. Never rewrites.
+conflicts. Never rewrites store data or configuration during the check; on the
+first v2 invocation with legacy settings, automatic v1 settings migration still
+writes the config file once.
 
 ```sh
 noonien doctor
@@ -274,7 +276,8 @@ store lock on `file`, creates `scopes/<scope>/` when needed (sealing its
 container marker when a key is configured) and writes a starter default config
 file (mode `0600`) when none exists; an explicit `NOONIEN_CONFIG_FILE` path must
 already exist. Refuses while a live writer holds a lock. `--check` reports
-without writing.
+without writing store data, scope containers or a starter config (the automatic
+first-start v1 settings migration still writes the config file once).
 
 ```sh
 noonien upgrade --check
@@ -329,17 +332,18 @@ emits `{ entries }`.
 noonien audit --session <id> --json
 ```
 
-### `noonien revert --entity <name> --to <version|ISO> [--apply] [--json]` / `--session <id> [--node <id>]`
+### `noonien revert --entity <name> --to <version|ISO> [--apply] [--idempotency-key <key>] [--json]` / `--session <id> [--node <id>]`
 
 Plan (default) or apply the inverse of an entity's change or an operation
 session. `--apply` writes the inverse under an atomic precondition and refuses
-a stale target; `--json` emits the report. Entity revert restores observations,
-type, relations, metadata and aliases; session revert inverts graph and
-metadata operations, rewrites aliases, reports purges as non-invertible and
-never resurrects purged content. A session revert stamps
-its inverse operations with a fresh CLI session, never the selected target
-session. A dry-run with a non-empty plan exits `1` so scripts detect pending
-changes.
+a stale target; `--idempotency-key <key>` makes a retry return the stored result
+and refuses a different payload with the same key; `--json` emits the report.
+Entity revert restores observations, type, relations, metadata and aliases;
+session revert inverts graph and metadata operations, rewrites aliases, reports
+purges as non-invertible and never resurrects purged content. A session revert
+stamps its inverse operations with a fresh CLI session, never the selected
+target session. A dry-run with a non-empty plan exits `1` so scripts detect
+pending changes.
 
 ```sh
 noonien revert --entity Ada --to 2026-01-01T00:00:00.000Z

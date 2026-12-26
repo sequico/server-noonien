@@ -4,8 +4,10 @@
 # introspect the server, and available to anyone who runs the project in a
 # container. The distribution channel stays npm; this image only runs the server.
 #
-# The transport is stdio, so no port is exposed. State lives in NOONIEN_DIR
-# (`~/.noonien` by default) and every backend is reproduced from the environment.
+# The transport is stdio, so no port is exposed. State lives in the `dir` setting
+# of config.json (`~/.noonien` by default; a legacy `NOONIEN_DIR` first-start
+# migration input is honoured until the v2 file exists), and backends are
+# configured through those settings.
 
 # Build stage: compile the TypeScript sources with the full toolchain.
 # The build needs `typescript`, a devDependency: `--include=dev` keeps it even when
@@ -30,7 +32,7 @@ COPY package.json package-lock.json ./
 COPY LICENSE NOTICE ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
-# The `node` user shipped with the image owns the state directory (`NOONIEN_DIR`,
+# The `node` user shipped with the image owns the state directory (`dir`,
 # `~/.noonien` by default), so nothing needs to write as root inside the container.
 USER node
 ENTRYPOINT ["node", "dist/index.js"]

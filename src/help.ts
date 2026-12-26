@@ -200,7 +200,9 @@ checkpoint status.
 Options:
   --json  emit one JSON object with every report and warnings
 Exit status: 1 on parse errors, torn lines, orphan relations, incomplete
-transactions or idempotency conflicts; 0 otherwise. Never rewrites anything.
+transactions or idempotency conflicts; 0 otherwise. Never rewrites store data or
+configuration during the check; on the first v2 invocation with legacy settings,
+automatic v1 settings migration still writes the config file once.
 
 Example:
   noonien doctor --json
@@ -219,7 +221,9 @@ environment variables are ignored and reported by status/doctor. Without
 NOONIEN_CONFIG_FILE path must already exist. It refuses while another process
 holds the store lock.
 Options:
-  --check  report without writing and without taking the exclusive lock
+  --check  report without writing store data, scope containers or a starter
+           config and without taking the exclusive lock (the automatic
+           first-start v1 settings migration still writes the config file once)
   --json   emit the UpgradeReport JSON
 
 Example:
@@ -280,8 +284,8 @@ Options:
 Example:
   noonien audit --session <id> --json
 `,
-  revert: `Usage: noonien revert --entity <name> --to <version|ISO> [--apply] [--json]
-       noonien revert --session <id> [--node <id>] [--apply] [--json]
+  revert: `Usage: noonien revert --entity <name> --to <version|ISO> [--apply] [--idempotency-key <key>] [--json]
+       noonien revert --session <id> [--node <id>] [--apply] [--idempotency-key <key>] [--json]
 
 Plan (default) or apply the inverse of an entity's change or of an operation
 session. Dry-run by default; --apply writes the inverse operations under an
@@ -297,7 +301,9 @@ Options:
                     also selects its closed transaction session)
   --node <id>       restrict a session revert to operations from this node
   --apply           write the inverse (dry-run otherwise)
-  --idempotency-key <key>  actor/scope retry key for --apply
+  --idempotency-key <key>  actor/scope retry key for --apply (a retry with the
+                           same key returns the stored result; a different
+                           payload with the same key is refused)
   --json            emit the RevertReport
 Dry-run with a non-empty plan exits 1 so scripts can detect pending changes.
 

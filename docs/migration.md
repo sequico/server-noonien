@@ -76,7 +76,8 @@ form:
 | `attach_blob`         | `noonien_edit` action `attach_blob`         |
 
 Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
-`noonien_decide` are write. `NOONIEN_TOOLS` accepts a deprecated name and resolves it to its group.
+`noonien_decide` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to
+its group.
 
 ## Removed from 1.x
 

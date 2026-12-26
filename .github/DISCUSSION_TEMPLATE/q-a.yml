@@ -20,4 +20,4 @@ body:
     id: config
     attributes:
       label: Relevant configuration
-      description: Client, backend (file, s3 or nooniend) and NOONIEN_* variables. Never paste secrets.
+      description: Client, backend (file, s3 or nooniend) and relevant configuration (config.json fields or legacy NOONIEN_* variables). Never paste secrets.

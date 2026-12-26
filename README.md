@@ -233,10 +233,11 @@ nothing else.
 
 ### Migrating from the official server
 
-Set `MEMORY_FILE_PATH` when starting the MCP server for the first time: if the current scope is empty
-(or holds only this node's own one-off shards) and the file exists, the server imports the official
-memory file into its `<node>-import` shard as one atomic batch and records the file's hash in
-`state/<node>/import.json`. A restart with the unchanged file is a no-op, the source file is never
+Set `memoryFilePath` in the v2 settings file when starting the MCP server for the first time (a
+legacy `MEMORY_FILE_PATH` environment variable is a first-start migration input): if the current
+scope is empty (or holds only this node's own one-off shards) and the file exists, the server imports
+the official memory file into its `<node>-import` shard as one atomic batch and records the file's
+hash in `state/<node>/import.json`. A restart with the unchanged file is a no-op, the source file is never
 modified, and a scope holding another node's shard is never auto-imported. The CLI reads stay
 read-only.
 

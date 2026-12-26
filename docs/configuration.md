@@ -18,8 +18,8 @@
   holding `auth.token` or `keyring` must be mode `0600`.
 - **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile,
   limits/hygiene, HTTP auth/origin policy and runtime policy from the JSON file. Storage,
-  identity, compaction/collection (`compactAfter`, `compactBytes`, `gc`), TLS, `keyFile` and
-  `daemon.*` need a restart (`nooniend` has no reload).
+  identity, compaction/collection (`compactAfter`, `compactBytes`, `gc`), TLS and `keyFile` need
+  a restart; `daemon.*` belongs to `nooniend`, which has no reload.
 - **Old environment names are migration inputs only** and are listed in
   [`configuration-env.md`](configuration-env.md).
 
@@ -45,9 +45,11 @@ migration inputs only and are ignored at runtime once the v2 JSON exists (see
 [`configuration-env.md`](configuration-env.md)).
 
 `noonien upgrade` writes a starter `config.json` (mode `0600`) at the default path when none
-exists; `noonien upgrade --check` reports without writing, and an explicit `NOONIEN_CONFIG_FILE`
-path must already exist. A running server reads the file at startup; one-shot CLI commands read it
-on each invocation. To apply a changed file to a running server without restarting, send `SIGHUP`
+exists; `noonien upgrade --check` reports without creating scope containers or a starter config
+(the one-time automatic v1 settings migration still writes the config file on first start), and an
+explicit `NOONIEN_CONFIG_FILE` path must already exist. A running server reads the file at startup;
+one-shot CLI commands read it on each invocation. To apply a changed file to a running server
+without restarting, send `SIGHUP`
 (stdio and Streamable HTTP) or `POST /admin/reload` (Streamable HTTP, `memory:admin` scope). The
 reload re-reads the JSON file and applies the non-bind subset:
 
@@ -57,15 +59,14 @@ reload re-reads the JSON file and applies the non-bind subset:
   and `toolInputElements`;
 - **HTTP policy** — `auth.*` (mode, bearer token or token file), `http.allowedOrigins`,
   `http.behindProxy` and `http.allowInsecure` (with the same non-loopback TLS/proxy safety check);
-- **Runtime policy** — blob limits and retention are read from the refreshed
-  environment on their next use.
+- **Runtime policy** — blob limits and retention are read from the refreshed settings on their
+  next use.
 
 Bind and identity settings still require a restart: `dir`, `nodeId`, `scope`, `backend`, `s3`,
 `compactAfter`, `compactBytes`, `gc`, `http.host`/`port`, TLS certificates and minimum/cipher
-policy, `keyFile` and every `daemon.*` field. A reload that changes one of these settings is
-refused with a validation error naming the JSON field and keeps the previous settings in force.
-`nooniend` has no reload; restart it after changing its configuration. Any failed reload keeps the
-previous settings in force.
+policy, and `keyFile`. A reload that changes one of these settings is refused with a validation
+error naming the JSON field and keeps the previous settings in force. `daemon.*` belongs to
+`nooniend`, which has no reload; restart it after changing its configuration.
 
 ## Configuration file
 

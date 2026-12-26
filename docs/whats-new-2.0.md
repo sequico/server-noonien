@@ -118,9 +118,9 @@ aliases keep working. See [Configuration](configuration.md) and [Migration](migr
 
 - **MCP-native agents:** progress, logging, the self-contained `memory://guide`,
   and binaries that document their own commands, tools and settings.
-- **Easy adoption:** `MEMORY_FILE_PATH` auto-imports an existing official memory file on first
-  start, and `noonien setup` configures Claude Desktop/Code, Cursor, VS Code, Zed, Windsurf and
-  OpenCode with a backup and diff.
+- **Easy adoption:** `memoryFilePath` (or `MEMORY_FILE_PATH` as a first-start migration input)
+  auto-imports an existing official memory file on first start, and `noonien setup` configures
+  Claude Desktop/Code, Cursor, VS Code, Zed, Windsurf and OpenCode with a backup and diff.
 
 See [Client setup](clients.md) and [Getting started](getting-started.md).
 

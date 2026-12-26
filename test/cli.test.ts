@@ -392,6 +392,18 @@ describe("noonien forget", () => {
   })
 })
 
+describe("noonien repair", () => {
+  it("stamps the repair compaction metadata with the CLI actor and session", async () => {
+    const directory = await tempDirectory()
+    await writeFile(join(directory, "n1.jsonl"), "not json\n", "utf8")
+    await runCliCaptured(["repair", "--session", "repair-s", "--json"], env(directory))
+    const ops = await new ShardLog(new FileBackend(directory), "n1").read()
+    const compact = ops.find((operation) => operation.type === "shard.compact")
+    expect(compact?.actor?.kind).toBe("cli")
+    expect(compact?.session).toBe("repair-s")
+  })
+})
+
 describe("noonien compact", () => {
   it("stamps the compaction marker with the CLI actor and session", async () => {
     const directory = await tempDirectory()

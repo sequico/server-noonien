@@ -172,9 +172,10 @@ Transactions and idempotency:
   on the author shard (additive tx metadata; v2 peers apply it all-or-nothing;
   v1 operations stay untagged). A single-operation write stays a single
   operation. Extension write actions accept dryRun and idempotencyKey; HTTP
-  accepts Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers. CLI commands
-  accept --dry-run where documented and --idempotency-key on restore, revert and
-  alias add/remove; other commands refuse the flags.
+  extension write calls accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run
+  headers, and official tools ignore them. CLI commands accept --dry-run where
+  documented and --idempotency-key on restore, revert and alias add/remove;
+  other commands refuse the flags.
 
 Exit status: 0 on success; 1 on a fatal error (doctor also exits 1 on defects,
 verify-backup on failure, revert dry-run when there is something to revert).
@@ -1325,7 +1326,9 @@ export async function runCli(
       case "repair": {
         const pull = values["pull-replicas"] === true
         const { report, pulled } = await withSharedStoreLock(process.env, async () => {
-          const report = await repairShards(process.env, { lock: false })
+          const report = await withAuthoringContext(cliAuthoring(), () =>
+            repairShards(process.env, { lock: false }),
+          )
           const pulled = pull ? await pullCorruptReplicas(process.env) : { pulled: [], skipped: [] }
           return { report, pulled }
         })

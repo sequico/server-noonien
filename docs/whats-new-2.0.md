@@ -65,7 +65,8 @@ tokenization, accent stripping and CJK segmentation, matched-observation results
 Multi-step agent changes can now be **transactional and idempotent** on extension writes, HTTP and
 the CLI commands that document the flags — the nine official MCP tools stay exact; the grouped
 extension tools `noonien_find`, `noonien_edit` and `noonien_decide` are the new listed extension
-surface, with the 1.x flat names kept as unlisted deprecated aliases.
+surface, with the surviving 1.x flat extension names kept as unlisted deprecated aliases
+(see [Migration](migration.md) for removed 1.x additions such as `find_duplicates`).
 
 - **All or nothing:** a multi-step change lands together or not at all; validation, precondition or
   limit failure writes nothing.
@@ -115,8 +116,10 @@ first start, an existing v1 configuration file and v1 setting environment variab
 automatically using the old precedence, with an atomic write with mode **`0600`**; an existing v1
 configuration file is backed up first, while an environment-only migration creates the JSON file
 without a backup. Migration is idempotent; leftover v1 environment variables are reported by
-`status`/`doctor` instead of silently applied. Existing CLI commands, options and 1.x MCP tool
-aliases keep working. See [Configuration](configuration.md) and [Migration](migration.md).
+`status`/`doctor` instead of silently applied. Existing CLI commands and options keep working
+except the explicit removals recorded in [CHANGELOG](../CHANGELOG.md) and [Migration](migration.md),
+and the nine official MCP tools plus the surviving 1.x extension aliases keep working. See
+[Configuration](configuration.md) and [Migration](migration.md).
 
 ## 10. Agent-ready and easy adoption
 

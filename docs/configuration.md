@@ -111,7 +111,8 @@ error naming the JSON field and keeps the previous settings in force. `daemon.*`
 - `memoryFilePath` — official-server memory file auto-imported on first start.
 - `compactAfter` (`1000`) — online maintenance after this many appended operations (`0` off).
 - `compactBytes` (`8388608`) — online maintenance after this many appended bytes (`0` off).
-- `gc` (`false`) — declare this node the sole writer of a daemon-less directory.
+- `gc` (`false`) — declare this node the sole writer of a daemon-less directory; collection is
+  refused where a daemon owns the directory or another node's shard contradicts the promise.
 - `keyFile` — key file (base64/hex/raw) or `keyring:<name>`; unset keeps plaintext.
 - `retention` — `enforce` purges expired TTL facts during maintenance.
 - `hygiene` (`permissive`) — `strict` refuses control/bidi/invisible characters; `permissive` stores

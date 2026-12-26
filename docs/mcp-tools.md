@@ -225,8 +225,9 @@ result. `observationLimit` applies.
 The extension surface is grouped into three multi-action tools. `action` is
 required; every other field is the action's own input; the result echoes
 `action` in `structuredContent` together with the action's result shape. The
-1.x flat names remain callable as deprecated, unlisted aliases that return the
-legacy result shape (without the echoed action).
+surviving 1.x flat names remain callable as deprecated, unlisted aliases that
+return the legacy result shape (without the echoed action); see
+[Migration](migration.md) for removed 1.x additions such as `find_duplicates`.
 
 ### `noonien_find` — read actions
 

@@ -137,8 +137,8 @@ The [3.0 plan](wayforward/v3.md) covers replication beyond one island.
   `search_nodes`, `open_nodes`) keep the same names, inputs, outputs and messages.
   `test/conformance.test.ts` checks them against the pinned
   `@modelcontextprotocol/server-memory@2.2.4`: tool descriptors, scripted call results and error
-  messages. Extensions live beside the nine as grouped tools and deprecated aliases, never changing
-  the nine.
+  messages. Extensions live beside the nine as grouped tools and surviving deprecated aliases,
+  never changing the nine.
 - **CRDT correctness** — state is an append-only operation log folded as an LWW-Element-Set ordered
   by `(HLC, node, sequence)`. Property tests cover idempotence, commutativity, associativity and
   convergence, including concurrent edits, deletes, tombstones, compaction and retention.

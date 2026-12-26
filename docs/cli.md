@@ -175,14 +175,14 @@ nothing; `--dry-run` is the explicit form of that plan. `--apply` writes a
 contentless `purge.marker`, scrubs the author's shards, records
 `purge.redacted` proofs and a `purge.ack`. It removes unreferenced blobs where
 local collection is allowed: on `memory` and `s3`, or on a daemon-less `file`
-store with `"gc": true`. Where a daemon owns the directory, the daemon's gated
-collection removes them after `blobs.graceMs`; on a daemon-less `file` store
-with `gc: false` they stay until collection is allowed. Applying a pending
-purge marker on a node (for example a peer's marker) or enforced retention
-erases any attachment blobs the node still holds for the purged operations
-immediately when no remaining operation references them, regardless of that gate
-and grace window. `--status` lists marker statuses and pending peers; deferred
-local blob collection is not a pending peer ack.
+store with `"gc": true` and no other node's shard. Where a daemon owns the
+directory, the daemon's gated collection removes them after `blobs.graceMs`; on
+a daemon-less `file` store with `gc: false` they stay until collection is
+allowed. Applying a pending purge marker on a node (for example a peer's marker)
+or enforced retention erases any attachment blobs the node still holds for the
+purged operations immediately when no remaining operation references them,
+regardless of that gate and grace window. `--status` lists marker statuses and
+pending peers; deferred local blob collection is not a pending peer ack.
 
 ```sh
 noonien forget entity:Ada observation:Ada:old --apply
@@ -392,7 +392,7 @@ in window, limits, remaining capacity, over-quota entries and warnings.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `blob get <hash> [--out <file>]` | write bytes to `--out`, or print base64                                                                       |
 | `blob list [--json]`             | list blob metadata                                                                                            |
-| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on a `file` store requires `"gc": true` in config   |
+| `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on `file` needs `"gc": true`, no daemon and no foreign shard |
 
 Attachments are created by the MCP tool `noonien_edit` action `attach_blob`.
 
@@ -420,8 +420,8 @@ nooniend --help | -h
 nooniend --version | -v
 ```
 
-No arguments start the daemon; `--help` and `--version` are the only accepted
-arguments. It is configured by the shared `dir`, `nodeId`, `scope` and
+No arguments start the daemon; only the help and version forms shown above are
+accepted. It is configured by the shared `dir`, `nodeId`, `scope` and
 `backend=file` fields plus the `daemon` section of the versioned JSON settings
 file (`version: 2`). The v1 `NOONIEND_*`/`NOONIEN_*` variables in the examples
 below are migration inputs on the first v2 start; afterwards they are ignored

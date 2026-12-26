@@ -281,8 +281,9 @@ as opt-in:
 - **Grouped extension tools** — `noonien_find` (`find_nodes`, `expand_nodes`, `read_conflicts`,
   `read_history`, `read_changes`), `noonien_edit` (`update_entities`, `update_observations`,
   `update_relations`, `set_observations`, `merge_entities`, `attach_blob`) and `noonien_decide`
-  (`resolve_conflict`). The 1.x flat names remain callable as deprecated unlisted aliases with
-  their legacy result shape.
+  (`resolve_conflict`). The surviving 1.x flat extension names remain callable as deprecated
+  unlisted aliases with their legacy result shape (see [Migration](docs/migration.md) for removed
+  1.x additions such as `find_duplicates`).
 - **MCP-native surface and in-band guidance** — progress notifications, request/era-aware logging
   notifications, and the self-contained `memory://guide` field guide carrying workflows, limits
   and examples beside `memory://health`, `memory://quota` and `memory://changes`.
@@ -869,7 +870,7 @@ The complete per-tool and per-action reference, with inputs, outputs, semantics 
 | `noonien_edit`        | change what exists via a required `action`: `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities` (with optional `dryRun`), `attach_blob` (content-addressed file from base64 data or existing hash) |
 | `noonien_decide`      | settle a contested element via the required `action` `resolve_conflict` (keep/drop with a fresh stamp)                                                                                                                                            |
 
-The multi-action extension tools are the listed surface; the flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the 1.x `attach_blob` tool remain callable as deprecated unlisted aliases with their legacy result shape, so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the alias mapping.
+The multi-action extension tools are the listed surface; the surviving flat 1.x extension names (`update_entities`, `find_nodes`, `set_observations`, …) and the 1.x `attach_blob` tool remain callable as deprecated unlisted aliases with their legacy result shape, so a v1 client keeps working. See [`docs/migration.md`](docs/migration.md) for the alias mapping and removed 1.x additions.
 
 ## Resources
 

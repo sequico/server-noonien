@@ -129,7 +129,7 @@ override them on `server-noonien`, and the v1 environment variables with the sam
 migration inputs only. `POST /admin/reload` (`memory:admin`) or `SIGHUP` re-reads the
 configuration file and reapplies the reloadable subset — profile, limits and hygiene, HTTP
 auth/origin policy and runtime policy — emitting `notifications/tools/list_changed` to open
-sessions, as described in [`configuration.md`](configuration.md). A deprecated 1.x extension name
-in a custom profile resolves to its grouped tool (`find_nodes` → `noonien_find`,
+sessions, as described in [`configuration.md`](configuration.md). A surviving deprecated 1.x
+extension name in a custom profile resolves to its grouped tool (`find_nodes` → `noonien_find`,
 `update_entities` → `noonien_edit`). Deprecated alias calls are never listed and obey the same
 read/write classification as their group.

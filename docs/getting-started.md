@@ -279,8 +279,9 @@ See [Scopes and deployment](scopes.md).
 - **Manual import**: `noonien import ./memory.jsonl` imports the same format
   online; `noonien restore snapshot.json` restores a versioned snapshot.
 - **Upgrade from 1.x**: no shard move is needed; run `noonien upgrade --check`
-  then `noonien upgrade`. Deprecated flat extension names still work but new
-  clients should call the grouped tools. See [Migration](migration.md).
+  then `noonien upgrade`. Surviving deprecated flat extension names still work
+  but new clients should call the grouped tools; see [Migration](migration.md)
+  for the removed 1.x additions.
 
 ## Everyday checks
 

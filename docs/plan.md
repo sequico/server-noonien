@@ -295,10 +295,10 @@ The nine official tools are drop-in. Three extension tools carry the rest by a r
 `merge_entities`, `attach_blob`) and `noonien_decide` (`resolve_conflict`). An
 edit, a merge, a settle or a `key: value` write is a tombstone of what it replaces
 plus an add of what it becomes, so they introduce no operation type and leave the nine unchanged.
-The 1.x flat extension names stay callable as deprecated aliases (never listed in `tools/list`) and
-resolve to the grouped action with the legacy result shape. `read_graph` and `search_nodes` take
-optional paging (and a single-type filter) beside the official server's own `entityTypes` and
-`observationLimit`, all of which default to the official behaviour.
+The surviving 1.x flat extension names stay callable as deprecated aliases (never listed in
+`tools/list`) and resolve to the grouped action with the legacy result shape. `read_graph` and
+`search_nodes` take optional paging (and a single-type filter) beside the official server's own
+`entityTypes` and `observationLimit`, all of which default to the official behaviour.
 
 Two decisions shape this surface:
 
@@ -328,9 +328,10 @@ serving, official-server import, setup, export/restore/verify-backup, compact, s
 doctor/repair, forget/audit/revert, alias, quota/blob, status/upgrade/reseal and help;
 [the CLI reference](cli.md) is the complete
 list of commands, arguments and behaviour, and README carries the summary table. `nooniend` is the
-peer-to-peer replication daemon; it takes no operational arguments (`--help` and `--version` only)
-and is configured through the shared `dir` and `nodeId` settings plus the `daemon.*` settings in
-the v2 JSON settings file (v1 `NOONIEN_*`/`NOONIEND_*` variables are migration inputs only).
+peer-to-peer replication daemon; it takes no operational arguments (only the help and version forms
+`--help`/`-h`/`help` and `--version`/`-v`/`version`) and is configured through the shared `dir` and
+`nodeId` settings plus the `daemon.*` settings in the v2 JSON settings file (v1 `NOONIEN_*`/
+`NOONIEND_*` variables are migration inputs only).
 
 ## Distribution
 
@@ -352,8 +353,8 @@ the v2 JSON settings file (v1 `NOONIEN_*`/`NOONIEND_*` variables are migration i
   checkpointed reads, HLC ordering, scopes and layout, search/BM25, blobs, sealing, export/restore
   and the maintenance commands.
 - Integration tests over the real serving entry (stdio and Streamable HTTP, both protocol eras)
-  asserting the nine-tool drop-in contract, the grouped extension tools and deprecated 1.x aliases,
-  resources, progress and logging.
+  asserting the nine-tool drop-in contract, the grouped extension tools and surviving deprecated
+  1.x aliases, resources, progress and logging.
 - Conformance against pinned `@modelcontextprotocol/server-memory`; migration round-trips from an
   official `memory.jsonl`; the mixed v1/v2 mesh matrix, snapshot bootstrap, blob replication and
   fault injection; parser/route fuzzing, benchmark thresholds and the multi-process mesh smoke/soak.
@@ -400,8 +401,8 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
 - **Core CRDT and storage** — an append-only operation log, the fold and its metadata side maps,
   checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, and three
   grouped extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`, with `attach_blob` as a
-  `noonien_edit` action) plus deprecated 1.x extension aliases accepted but unlisted; optional paging
-  on the reads.
+  `noonien_edit` action) plus surviving deprecated 1.x extension aliases accepted but unlisted;
+  optional paging on the reads.
 - **Retrieval and provenance** — as-of views, entity versions, graph diffs, filtered watch, BM25
   ranking with language-neutral Unicode analysis and CJK segmentation, matched-observation results
   with `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, structured

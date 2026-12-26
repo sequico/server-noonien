@@ -1454,9 +1454,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     )
   }
 
-  // Deprecated 1.x extension names stay callable but are never listed: translate the
-  // call to the grouped tool and action, and strip the echoed action from the legacy
-  // result so a v1 client sees the exact shape it expects.
+  // Surviving deprecated 1.x extension names stay callable but are never listed:
+  // translate the call to the grouped tool and action, and strip the echoed action from
+  // the legacy result so a v1 client sees the exact shape it expects.
   server.server.use("tools/call", async (request, ctx, next) => {
     const params = request.params as { name?: unknown; arguments?: unknown } | undefined
     if (typeof params?.name !== "string") {
@@ -1627,7 +1627,7 @@ async function matchesChangesSubscription(
  */
 const INSTRUCTIONS = `Shared, conflict-free knowledge-graph memory — entities with observations and typed relations — converged across machines without a server or merge conflicts.
 
-TOOLS — 12 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Three grouped extension tools require an action field and echo it in structuredContent: noonien_find (find_nodes, expand_nodes, read_conflicts, read_history, read_changes), noonien_edit (update_entities, update_observations, update_relations, set_observations, merge_entities, attach_blob) and noonien_decide (resolve_conflict). Deprecated 1.x names stay callable but unlisted; prefer the grouped actions. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
+TOOLS — 12 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Three grouped extension tools require an action field and echo it in structuredContent: noonien_find (find_nodes, expand_nodes, read_conflicts, read_history, read_changes), noonien_edit (update_entities, update_observations, update_relations, set_observations, merge_entities, attach_blob) and noonien_decide (resolve_conflict). Deprecated 1.x names for these actions stay callable but unlisted; prefer the grouped actions. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
 
 WRITING — To change what exists do not compose delete + create: use noonien_edit actions update_entities (rename or retype), update_observations (replace content), update_relations (change type or endpoints), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first). Renames and merges record canonical aliases. update_entities, update_observations, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension write actions accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency") and batch (ordered actions in one transaction); HTTP extension write calls also accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine official tools keep their exact schemas.
 

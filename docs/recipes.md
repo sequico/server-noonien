@@ -297,9 +297,10 @@ noonien forget --status --json                         # peer acknowledgements
 
 Purge markers are contentless (salted digests) and scrub authored shards;
 `--apply` removes unreferenced blobs where local collection is allowed
-(`memory`, `s3`, or a daemon-less `file` store with `gc: true`; a daemon-owned
-directory is collected by the daemon after `blobs.graceMs`, and a daemon-less
-`file` store with `gc: false` keeps them until collection is allowed). Applying
+(`memory`, `s3`, or a daemon-less `file` store with `gc: true` and no other
+node's shard; a daemon-owned directory is collected by the daemon after
+`blobs.graceMs`, and a daemon-less `file` store with `gc: false` keeps them
+until collection is allowed). Applying
 a pending purge marker or enforced retention erases any attachment blobs the
 node still holds for the purged operations immediately when no remaining
 operation references them, regardless of that gate and grace window. Covered
@@ -409,7 +410,8 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 Read metadata with `memory://knowledge-graph?attachments=1`, bytes with
 `memory://blobs/<hash>` or `GET /blobs/<hash>` on the daemon, and manage stored
 blobs with `noonien blob get|list|gc`. `blob gc` collects unreferenced blobs after
-the grace window; on a `file` store it needs `"gc": true` in the settings file.
+the grace window; on a `file` store it needs `"gc": true` and a daemon-less
+directory with no other node's shard.
 
 ## Audit and revert
 

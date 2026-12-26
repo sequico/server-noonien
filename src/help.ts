@@ -102,9 +102,10 @@ Without --apply the command prints what it would purge and writes nothing;
 --apply writes a contentless purge.marker, scrubs the author's shards, records
 redaction proofs and a purge.ack, and removes unreferenced blobs only where
 local collection is allowed: memory and s3, or a daemon-less file store with
-gc: true. A daemon-owned directory is collected by the daemon after
-blobs.graceMs; applying a pending peer marker or enforced retention erases any
-attachment blobs it still holds for the purged operations immediately.
+gc: true and no other node's shard. A daemon-owned directory is collected by
+the daemon after blobs.graceMs; applying a pending peer marker or enforced
+retention erases any attachment blobs it still holds for the purged operations
+immediately.
 --status lists markers and per-peer acknowledgement status; deferred local blob
 collection is not a peer ack.
 Options: --apply, --dry-run, --status, --json.
@@ -351,7 +352,8 @@ Manage content-addressed binary blobs (SHA-256); attachments are created by
 the noonien_edit action attach_blob. get writes bytes to --out or prints
 base64; list prints metadata; gc collects unreferenced blobs older than the
 grace window (blobs.graceMs). On a file store, gc refuses unless gc: true in
-the settings file declares this node the sole writer.
+the settings file declares this node the sole writer of a daemon-less directory
+with no other node's shard.
 
 Examples:
   noonien blob get <hash> --out restored.png
@@ -399,7 +401,7 @@ Available MCP tools (12 listed):
     noonien_edit: update_entities, update_observations, update_relations,
                   set_observations, merge_entities, attach_blob
     noonien_decide: resolve_conflict
-  Deprecated 1.x extension names remain callable as unlisted aliases.
+  Deprecated 1.x extension names for these actions remain callable as unlisted aliases.
 Resources include memory://guide (self-contained in-band field guide with
 workflows and examples), memory://knowledge-graph, memory://changes,
 memory://health, memory://diff{?from,to},

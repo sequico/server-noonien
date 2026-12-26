@@ -1621,7 +1621,7 @@ export async function runCli(
               )
               if (!decision.allowed) {
                 throw new Error(
-                  `blob gc refuses orphan collection on a file store: ${decision.reason}`,
+                  `blob gc refuses orphan collection on a file store — ${decision.reason}`,
                 )
               }
             }

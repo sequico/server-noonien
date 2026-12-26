@@ -36,8 +36,11 @@ export interface BearerEntry {
 export interface AuthConfig {
   readonly mode: AuthMode
   readonly verifier?: OAuthTokenVerifier | undefined
-  /** Synchronous bearer check for existing session refresh on configuration reload. */
-  readonly verifySync?: ((token: string) => AuthInfo) | undefined
+  /**
+   * Synchronous re-resolution of an open legacy session's grants on configuration
+   * reload: the prior token when still valid, otherwise its subject's active tokens.
+   */
+  readonly refreshSessionAuthSync?: ((previous: AuthInfo) => AuthInfo | undefined) | undefined
   readonly scopesSupported: readonly string[]
 }
 
@@ -170,7 +173,7 @@ function readBearerSource(env: NodeJS.ProcessEnv): BearerSource {
 
 function bearerVerifier(source: BearerSource): {
   readonly verifier: OAuthTokenVerifier
-  readonly verifySync: (token: string) => AuthInfo
+  readonly refreshSessionAuthSync: (previous: AuthInfo) => AuthInfo | undefined
 } {
   let fileCache:
     | { readonly fingerprint: string; readonly entries: readonly BearerEntry[] }
@@ -223,13 +226,48 @@ function bearerVerifier(source: BearerSource): {
       },
     }
   }
+  const authForSubject = (subject: string): AuthInfo | undefined => {
+    const now = Date.now()
+    const active = entriesFor().filter(
+      (entry) =>
+        entry.subject === subject &&
+        (entry.expiresAt === undefined || Date.parse(entry.expiresAt) > now),
+    )
+    const first = active[0]
+    if (first === undefined) {
+      return undefined
+    }
+    const scopes = AUTH_SCOPES.filter((scope) =>
+      active.some((entry) => entry.scopes.includes(scope)),
+    )
+    return {
+      token: "",
+      clientId: first.id,
+      scopes,
+      expiresAt: NON_EXPIRING_SECONDS,
+      extra: { subject },
+    }
+  }
+  const refreshSessionAuthSync = (previous: AuthInfo): AuthInfo | undefined => {
+    if (previous.token !== "") {
+      try {
+        const verified = verifySync(previous.token)
+        if (subjectOf(verified) === subjectOf(previous)) {
+          return verified
+        }
+      } catch {
+        // The previous token rotated or was revoked; fall back to its subject.
+      }
+    }
+    return authForSubject(subjectOf(previous))
+  }
   return {
     verifier: {
       async verifyAccessToken(token: string): Promise<AuthInfo> {
         return verifySync(token)
       },
     },
-    verifySync,
+    refreshSessionAuthSync,
   }
 }
 
@@ -253,7 +291,7 @@ export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthCon
   return {
     mode: "bearer",
     verifier: bearer.verifier,
-    verifySync: bearer.verifySync,
+    refreshSessionAuthSync: bearer.refreshSessionAuthSync,
     scopesSupported: [...AUTH_SCOPES],
   }
 }

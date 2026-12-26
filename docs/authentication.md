@@ -103,9 +103,12 @@ the authenticated subject; stdio `clientInfo` is advisory.
 An open legacy session is bound to the authenticated subject that created it: a request authenticated
 as a different subject is refused with `403`. It refreshes its exposed tool profile and
 resource-access permission (listing, reads and subscriptions) from the current request's token on
-every request and on `SIGHUP`/`POST /admin/reload`; revoking or narrowing a token therefore applies
-to an existing session too. The server keeps at most 256 legacy sessions, evicting the oldest
-session first (its transport is closed and its subscriptions cleared).
+every request, and on `SIGHUP`/`POST /admin/reload` from its token while that token still verifies
+or otherwise from its subject's active tokens. Revoking or narrowing a token therefore applies to
+an existing session too, while rotating a subject's token keeps the session bound to that subject. A
+session whose subject has no active token left is left without scopes and subscriptions until a
+valid token for that subject authenticates again. The server keeps at most 256 legacy sessions,
+evicting the oldest session first (its transport is closed and its subscriptions cleared).
 
 ## Tool profiles
 

@@ -759,21 +759,19 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         let nextSessionAuth: AuthInfo
         if (nextAuth.mode === "off") {
           nextSessionAuth = anonymousAuthInfo()
+        } else if (nextAuth.refreshSessionAuthSync !== undefined) {
+          nextSessionAuth = nextAuth.refreshSessionAuthSync(session.authInfo) ?? {
+            ...session.authInfo,
+            scopes: [],
+          }
         } else {
-          try {
-            nextSessionAuth = nextAuth.verifySync?.(session.authInfo.token) ?? session.authInfo
-          } catch {
-            sharedSubscriptions.clearLegacy(sessionId)
-            legacySessions.delete(sessionId)
-            void session.transport.close().catch(() => undefined)
-            continue
-          }
-          if (subjectOf(nextSessionAuth) !== subjectOf(session.authInfo)) {
-            sharedSubscriptions.clearLegacy(sessionId)
-            legacySessions.delete(sessionId)
-            void session.transport.close().catch(() => undefined)
-            continue
-          }
+          nextSessionAuth = session.authInfo
+        }
+        if (subjectOf(nextSessionAuth) !== subjectOf(session.authInfo)) {
+          sharedSubscriptions.clearLegacy(sessionId)
+          legacySessions.delete(sessionId)
+          void session.transport.close().catch(() => undefined)
+          continue
         }
         refreshSessionPolicy(session, nextSessionAuth, { force: true })
         updateMemoryServerLimits(session.server, nextLimits)

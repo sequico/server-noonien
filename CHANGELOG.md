@@ -7,7 +7,7 @@ version and its date.
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 2.0.0 (2026-12-26)
 
 - **owner decision follow-ups**: a daemon serving a non-default scope refuses to start without mTLS, legacy HTTP sessions have an explicit 256-session ceiling with oldest-first eviction, lock heartbeats stay pinned to their inode with identity-checked release/steal, recreated shards continue above every prior purge-ack frontier, and the release preflight requires the changelog top heading to name the release version instead of `Unreleased`.
 - **second-pass review hardenings**: concurrent writes no longer join another turn's staged transaction, historical cuts and reverts keep transactions whole and restore logical metadata/alias/settle stamps, absent-entity restores clear hidden surviving observation slots, purge content digests cover annotation sources and settle values, seal AAD binds the scope, memory backend tokens stay monotonic across delete/recreate, lock release reports guard failure without leaking, dry-run staging writes no purge baseline ack, health reports incomplete transactions, HTTP accepts configured bodies above the SDK's 4 MiB default and applies the configured cap through both eras, reload refuses bind/TLS changes, legacy client aborts cancel in-flight calls, modern `_meta["io.noonien/session"]` applies, resource listing/subscriptions require `memory:read`, write responses are never refused after commit, batch rename projections and `relationTypes` caps are enforced, help/version skip migration, `--apply --dry-run` is refused, and the in-process client mirrors `verify-backup` failure shapes.
@@ -16,8 +16,6 @@ version and its date.
 - **v2 transactions and idempotency**: every v2 write is transactional when it produces more than one operation (single operations stay plain operations; only v1/legacy operations are untagged), with additive `tx`/`idempotency` metadata, all-or-nothing folding of incomplete transactions, `dryRun` preview and actor/scope idempotency keys on extension writes, HTTP headers and CLI flags, cross-node conflict reporting and revert integration; the nine official tools are unchanged.
 - **v2 JSON settings and seamless migration**: one `version: 2` JSON settings file is the single runtime source, v1 config/environment settings migrate automatically at every entry point with `.v1.bak` backup and mode `0600`, v1 variables are ignored afterwards with a `status`/`doctor` hint, and tool aliases remain the only compatibility aliases.
 - **v2 capability-preserving simplifications**: shared canonical JSON/hash, path-expansion and owner-only secret helpers, runtime bootstrap/maintenance/reload coordinator, unified shard decoder, file-lock primitive, layout key validator, snapshot verifier, diagnostics builder and shared HTTP response/origin helpers; sealing, TLS/mTLS/trust, bearer token files, peer discovery and the local status listener remain first-class.
-
-## 2.0.0 (2026-12-25)
 
 - **Node.js 24 or later is supported**: `engines.node >= 24`, while development, CI and the type toolchain baseline Node 26 (the active LTS) and also check Node 24.
 - **as-of reads (v2 F1)**: `memory://knowledge-graph?asOf=<ISO>` and `memory://entity/{name}/versions`, explicit `(since, until]` windows on `read_changes` and the changes resources, and a single query-aware resource dispatcher.

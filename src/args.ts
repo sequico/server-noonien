@@ -92,6 +92,6 @@ export function parseDaemonArgs(argv: readonly string[]): DaemonInvocation {
     return "version"
   }
   throw new Error(
-    `unknown argument ${JSON.stringify(arg)}; nooniend reads configuration from the environment and the config file (try \`nooniend --help\`)`,
+    `unknown argument ${JSON.stringify(arg)}; nooniend reads configuration from the v2 JSON settings file (try \`nooniend --help\`)`,
   )
 }

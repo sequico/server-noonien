@@ -876,7 +876,7 @@ async function startLocalSyncServer(
     }
   | undefined
 > {
-  if (!parseFlag(env["NOONIEND_LOCAL_STATUS"], true, "NOONIEND_LOCAL_STATUS")) {
+  if (!parseFlag(env["NOONIEND_LOCAL_STATUS"], true, "daemon.local.status")) {
     return undefined
   }
   const listen = parseLocalListen(env["NOONIEND_LOCAL_LISTEN"])

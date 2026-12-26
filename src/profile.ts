@@ -108,7 +108,7 @@ export function classificationOf(name: string): ToolClassification {
   return kind
 }
 
-/** Parse `NOONIEN_PROFILE` and `NOONIEN_TOOLS` from the environment at startup. */
+/** Parse the `profile` and `tools` settings at startup. */
 export function profileFromEnv(source: NodeJS.ProcessEnv): {
   readonly profile: ProfileName | undefined
   readonly customTools: readonly string[] | undefined

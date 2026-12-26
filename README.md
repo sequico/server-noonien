@@ -40,7 +40,7 @@ an MCP agent also gets `initialize.instructions`, the full tool/action schemas
 with descriptions and the self-contained `memory://guide` resource.
 
 - **New here?** [Getting started](docs/getting-started.md) takes one machine to a working memory and a mesh in steps.
-- **Upgrading?** [Migration](docs/migration.md) covers upgrading from 1.x and the mixed-version compatibility matrix.
+- **New to 2.0?** [What's new in 2.0](docs/whats-new-2.0.md) highlights scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption; [Migration](docs/migration.md) covers upgrading from 1.x.
 - **Using the tools?** [MCP tools and resources](docs/mcp-tools.md) documents every tool, action, resource and example.
 - **Running maintenance?** [CLI reference](docs/cli.md) covers all three commands, and [Operations](docs/operations.md) covers backups, retention and health.
 - **All documents, by audience and level:** [docs/README.md](docs/README.md).
@@ -1069,6 +1069,9 @@ detailed reference and examples; the full map by audience and reading level is
 
 **Guides and reference**
 
+- [`docs/whats-new-2.0.md`](docs/whats-new-2.0.md) — highlights of the 2.0 additions in priority
+  order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings
+  migration and adoption.
 - [`docs/getting-started.md`](docs/getting-started.md) — install, connect a client, first calls and sharing one memory.
 - [`docs/mcp-tools.md`](docs/mcp-tools.md) — every tool and grouped action, resource, protocol and HTTP-surface feature with examples.
 - [`docs/cli.md`](docs/cli.md) — the complete reference for `server-noonien`, `noonien` and `nooniend`.
@@ -1082,7 +1085,7 @@ detailed reference and examples; the full map by audience and reading level is
 - [`docs/scopes.md`](docs/scopes.md) — scopes, store layout, upgrade and encryption at rest.
 - [`docs/operations.md`](docs/operations.md) — health, metrics, mesh view, backup, retention, quotas, maintenance, audit and revert.
 - [`docs/export-format.md`](docs/export-format.md) — the versioned JSON snapshot format and digests.
-- [`docs/migration.md`](docs/migration.md) — upgrading from 1.x, extension alias mapping and the mixed-version compatibility matrix.
+- [`docs/migration.md`](docs/migration.md) — migrating from 1.x to 2.0 and the mixed-version matrix.
 
 **Design and forward-looking material**
 

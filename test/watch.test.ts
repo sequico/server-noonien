@@ -466,6 +466,42 @@ describe("filtered watch", () => {
     const operations = await handle.graph.readOperations()
     const created = operations.find((operation) => operation.type === "entity.create")
     expect(created?.session).toBe("modern-session-42")
+
+    const invalidSession = "x".repeat(300)
+    const second = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": "create_entities",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "create_entities",
+          arguments: {
+            entities: [{ name: "Grace", entityType: "person", observations: [] }],
+          },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "watch-test", version: "0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.noonien/session": invalidSession,
+          },
+        },
+      }),
+    })
+    expect(second.status).toBe(200)
+    await second.text()
+    const secondOp = (await handle.graph.readOperations()).find(
+      (operation) => operation.type === "entity.create" && operation.name === "Grace",
+    )
+    expect(secondOp?.session).not.toBe(invalidSession)
+    expect((secondOp?.session ?? "").length).toBeLessThanOrEqual(256)
   })
 
   it("cancels an in-flight legacy HTTP tool call when the client disconnects", async () => {

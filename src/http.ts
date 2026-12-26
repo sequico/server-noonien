@@ -349,13 +349,30 @@ function assertHttpBindUnchanged(
   }
 }
 
+const MAX_OPERATION_SESSION_LENGTH = 256
+
+/** Validate an optional client session hint before stamping it on operations. */
+function operationSessionId(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined
+  }
+  const trimmed = nonEmptyTrimmed(value)
+  if (
+    trimmed === undefined ||
+    trimmed.length > MAX_OPERATION_SESSION_LENGTH ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return undefined
+  }
+  return trimmed
+}
+
 async function modernSessionFromBody(request: Request): Promise<string | undefined> {
   try {
     const body = (await request.clone().json()) as {
       params?: { _meta?: Record<string, unknown> }
     }
-    const meta = body.params?._meta?.["io.noonien/session"]
-    return typeof meta === "string" ? nonEmptyTrimmed(meta) : undefined
+    return operationSessionId(body.params?._meta?.["io.noonien/session"])
   } catch {
     // The body is already consumed by classification or is not JSON.
     return undefined
@@ -682,7 +699,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   }
 
   const resolveModernSession = async (request: Request | undefined): Promise<string> => {
-    const header = nonEmptyTrimmed(request?.headers.get("x-noonien-session") ?? undefined)
+    const header = operationSessionId(request?.headers.get("x-noonien-session"))
     if (header !== undefined) {
       return header
     }
@@ -984,10 +1001,8 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
               _meta?: Record<string, unknown>
             }
           }
-          const headerSession = nonEmptyTrimmed(web.headers.get("x-noonien-session") ?? undefined)
-          const rawMetaSession = message.params?._meta?.["io.noonien/session"]
-          const metaSession =
-            typeof rawMetaSession === "string" ? nonEmptyTrimmed(rawMetaSession) : undefined
+          const headerSession = operationSessionId(web.headers.get("x-noonien-session"))
+          const metaSession = operationSessionId(message.params?._meta?.["io.noonien/session"])
           if (headerSession === undefined && metaSession !== undefined) {
             modernSessionIds.set(web, metaSession)
           }

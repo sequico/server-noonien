@@ -1119,9 +1119,7 @@ export async function runCli(
   }
   if (
     values["dry-run"] === true &&
-    !new Set(["setup", "restore", "forget", "export", "alias", "revert", "blob", "blobs"]).has(
-      command,
-    )
+    !["setup", "restore", "forget", "export", "alias", "revert", "blob", "blobs"].includes(command)
   ) {
     throw new Error(`--dry-run is not supported by ${command}`)
   }

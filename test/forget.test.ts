@@ -14,7 +14,7 @@ import {
   forgetStatusFor,
 } from "../src/forget.js"
 import { MemoryGraph } from "../src/graph/graph.js"
-import { collectPurgeState, purgeAckKey } from "../src/graph/purge.js"
+import { collectPurgeState, isOperationPurged, purgeAckKey } from "../src/graph/purge.js"
 import { healthFor } from "../src/health.js"
 import { ShardLog } from "../src/store/log.js"
 import { FileBackend } from "../src/sync/file.js"
@@ -568,6 +568,110 @@ describe("F18 verified deletion and retention", () => {
       (operation) => operation.type === "entity.create" && operation.name === "New",
     )
     expect(created?.seq).toBe(1)
+  })
+
+  it("continues sequences above an old ack frontier when an existing shard restarts lower", async () => {
+    const backend = new MemoryBackend()
+    await new ShardLog(backend, "n1").append([
+      { type: "entity.create", name: "Old", entityType: "t" },
+    ])
+    const at = "2026-01-01T00:00:00.000Z"
+    await new ShardLog(backend, "n1-daemon").append([
+      {
+        type: "purge.marker",
+        markerId: "m-stale",
+        targets: { opIds: [], digests: [] },
+        createdAt: at,
+      },
+      {
+        type: "purge.ack",
+        markerId: "m-stale",
+        ackingNode: "n1",
+        shards: { ["n1"]: 1 },
+        blobs: [],
+        at,
+        by: "n1",
+      },
+    ])
+    const restarted = new ShardLog(backend, "n1")
+    await restarted.append([{ type: "entity.create", name: "New", entityType: "t" }])
+    const ops = await restarted.read()
+    const created = ops.find(
+      (operation) => operation.type === "entity.create" && operation.name === "New",
+    )
+    const purge = collectPurgeState(ops)
+    expect(created?.seq).toBe(2)
+    expect(created === undefined || isOperationPurged(created, purge.markers, purge.acks)).toBe(
+      false,
+    )
+  })
+
+  it("continues sequences above an old ack frontier when an empty shard exists", async () => {
+    const backend = new MemoryBackend()
+    await backend.append("n1.jsonl", "")
+    const at = "2026-01-01T00:00:00.000Z"
+    await new ShardLog(backend, "n1-daemon").append([
+      {
+        type: "purge.marker",
+        markerId: "m-empty",
+        targets: { opIds: [], digests: [] },
+        createdAt: at,
+      },
+      {
+        type: "purge.ack",
+        markerId: "m-empty",
+        ackingNode: "n1",
+        shards: { ["n1"]: 0 },
+        blobs: [],
+        at,
+        by: "n1",
+      },
+    ])
+    const fresh = new ShardLog(backend, "n1")
+    await fresh.append([{ type: "entity.create", name: "New", entityType: "t" }])
+    const created = (await fresh.read()).find(
+      (operation) => operation.type === "entity.create" && operation.name === "New",
+    )
+    expect(created?.seq).toBe(1)
+  })
+
+  it("writes a baseline at the prior high-water for an existing shard missing an ack entry", async () => {
+    const backend = new MemoryBackend()
+    await new ShardLog(backend, "n1").append([
+      { type: "entity.create", name: "Old", entityType: "t" },
+    ])
+    const at = "2026-01-01T00:00:00.000Z"
+    await new ShardLog(backend, "n1-daemon").append([
+      {
+        type: "purge.marker",
+        markerId: "m-recovered",
+        targets: { opIds: [], digests: [] },
+        createdAt: at,
+      },
+      {
+        type: "purge.ack",
+        markerId: "m-recovered",
+        ackingNode: "n1",
+        shards: {},
+        blobs: [],
+        at,
+        by: "n1",
+      },
+    ])
+    const restarted = new ShardLog(backend, "n1")
+    await restarted.append([{ type: "entity.create", name: "New", entityType: "t" }])
+    const created = (await restarted.read()).find(
+      (operation) => operation.type === "entity.create" && operation.name === "New",
+    )
+    expect(created?.seq).toBe(1)
+    const daemonOps = await new ShardLog(backend, "n1-daemon").read()
+    const baseline = daemonOps.find(
+      (operation) =>
+        operation.type === "purge.ack" &&
+        operation.markerId === "m-recovered" &&
+        operation.shards["n1"] === 0,
+    )
+    expect(baseline).toBeDefined()
   })
 
   it("writes a baseline ack before creating a new authored shard after a purge ack", async () => {

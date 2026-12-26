@@ -511,6 +511,8 @@ export class ShardLog implements OperationLog {
   private merged: Operation[] | undefined
   private signature: string | undefined
   private sequence: number | undefined
+  private sequenceFloorChecked = false
+  private ackBaselineChecked = false
   private stagedTransaction:
     | {
         readonly id: string
@@ -570,6 +572,8 @@ export class ShardLog implements OperationLog {
     this.signature = undefined
     if (resetSequence) {
       this.sequence = undefined
+      this.sequenceFloorChecked = false
+      this.ackBaselineChecked = false
     }
   }
 
@@ -907,11 +911,14 @@ export class ShardLog implements OperationLog {
       this.sequence === undefined || !cacheCurrent || cached?.torn === true
         ? await this.stabilizeShardStat(before)
         : before
-    if (current === undefined) {
-      // A shard deleted and recreated must not reuse sequences an old purge ack
-      // already covers; continue above every acknowledged frontier for this shard.
+    if (!this.sequenceFloorChecked || current === undefined) {
+      // A recreated shard (missing or recovered at a lower sequence) must not reuse
+      // sequences an old purge ack already covers; continue above every acknowledged
+      // frontier for this shard.
       const floor = (await this.purgeAckFrontierForOwnShard()) + 1
       this.sequence = Math.max(this.sequence ?? 0, floor)
+      this.sequenceFloorChecked = true
+      this.ackBaselineChecked = false
     }
     this.stagedTransaction = {
       id: txId,
@@ -941,7 +948,10 @@ export class ShardLog implements OperationLog {
         ...(meta.idempotency === undefined ? {} : { idempotency: meta.idempotency }),
       }),
     )
-    await this.ensureNewShardAck(finalOps)
+    if (!this.ackBaselineChecked) {
+      await this.ensureNewShardAck(finalOps, staged.startSequence - 1)
+      this.ackBaselineChecked = true
+    }
     const text = encodeOperations(finalOps)
     try {
       await this.backend.append(this.shardName, text, staged.beforeToken)
@@ -1007,16 +1017,16 @@ export class ShardLog implements OperationLog {
   }
 
   /**
-   * F18: a node that creates a new authored shard after acking a purge marker
-   * writes a fresh purge.ack for that shard with baseline -1 before any
-   * post-ack write, so deliberate writes in the new shard survive the digest
-   * predicate while shards without an ack entry stay covered.
+   * F18: a node writing to an authored shard that has no purge-ack entry for it
+   * (a fresh shard, or one recovered after deletion) writes that baseline before
+   * the write, so deliberate writes survive the digest predicate while prior
+   * operations on the shard stay covered and shards without an entry stay covered.
    */
-  private async ensureNewShardAck(drafts: readonly OperationDraft[]): Promise<void> {
+  private async ensureNewShardAck(
+    drafts: readonly OperationDraft[],
+    baseline: number,
+  ): Promise<void> {
     if (drafts.length === 0 || this.nodeId.endsWith(DAEMON_SHARD_SUFFIX)) {
-      return
-    }
-    if ((await this.backend.stat(this.shardName)) !== undefined) {
       return
     }
     const baseNode = this.baseNodeId()
@@ -1041,7 +1051,7 @@ export class ShardLog implements OperationLog {
         type: "purge.ack" as const,
         markerId,
         ackingNode: baseNode,
-        shards: { [this.nodeId]: -1 },
+        shards: { [this.nodeId]: baseline },
         blobs: [],
         at: now,
         by: baseNode,

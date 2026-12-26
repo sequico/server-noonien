@@ -12,16 +12,19 @@
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 [![Node ≥ 24](https://img.shields.io/badge/node-%E2%89%A524-brightgreen.svg)](https://nodejs.org)
 
-**Shared, serverless, conflict-free memory for AI agents — with peer-to-peer sync.**
+**Shared agent memory with safe transactions.**
 
 `server-noonien` is a drop-in replacement for the official
 [`@modelcontextprotocol/server-memory`](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
-knowledge graph — the same entities, observations and relations — that **converges across machines**
-with no central server, no database and no merge conflicts.
+knowledge graph — the same entities, observations and relations — built multi-machine by design:
+each machine keeps its own append-only shard and the graph **converges across machines** through a
+shared folder, an S3-compatible bucket, or peer-to-peer with the bundled `nooniend` daemon, with no
+central server, no account and no merge conflicts.
 
-Its headline feature is **peer-to-peer sync**: the `nooniend` daemon replicates each node's shards
-directly to the others, so several machines share one memory with **no shared folder** — only IP
-reachability over a VPN or a LAN.
+Scopes and quotas, content-addressed attachments, history and provenance, better retrieval,
+transactional writes, verified deletion, secure Streamable HTTP with bearer auth and mTLS, one
+versioned JSON settings file and a typed client SDK make the memory safe to rely on — and
+`nooniend` replicates the shards directly over a VPN or a LAN with **no shared folder**.
 
 ## Quick start
 

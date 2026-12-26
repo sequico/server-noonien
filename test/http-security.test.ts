@@ -307,6 +307,125 @@ describe("HTTP origin checks", () => {
     expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
   })
 
+  it("applies write headers to extension write tools and their aliases", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "extension-headers-node",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const init = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "extension-headers", version: "0" },
+        },
+      }),
+    })
+    const session = init.headers.get("mcp-session-id")
+    expect(session).toBeTruthy()
+    await init.text()
+    const initialized = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session ?? "",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    })
+    expect(initialized.status).toBe(202)
+    await initialized.text()
+    const call = (body: unknown, extraHeaders: Record<string, string> = {}): Promise<Response> =>
+      fetch(`${handle.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": session ?? "",
+          ...extraHeaders,
+        },
+        body: JSON.stringify(body),
+      })
+    const seeded = await call({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "create_entities",
+        arguments: { entities: [{ name: "Ada", entityType: "person", observations: [] }] },
+      },
+    })
+    expect(seeded.status).toBe(200)
+    await seeded.text()
+    const preview = await call(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "noonien_edit",
+          arguments: {
+            action: "update_entities",
+            entities: [{ name: "Ada", newName: "Grace" }],
+          },
+        },
+      },
+      { "x-dry-run": "true" },
+    )
+    expect(preview.status).toBe(200)
+    await preview.text()
+    expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual(["Ada"])
+    const rename = {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "update_entities",
+        arguments: { entities: [{ name: "Ada", newName: "Grace" }] },
+      },
+    }
+    const first = await call(rename, { "x-idempotency-key": "alias-key" })
+    expect(first.status).toBe(200)
+    expect(await first.text()).toContain("Grace")
+    expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual([
+      "Grace",
+    ])
+    const replay = await call(rename, { "idempotency-key": "alias-key" })
+    expect(replay.status).toBe(200)
+    expect(await replay.text()).toContain("Grace")
+    const conflict = await call(
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "update_entities",
+          arguments: { entities: [{ name: "Grace", newName: "Other" }] },
+        },
+      },
+      { "idempotency-key": "alias-key" },
+    )
+    expect(conflict.status).toBe(200)
+    expect(await conflict.text()).toContain("idempotency")
+    expect((await handle.graph.readGraph()).entities.map((entity) => entity.name)).toEqual([
+      "Grace",
+    ])
+  })
+
   it("answers 400 for an invalid dry-run header and 405 for a non-GET /metrics request", async () => {
     const handle = await startHttpServer({
       env: {

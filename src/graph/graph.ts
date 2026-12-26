@@ -457,6 +457,8 @@ export interface ResolvedElement {
 
 export interface ResolveResult {
   readonly results: readonly ResolvedElement[]
+  /** True when the write only records conflict.settle metadata, without a graph operation. */
+  readonly metadataOnly?: boolean
 }
 
 /** One operation that touched an entity, as the history read reports it. */
@@ -3119,7 +3121,9 @@ export class MemoryGraph {
           ),
         )
         await this.commit(drafts)
-        return { results }
+        const metadataOnly =
+          drafts.length > 0 && drafts.every((draft) => draft.type === "conflict.settle")
+        return metadataOnly ? { results, metadataOnly: true } : { results }
       },
     )
   }

@@ -208,9 +208,13 @@ relations touching the result.
 { "name": "noonien_find", "arguments": { "action": "expand_nodes", "names": ["Ada"], "depth": 2 } }
 ~~~
 ### read_conflicts
-No inputs. Returns { conflicts: [{ element, authors: [{ node, ts, value }], operations }] }.
+No inputs. Returns { conflicts: [{ element, authors: [{ node, ts, value }], operations }],
+idempotencyConflicts?: [{ key, actor, scope, canonical: { node, txId, requestHash, opId },
+losing: [{ node, txId, requestHash, opIds }] }] }.
 Each author contributes its latest operation; an element settled by a newer
-resolve_conflict is excluded. Use noonien_decide action resolve_conflict to settle.
+resolve_conflict is excluded. idempotencyConflicts lists concurrent same-key writes
+from different nodes, with the canonical winner and the losers for revert. Use
+noonien_decide action resolve_conflict to settle.
 ### read_history
 Input: { entityNames?: string[], content?: string, key?: string, since?: ISO, until?: ISO,
 limit?: 1..500 (default 50), offset?: number, session?: string }. At least entityNames,

@@ -844,7 +844,7 @@ function registerMemoryToolDefinitions(
       annotations: annotationsUpdate,
     },
     async ({ elements }) => {
-      const { results } = await graph.resolveConflicts(elements)
+      const { results, metadataOnly } = await graph.resolveConflicts(elements)
       if (results.some((result) => result.changed)) {
         const changed = results
           .map((result, index) => ({ result, input: elements[index] }))
@@ -864,6 +864,7 @@ function registerMemoryToolDefinitions(
           relationTypes: changed.flatMap(({ input }) =>
             input?.relationType === undefined ? [] : [input.relationType],
           ),
+          ...(metadataOnly === true ? { metadataOnly: true } : {}),
         })
       }
       return jsonToolResult(results, { results })

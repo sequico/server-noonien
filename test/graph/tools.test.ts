@@ -191,6 +191,7 @@ describe("resolve_conflict", () => {
       { entityName: "Ada", content: "math", keep: true },
     ])
     expect(resolved.results[0]?.changed).toBe(true)
+    expect(resolved.metadataOnly).toBe(true)
     expect((await one.conflicts()).conflicts).toEqual([])
     expect(
       (await one.readOperations()).some((operation) => operation.type === "conflict.settle"),

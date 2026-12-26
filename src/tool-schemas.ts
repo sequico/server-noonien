@@ -435,6 +435,34 @@ export const TOOL_SCHEMAS = {
           }),
         )
         .describe("Elements written by more than one author"),
+      idempotencyConflicts: z
+        .array(
+          z.object({
+            key: z.string().describe("The shared idempotency key"),
+            actor: z.string().describe("Actor identity the key is scoped to"),
+            scope: z.string().describe("Scope the key is scoped to"),
+            canonical: z
+              .object({
+                node: z.string().describe("Node of the winning transaction"),
+                txId: z.string().describe("Winning transaction id"),
+                requestHash: z.string().describe("Request payload hash of the winner"),
+                opId: z.string().describe("First operation id of the winning transaction"),
+              })
+              .describe("The canonical record that won"),
+            losing: z
+              .array(
+                z.object({
+                  node: z.string().describe("Node of a losing transaction"),
+                  txId: z.string().describe("Losing transaction id"),
+                  requestHash: z.string().describe("Request payload hash of the loser"),
+                  opIds: z.array(z.string()).describe("Operation ids of the losing transaction"),
+                }),
+              )
+              .describe("Concurrent transactions that lost to the canonical record"),
+          }),
+        )
+        .optional()
+        .describe("Same-key concurrent writes from different nodes; absent when none"),
     }),
   },
   read_changes: {

@@ -327,7 +327,11 @@ writes `<node>-import`, so an import and a later local deletion appear as two
 authors. An element settled by a newer `resolve_conflict` `conflict.settle` is
 excluded.
 
-**Result:** `{ conflicts: [{ element, authors: [{ node, ts, value }], operations }] }`
+**Result:** `{ conflicts: [{ element, authors: [{ node, ts, value }], operations }],
+idempotencyConflicts?: [{ key, actor, scope, canonical: { node, txId, requestHash, opId },
+losing: [{ node, txId, requestHash, opIds }] }] }`. The optional `idempotencyConflicts`
+lists concurrent same-key writes from different nodes, with the canonical record that won
+and the losing records to inspect or revert.
 
 #### `read_history`
 

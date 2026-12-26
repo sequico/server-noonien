@@ -5,7 +5,10 @@
 import { readFile } from "node:fs/promises"
 import type { JSONRPCResultResponse } from "@modelcontextprotocol/server"
 import { afterEach, describe, expect, it } from "vitest"
+import { MemoryGraph } from "../src/graph/graph.js"
 import { GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI, legacyServerCount } from "../src/server.js"
+import { ShardLog } from "../src/store/log.js"
+import { MemoryBackend } from "../src/sync/memory.js"
 import type { TestClient } from "./support/rpc.js"
 import { connect, newGraph } from "./support/rpc.js"
 
@@ -188,6 +191,55 @@ describe("memory MCP server", () => {
     })
     await new Promise((resolve) => setImmediate(resolve))
     expect(client.notificationCount(updated)).toBe(2)
+  })
+
+  it("returns idempotency conflicts from read_conflicts", async () => {
+    const backend = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(backend, "n1"))
+    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    await one.createEntities([{ name: "Ada", entityType: "person", observations: [] }], {
+      idempotencyKey: "shared",
+      request: { node: "n1" },
+    })
+    await two.createEntities([{ name: "Bob", entityType: "person", observations: [] }], {
+      idempotencyKey: "shared",
+      request: { node: "n2" },
+    })
+    const client = connect(one)
+    clients.push(client)
+    await client.initialize()
+    const response = await client.callTool("noonien_find", { action: "read_conflicts" })
+    expect(response.isError).toBeUndefined()
+    expect(
+      (response.structuredContent as { idempotencyConflicts?: unknown[] }).idempotencyConflicts,
+    ).toHaveLength(1)
+  })
+
+  it("notifies changes but not the knowledge graph for a metadata-only resolve_conflict", async () => {
+    const backend = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(backend, "n1"))
+    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    await one.appendDrafts([
+      { type: "entity.create", name: "Ada", entityType: "person" },
+      { type: "observation.add", entityName: "Ada", content: "math" },
+    ])
+    await two.appendDrafts([{ type: "observation.add", entityName: "Ada", content: "math" }])
+    const client = connect(one)
+    clients.push(client)
+    await client.initialize()
+    await client.request("resources/subscribe", { uri: GRAPH_RESOURCE_URI })
+    await client.request("resources/subscribe", { uri: "memory://changes" })
+    const resolved = await client.callTool("noonien_decide", {
+      action: "resolve_conflict",
+      elements: [{ entityName: "Ada", content: "math", keep: true }],
+    })
+    expect(resolved.isError).toBeUndefined()
+    await new Promise((resolve) => setImmediate(resolve))
+    const notified = client
+      .notificationParams("notifications/resources/updated")
+      .map((params) => (params as { uri: string }).uri)
+    expect(notified).toContain("memory://changes")
+    expect(notified).not.toContain(GRAPH_RESOURCE_URI)
   })
 
   it("serves the 2026-07-28 era and notifies a subscriptions/listen subscriber", async () => {

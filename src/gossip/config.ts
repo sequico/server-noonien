@@ -166,8 +166,8 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
   // never uses — doing nothing, silently, with no watchful eye on it. Refuse instead.
   if (base.backend !== "file") {
     throw new Error(
-      `NOONIEND replicates a shard directory, but NOONIEN_BACKEND is "${base.backend}": ` +
-        "set NOONIEN_BACKEND=file (or leave it unset)",
+      `NOONIEND replicates a shard directory, but backend is "${base.backend}": ` +
+        'set backend to "file" (or leave it unset)',
     )
   }
   const { host: listenHost, port: listenPort } = parseHostPort(
@@ -176,10 +176,10 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     DEFAULT_GOSSIP_PORT,
   )
   const advertise = resolveAdvertise(env, listenHost, listenPort)
-  const suspectAfter = parseInteger(env["NOONIEND_SUSPECT_AFTER"], 3, "NOONIEND_SUSPECT_AFTER")
-  const deadAfter = parseInteger(env["NOONIEND_DEAD_AFTER"], 6, "NOONIEND_DEAD_AFTER")
+  const suspectAfter = parseInteger(env["NOONIEND_SUSPECT_AFTER"], 3, "daemon.suspectAfter")
+  const deadAfter = parseInteger(env["NOONIEND_DEAD_AFTER"], 6, "daemon.deadAfter")
   if (deadAfter < suspectAfter) {
-    throw new Error("NOONIEND_DEAD_AFTER must be >= NOONIEND_SUSPECT_AFTER")
+    throw new Error("daemon.deadAfter must be >= daemon.suspectAfter")
   }
   const hookUrl = nonEmptyTrimmed(env["NOONIEND_HOOK_URL"])
   if (hookUrl !== undefined) {
@@ -187,14 +187,14 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     try {
       parsed = new URL(hookUrl)
     } catch {
-      throw new Error(`NOONIEND_HOOK_URL is not a URL: ${hookUrl}`)
+      throw new Error(`daemon.hookUrl is not a URL: ${hookUrl}`)
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error(`NOONIEND_HOOK_URL must be http or https, not ${parsed.protocol}`)
+      throw new Error(`daemon.hookUrl must be http or https, not ${parsed.protocol}`)
     }
   }
-  const gc = parseFlag(env["NOONIEND_GC"], true, "NOONIEND_GC")
-  const fanout = parseInteger(env["NOONIEND_FANOUT"], 0, "NOONIEND_FANOUT", 0)
+  const gc = parseFlag(env["NOONIEND_GC"], true, "daemon.gc")
+  const fanout = parseInteger(env["NOONIEND_FANOUT"], 0, "daemon.fanout", 0)
   // A reachable peer the round did not sample *suspends* the collection, so a fanout cap
   // and tombstone collection cannot coexist: with fewer peers sampled than reachable,
   // some peer is unsampled every round and the collection would never run. Refuse the
@@ -203,9 +203,9 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
   // knowledge frontier is for.)
   if (gc && fanout > 0) {
     throw new Error(
-      "NOONIEND_FANOUT > 0 excludes tombstone collection: a reachable peer the round " +
-        "did not sample suspends it. Set NOONIEND_FANOUT=0, or turn collection off " +
-        "with NOONIEND_GC=false.",
+      "daemon.fanout > 0 excludes tombstone collection: a reachable peer the round " +
+        "did not sample suspends it. Set daemon.fanout to 0, or turn collection off " +
+        "with daemon.gc: false.",
     )
   }
   const scopes = parseDaemonScopes(env["NOONIEND_SCOPES"], base.scope)
@@ -214,10 +214,10 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
   const revoked = parseNodeList(env["NOONIEND_REVOKED"])
   const departed = parseNodeList(env["NOONIEND_DEPARTED"])
   if (revoked.has(base.nodeId)) {
-    throw new Error(`NOONIEND_REVOKED cannot list this node itself (${base.nodeId})`)
+    throw new Error(`daemon.revoked cannot list this node itself (${base.nodeId})`)
   }
   if (departed.has(base.nodeId)) {
-    throw new Error(`NOONIEND_DEPARTED cannot list this node itself (${base.nodeId})`)
+    throw new Error(`daemon.departed cannot list this node itself (${base.nodeId})`)
   }
   return {
     directory: base.directory,
@@ -228,34 +228,30 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
     advertise,
     staticPeers: nonEmptyTrimmed(env["NOONIEND_PEERS"]),
     dnsSrvDomain: nonEmptyTrimmed(env["NOONIEND_DNS_SRV"]),
-    tailscale: parseFlag(env["NOONIEND_TAILSCALE"], false, "NOONIEND_TAILSCALE"),
+    tailscale: parseFlag(env["NOONIEND_TAILSCALE"], false, "daemon.tailscale"),
     discoverIntervalMs: parseDiscoverInterval(env["NOONIEND_DISCOVER_INTERVAL"]),
-    intervalMs: parseSeconds(env["NOONIEND_INTERVAL"], 30, "NOONIEND_INTERVAL"),
+    intervalMs: parseSeconds(env["NOONIEND_INTERVAL"], 30, "daemon.interval"),
     suspectAfter,
     deadAfter,
-    deadRetryMs: parseSeconds(env["NOONIEND_DEAD_RETRY"], 300, "NOONIEND_DEAD_RETRY"),
-    membershipTtlMs: parseSeconds(
-      env["NOONIEND_MEMBERSHIP_TTL"],
-      604_800,
-      "NOONIEND_MEMBERSHIP_TTL",
-    ),
-    push: parseFlag(env["NOONIEND_PUSH"], true, "NOONIEND_PUSH"),
+    deadRetryMs: parseSeconds(env["NOONIEND_DEAD_RETRY"], 300, "daemon.deadRetry"),
+    membershipTtlMs: parseSeconds(env["NOONIEND_MEMBERSHIP_TTL"], 604_800, "daemon.membershipTtl"),
+    push: parseFlag(env["NOONIEND_PUSH"], true, "daemon.push"),
     revoked,
     fanout,
     digestMinShards: parseInteger(
       env["NOONIEND_DIGEST_MIN_SHARDS"],
       32,
-      "NOONIEND_DIGEST_MIN_SHARDS",
+      "daemon.digestMinShards",
       0,
     ),
-    channels: parseFlag(env["NOONIEND_CHANNELS"], false, "NOONIEND_CHANNELS"),
+    channels: parseFlag(env["NOONIEND_CHANNELS"], false, "daemon.channels"),
     relay: parseNodeList(env["NOONIEND_RELAY"]),
     gc,
     forgetAfterMs: parseWindow(env["NOONIEND_FORGET_AFTER"]),
     departed,
     hookUrl,
     tls,
-    tlsPolicy: tlsPolicyFromEnv(env, "NOONIEND_TLS"),
+    tlsPolicy: tlsPolicyFromEnv(env, "NOONIEND_TLS", "daemon.tls"),
   }
 }
 
@@ -264,7 +260,7 @@ function assertScopesUseMtls(scopes: readonly string[], tls: GossipTlsConfig | u
   if (scopes.some((scope) => scope !== "default") && tls?.requireClient !== true) {
     throw new Error(
       "a non-default daemon scope requires mTLS " +
-        "(NOONIEND_TLS_CERT, NOONIEND_TLS_KEY and NOONIEND_TLS_REQUIRE_CLIENT=true)",
+        "(daemon.tls.cert, daemon.tls.key and daemon.tls.requireClient true)",
     )
   }
 }
@@ -282,11 +278,11 @@ function parseDaemonScopes(value: string | undefined, fallback: string): readonl
     }
   }
   if (scopes.length === 0) {
-    throw new Error("NOONIEND_SCOPES must list at least one scope")
+    throw new Error("daemon.scopes must list at least one scope")
   }
   if (scopes.length > MAX_SCOPES) {
     throw new Error(
-      `NOONIEND_SCOPES lists ${scopes.length} scopes; at most ${MAX_SCOPES} are supported`,
+      `daemon.scopes lists ${scopes.length} scopes; at most ${MAX_SCOPES} are supported`,
     )
   }
   return scopes
@@ -307,13 +303,13 @@ function resolveAdvertise(env: NodeJS.ProcessEnv, listenHost: string, listenPort
     formatHostPort(wildcard ? hostname() : listenHost, listenPort)
   if (!isPeerAddress(advertise)) {
     throw new Error(
-      `NOONIEND_ADVERTISE must be a host:port address peers can dial, got ${JSON.stringify(advertise)}`,
+      `daemon.advertise must be a host:port address peers can dial, got ${JSON.stringify(advertise)}`,
     )
   }
   const advertisePort = parseHostPort(advertise, listenHost, listenPort).port
   if (advertisePort !== listenPort) {
     warn(
-      `NOONIEND_ADVERTISE port ${advertisePort} differs from the NOONIEND_LISTEN port ` +
+      `daemon.advertise port ${advertisePort} differs from the daemon.listen port ` +
         `${listenPort}: peers dial the advertised one, so keep it only behind a forward`,
     )
   }
@@ -327,17 +323,13 @@ function parseTls(env: NodeJS.ProcessEnv): GossipTlsConfig | undefined {
     return undefined
   }
   if (cert === undefined || key === undefined) {
-    throw new Error("TLS needs both NOONIEND_TLS_CERT and NOONIEND_TLS_KEY")
+    throw new Error("TLS needs both daemon.tls.cert and daemon.tls.key")
   }
   return {
     cert,
     key,
     ca: nonEmptyTrimmed(env["NOONIEND_TLS_CA"]),
-    requireClient: parseFlag(
-      env["NOONIEND_TLS_REQUIRE_CLIENT"],
-      true,
-      "NOONIEND_TLS_REQUIRE_CLIENT",
-    ),
+    requireClient: parseFlag(env["NOONIEND_TLS_REQUIRE_CLIENT"], true, "daemon.tls.requireClient"),
   }
 }
 
@@ -363,7 +355,7 @@ function parseSeconds(value: string | undefined, fallback: number, name: string)
  * above does not apply and 180 days is an ordinary value.
  */
 function parseWindow(value: string | undefined): number {
-  return parseInteger(value, DEFAULT_FORGET_AFTER, "NOONIEND_FORGET_AFTER", 0) * 1000
+  return parseInteger(value, DEFAULT_FORGET_AFTER, "daemon.forgetAfter", 0) * 1000
 }
 
 /**
@@ -372,7 +364,7 @@ function parseWindow(value: string | undefined): number {
  * timer-overflow guard above does not apply.
  */
 function parseDiscoverInterval(value: string | undefined): number {
-  return parseInteger(value, DEFAULT_DISCOVER_INTERVAL, "NOONIEND_DISCOVER_INTERVAL", 0) * 1000
+  return parseInteger(value, DEFAULT_DISCOVER_INTERVAL, "daemon.discoverInterval", 0) * 1000
 }
 
 /** A comma-separated list of node ids. */

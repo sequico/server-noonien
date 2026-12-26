@@ -82,16 +82,16 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     compactAfter: parseInteger(
       env["NOONIEN_COMPACT_AFTER"],
       DEFAULT_COMPACT_AFTER,
-      "NOONIEN_COMPACT_AFTER",
+      "compactAfter",
       0,
     ),
     compactBytes: parseInteger(
       env["NOONIEN_COMPACT_BYTES"],
       DEFAULT_COMPACT_BYTES,
-      "NOONIEN_COMPACT_BYTES",
+      "compactBytes",
       0,
     ),
-    collect: parseFlag(env["NOONIEN_GC"], false, "NOONIEN_GC"),
+    collect: parseFlag(env["NOONIEN_GC"], false, "gc"),
     keyFile,
   }
 }
@@ -257,13 +257,13 @@ function parseBackend(value: string | undefined): BackendKind {
   if (trimmed === "memory" || trimmed === "s3") {
     return trimmed
   }
-  throw new Error(`Unknown NOONIEN_BACKEND: ${value} (expected "file", "memory" or "s3")`)
+  throw new Error(`unknown backend ${JSON.stringify(value)} (expected "file", "memory" or "s3")`)
 }
 
 function parseS3Settings(env: NodeJS.ProcessEnv): S3Settings {
   const bucket = nonEmptyTrimmed(env["NOONIEN_S3_BUCKET"])
   if (bucket === undefined) {
-    throw new Error("NOONIEN_BACKEND=s3 requires NOONIEN_S3_BUCKET")
+    throw new Error('backend "s3" requires s3.bucket')
   }
   const endpoint = nonEmptyTrimmed(env["NOONIEN_S3_ENDPOINT"])
   return {
@@ -273,7 +273,7 @@ function parseS3Settings(env: NodeJS.ProcessEnv): S3Settings {
     forcePathStyle: parseFlag(
       env["NOONIEN_S3_FORCE_PATH_STYLE"],
       endpoint !== undefined,
-      "NOONIEN_S3_FORCE_PATH_STYLE",
+      "s3.forcePathStyle",
     ),
     prefix: normalizePrefix(env["NOONIEN_S3_PREFIX"]),
   }

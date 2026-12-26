@@ -49,7 +49,7 @@ describe("loadGossipConfig", () => {
   it("warns when the advertised port differs from the bound one", () => {
     expect(
       stderrOf({ NOONIEND_LISTEN: "0.0.0.0:9000", NOONIEND_ADVERTISE: "host:9001" }),
-    ).toContain("NOONIEND_ADVERTISE port 9001 differs from the NOONIEND_LISTEN port 9000")
+    ).toContain("daemon.advertise port 9001 differs from the daemon.listen port 9000")
     // The same port on two addresses is the reported support case: no warning.
     expect(stderrOf({ NOONIEND_LISTEN: "0.0.0.0:9000", NOONIEND_ADVERTISE: "host:9000" })).toBe("")
   })
@@ -59,7 +59,7 @@ describe("loadGossipConfig", () => {
     // peer address makes this node a member nowhere — a silent partition instead of a
     // startup error.
     expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "ai" })).toThrow(
-      /NOONIEND_ADVERTISE must be a host:port/,
+      /daemon\.advertise must be a host:port/,
     )
     expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "ai:0" })).toThrow(/host:port/)
     expect(() => loadGossipConfig({ NOONIEND_ADVERTISE: "http://ai:49778" })).toThrow(/host:port/)
@@ -70,7 +70,7 @@ describe("loadGossipConfig", () => {
 
   it("refuses a hook URL that is not an http(s) URL", () => {
     expect(() => loadGossipConfig({ NOONIEND_HOOK_URL: "not a url" })).toThrow(
-      "NOONIEND_HOOK_URL is not a URL",
+      "daemon.hookUrl is not a URL",
     )
     expect(() => loadGossipConfig({ NOONIEND_HOOK_URL: "ftp://example/hook" })).toThrow(
       "must be http or https",
@@ -118,7 +118,7 @@ describe("loadGossipConfig", () => {
     expect(loadGossipConfig({ NOONIEND_DISCOVER_INTERVAL: "60" }).discoverIntervalMs).toBe(60_000)
     expect(loadGossipConfig({ NOONIEND_DISCOVER_INTERVAL: "0" }).discoverIntervalMs).toBe(0)
     expect(() => loadGossipConfig({ NOONIEND_DISCOVER_INTERVAL: "-1" })).toThrow(
-      /DISCOVER_INTERVAL/,
+      /daemon\.discoverInterval/,
     )
   })
 
@@ -166,10 +166,10 @@ describe("loadGossipConfig", () => {
 
   it("refuses to revoke or depart the local node itself", () => {
     expect(() => loadGossipConfig({ NOONIEN_NODE_ID: "self", NOONIEND_REVOKED: "self" })).toThrow(
-      /REVOKED cannot list this node itself/,
+      /daemon\.revoked cannot list this node itself/,
     )
     expect(() => loadGossipConfig({ NOONIEN_NODE_ID: "self", NOONIEND_DEPARTED: "self" })).toThrow(
-      /DEPARTED cannot list this node itself/,
+      /daemon\.departed cannot list this node itself/,
     )
   })
 
@@ -179,7 +179,7 @@ describe("loadGossipConfig", () => {
         NOONIEND_SUSPECT_AFTER: "5",
         NOONIEND_DEAD_AFTER: "2",
       }),
-    ).toThrow(/DEAD_AFTER/)
+    ).toThrow(/daemon\.deadAfter/)
   })
 
   it("requires both a TLS certificate and a key", () => {
@@ -251,15 +251,15 @@ describe("loadGossipConfig", () => {
   })
 
   it("rejects a negative fanout", () => {
-    expect(() => loadGossipConfig({ NOONIEND_FANOUT: "-1" })).toThrow(/FANOUT/)
+    expect(() => loadGossipConfig({ NOONIEND_FANOUT: "-1" })).toThrow(/daemon\.fanout/)
   })
 
   it("refuses a backend that is not a directory", () => {
     // The daemon replicates a directory: with s3 (or memory) it would replicate a local
     // folder the server never uses, doing nothing and saying nothing.
-    expect(() => loadGossipConfig({ NOONIEN_BACKEND: "memory" })).toThrow(/NOONIEN_BACKEND/)
+    expect(() => loadGossipConfig({ NOONIEN_BACKEND: "memory" })).toThrow(/backend/)
     expect(() => loadGossipConfig({ NOONIEN_BACKEND: "s3", NOONIEN_S3_BUCKET: "b" })).toThrow(
-      /NOONIEN_BACKEND/,
+      /backend/,
     )
     expect(loadGossipConfig({ NOONIEN_BACKEND: "FILE" }).directory).toBeTruthy()
   })
@@ -267,7 +267,7 @@ describe("loadGossipConfig", () => {
   it("refuses a fanout cap together with tombstone collection", () => {
     // A reachable peer the round did not sample suspends the collection, so with a cap
     // the collection would never run: the combination is refused, not shipped inert.
-    expect(() => loadGossipConfig({ NOONIEND_FANOUT: "2" })).toThrow(/FANOUT/)
+    expect(() => loadGossipConfig({ NOONIEND_FANOUT: "2" })).toThrow(/daemon\.fanout/)
     expect(loadGossipConfig({ NOONIEND_FANOUT: "2", NOONIEND_GC: "false" }).fanout).toBe(2)
     // Collection alone is fine, and that is the default.
     expect(loadGossipConfig({}).gc).toBe(true)

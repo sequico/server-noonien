@@ -118,17 +118,17 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
   if (rawProfile === undefined) {
     return { profile: undefined, customTools: undefined }
   }
-  const profile = parseProfileName(rawProfile, `NOONIEN_PROFILE ${JSON.stringify(rawProfile)}`)
+  const profile = parseProfileName(rawProfile, `profile ${JSON.stringify(rawProfile)}`)
   if (profile === "custom") {
     const rawTools = nonEmptyTrimmed(env["NOONIEN_TOOLS"])
     if (rawTools === undefined) {
-      throw new Error("NOONIEN_PROFILE=custom requires NOONIEN_TOOLS as a comma-separated list")
+      throw new Error("profile=custom requires tools as a comma-separated list")
     }
     const tools = parseCommaList(rawTools).map((name) => canonicalToolName(name))
     if (tools.length === 0) {
-      throw new Error("NOONIEN_PROFILE=custom requires NOONIEN_TOOLS to name at least one tool")
+      throw new Error("profile=custom requires tools to name at least one tool")
     }
-    assertKnownTools(tools, "NOONIEN_TOOLS")
+    assertKnownTools(tools, "tools")
     return { profile, customTools: tools }
   }
   return { profile, customTools: undefined }

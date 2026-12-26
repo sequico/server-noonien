@@ -163,19 +163,20 @@ export async function bootstrapRuntime(
       const nextSettings = loadSettingsSnapshot(sourceEnv)
       const nextEnv = nextSettings.env as NodeJS.ProcessEnv
       const nextConfig = loadConfig(nextEnv)
-      const changed = (
-        [
-          "backend",
-          "directory",
-          "nodeId",
-          "scope",
-          "s3",
-          "compactAfter",
-          "compactBytes",
-          "collect",
-          "keyFile",
-        ] as const
-      ).filter((field) => JSON.stringify(config[field]) !== JSON.stringify(nextConfig[field]))
+      const restartOnly = [
+        ["backend", "backend"],
+        ["directory", "dir"],
+        ["nodeId", "nodeId"],
+        ["scope", "scope"],
+        ["s3", "s3"],
+        ["compactAfter", "compactAfter"],
+        ["compactBytes", "compactBytes"],
+        ["collect", "gc"],
+        ["keyFile", "keyFile"],
+      ] as const
+      const changed = restartOnly
+        .filter(([field]) => JSON.stringify(config[field]) !== JSON.stringify(nextConfig[field]))
+        .map(([, name]) => name)
       if (changed.length > 0) {
         throw new Error(
           `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,

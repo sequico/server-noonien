@@ -223,14 +223,14 @@ export async function startGossip(
   }
   if (config.tls !== undefined && !config.tls.requireClient) {
     log(
-      "NOONIEND_TLS_REQUIRE_CLIENT=false: TLS encrypts but does not authenticate — any client " +
-        "can push any node's shard, and NOONIEND_REVOKED / NOONIEND_DEPARTED cannot take effect",
+      "daemon.tls.requireClient false: TLS encrypts but does not authenticate — any client " +
+        "can push any node's shard, and daemon.revoked / daemon.departed cannot take effect",
     )
   }
   if ((config.revoked.size > 0 || config.departed.size > 0) && config.tls?.requireClient !== true) {
     log(
-      "NOONIEND_REVOKED / NOONIEND_DEPARTED have no effect without mTLS: a peer has no " +
-        "identity to refuse without a client certificate (set NOONIEND_TLS_CERT/KEY/CA)",
+      "daemon.revoked / daemon.departed have no effect without mTLS: a peer has no " +
+        "identity to refuse without a client certificate (set daemon.tls.cert/key/ca)",
     )
   }
   if (tls !== undefined) {
@@ -847,18 +847,16 @@ function parseLocalListen(raw: string | undefined): {
   }
   const index = value.lastIndexOf(":")
   if (index <= 0) {
-    throw new Error(`NOONIEND_LOCAL_LISTEN must be host:port, got ${JSON.stringify(value)}`)
+    throw new Error(`daemon.local.listen must be host:port, got ${JSON.stringify(value)}`)
   }
   const host = value.slice(0, index).replace(/^\[|\]$/g, "")
   const rawPort = value.slice(index + 1)
   const port = Number(rawPort)
   if (!/^\d+$/.test(rawPort) || !Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`NOONIEND_LOCAL_LISTEN has an invalid port in ${JSON.stringify(value)}`)
+    throw new Error(`daemon.local.listen has an invalid port in ${JSON.stringify(value)}`)
   }
   if (!isLoopbackHost(host)) {
-    throw new Error(
-      `NOONIEND_LOCAL_LISTEN must bind a loopback address, not ${JSON.stringify(host)}`,
-    )
+    throw new Error(`daemon.local.listen must bind a loopback address, not ${JSON.stringify(host)}`)
   }
   return { host, port }
 }

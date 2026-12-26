@@ -117,7 +117,7 @@ describe("structured configuration file", () => {
     const previousHome = process.env["HOME"]
     process.env["HOME"] = home
     try {
-      expect(() => validateProfileOptions("custom", undefined)).toThrow(/NOONIEN_TOOLS/)
+      expect(() => validateProfileOptions("custom", undefined)).toThrow(/requires tools/)
       expect(validateProfileOptions("read-only", undefined)).toEqual({
         profile: "read-only",
         customTools: undefined,

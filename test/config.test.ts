@@ -43,7 +43,7 @@ describe("loadConfig", () => {
   })
 
   it("rejects an unknown backend", () => {
-    expect(() => loadConfig({ NOONIEN_BACKEND: "dropbox" })).toThrow(/Unknown NOONIEN_BACKEND/)
+    expect(() => loadConfig({ NOONIEN_BACKEND: "dropbox" })).toThrow(/unknown backend/)
   })
 
   it("accepts a backend name in any case", () => {
@@ -53,7 +53,7 @@ describe("loadConfig", () => {
   })
 
   it("requires a bucket for the s3 backend and normalizes the prefix", () => {
-    expect(() => loadConfig({ NOONIEN_BACKEND: "s3" })).toThrow(/NOONIEN_S3_BUCKET/)
+    expect(() => loadConfig({ NOONIEN_BACKEND: "s3" })).toThrow(/s3\.bucket/)
     expect(
       loadConfig({
         NOONIEN_BACKEND: "s3",
@@ -93,7 +93,7 @@ describe("loadConfig", () => {
     expect(loadConfig({}).compactAfter).toBe(1000)
     expect(loadConfig({ NOONIEN_COMPACT_AFTER: "0" }).compactAfter).toBe(0)
     expect(loadConfig({ NOONIEN_COMPACT_AFTER: "50" }).compactAfter).toBe(50)
-    expect(() => loadConfig({ NOONIEN_COMPACT_AFTER: "-1" })).toThrow(/NOONIEN_COMPACT_AFTER/)
+    expect(() => loadConfig({ NOONIEN_COMPACT_AFTER: "-1" })).toThrow(/compactAfter/)
   })
 })
 

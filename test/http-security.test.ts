@@ -43,7 +43,10 @@ describe("HTTP origin checks", () => {
   })
 
   it("rejects invalid boolean values for HTTP flags", async () => {
-    for (const name of ["NOONIEN_HTTP_ALLOW_INSECURE", "NOONIEN_HTTP_BEHIND_PROXY"]) {
+    for (const [name, field] of [
+      ["NOONIEN_HTTP_ALLOW_INSECURE", "http.allowInsecure"],
+      ["NOONIEN_HTTP_BEHIND_PROXY", "http.behindProxy"],
+    ] as const) {
       await expect(
         startHttpServer({
           env: {
@@ -55,7 +58,7 @@ describe("HTTP origin checks", () => {
           host: "127.0.0.1",
           port: 0,
         }),
-      ).rejects.toThrow(`Invalid boolean for ${name}`)
+      ).rejects.toThrow(`Invalid boolean for ${field}`)
     }
   })
 
@@ -111,7 +114,7 @@ describe("HTTP origin checks", () => {
           host: "127.0.0.1",
           port: 0,
         }),
-      ).rejects.toThrow(/NOONIEN_HTTP_ALLOWED_ORIGINS has an invalid origin/)
+      ).rejects.toThrow(/http\.allowedOrigins has an invalid origin/)
     }
     const handle = await startHttpServer({
       env: {

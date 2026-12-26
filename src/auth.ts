@@ -80,22 +80,22 @@ function parseBearerFile(path: string): BearerEntry[] {
   let raw: string
   try {
     raw = readSecretFile(path, process.env, {
-      label: "NOONIEN_AUTH_TOKENS_FILE",
+      label: "auth.tokensFile",
       fileMode: "ownerOnly",
     }).toString("utf8")
   } catch (error) {
     if (error instanceof Error && error.message.includes("must be mode 0600")) {
       throw new Error(
-        `NOONIEN_AUTH_TOKENS_FILE ${path} must be mode 0600 (group/other permissions are refused)`,
+        `auth.tokensFile ${path} must be mode 0600 (group/other permissions are refused)`,
       )
     }
-    throw new Error(`cannot read NOONIEN_AUTH_TOKENS_FILE ${path}: ${describe(error)}`)
+    throw new Error(`cannot read auth.tokensFile ${path}: ${describe(error)}`)
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (error) {
-    throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path} is not valid JSON: ${describe(error)}`)
+    throw new Error(`auth.tokensFile ${path} is not valid JSON: ${describe(error)}`)
   }
   const list = Array.isArray(parsed)
     ? parsed
@@ -103,12 +103,12 @@ function parseBearerFile(path: string): BearerEntry[] {
       ? parsed["tokens"]
       : undefined
   if (list === undefined) {
-    throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path} must contain an array of token entries`)
+    throw new Error(`auth.tokensFile ${path} must contain an array of token entries`)
   }
   const entries: BearerEntry[] = []
   for (const value of list) {
     if (!isRecord(value)) {
-      throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path}: each token entry must be an object`)
+      throw new Error(`auth.tokensFile ${path}: each token entry must be an object`)
     }
     const entry = value
     const id = entry["id"]
@@ -117,16 +117,16 @@ function parseBearerFile(path: string): BearerEntry[] {
     const scopes = entry["scopes"]
     const expiresAt = entry["expiresAt"]
     if (typeof id !== "string" || id === "") {
-      throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path}: id must be a non-empty string`)
+      throw new Error(`auth.tokensFile ${path}: id must be a non-empty string`)
     }
     if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/i.test(tokenHash)) {
-      throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path}: tokenHash must be a SHA-256 hex digest`)
+      throw new Error(`auth.tokensFile ${path}: tokenHash must be a SHA-256 hex digest`)
     }
     if (typeof subject !== "string" || subject === "") {
-      throw new Error(`NOONIEN_AUTH_TOKENS_FILE ${path}: subject must be a non-empty string`)
+      throw new Error(`auth.tokensFile ${path}: subject must be a non-empty string`)
     }
-    const validatedScopes = validateScopes(scopes, `NOONIEN_AUTH_TOKENS_FILE ${path}`)
-    const validatedExpiry = validateExpiryValue(expiresAt, `NOONIEN_AUTH_TOKENS_FILE ${path}`)
+    const validatedScopes = validateScopes(scopes, `auth.tokensFile ${path}`)
+    const validatedExpiry = validateExpiryValue(expiresAt, `auth.tokensFile ${path}`)
     entries.push({
       id,
       tokenHash: tokenHash.toLowerCase(),
@@ -151,7 +151,7 @@ function readBearerSource(env: NodeJS.ProcessEnv): BearerSource {
     // refreshes it on later requests when its stat fingerprint changes.
     parseBearerFile(filePath)
   }
-  const single = resolveConfiguredSecret(env["NOONIEN_AUTH_TOKEN"], env, "NOONIEN_AUTH_TOKEN")
+  const single = resolveConfiguredSecret(env["NOONIEN_AUTH_TOKEN"], env, "auth.token")
   if (single === undefined) {
     return filePath === undefined ? {} : { filePath }
   }
@@ -230,7 +230,7 @@ export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthCon
   const rawMode = nonEmptyTrimmed(env["NOONIEN_AUTH"])?.toLowerCase() ?? "off"
   if (rawMode !== "off" && rawMode !== "bearer") {
     throw new Error(
-      `unknown NOONIEN_AUTH ${JSON.stringify(env["NOONIEN_AUTH"])}: expected off or bearer`,
+      `unknown auth.mode ${JSON.stringify(env["NOONIEN_AUTH"])}: expected off or bearer`,
     )
   }
   if (rawMode === "off") {
@@ -238,7 +238,7 @@ export function loadAuthConfig(source: NodeJS.ProcessEnv = process.env): AuthCon
   }
   const bearerSource = readBearerSource(env)
   if (bearerSource.single === undefined && bearerSource.filePath === undefined) {
-    throw new Error("NOONIEN_AUTH=bearer requires NOONIEN_AUTH_TOKEN or NOONIEN_AUTH_TOKENS_FILE")
+    throw new Error("auth.mode=bearer requires auth.token or auth.tokensFile")
   }
   return {
     mode: "bearer",

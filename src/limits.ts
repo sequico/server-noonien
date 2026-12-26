@@ -55,58 +55,47 @@ export function serverLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): Se
   const env = effectiveEnv(source)
   const hygieneRaw = nonEmptyTrimmed(env["NOONIEN_HYGIENE"])
   if (hygieneRaw !== undefined && hygieneRaw !== "strict" && hygieneRaw !== "permissive") {
-    throw new Error(
-      `NOONIEN_HYGIENE must be strict or permissive, got ${JSON.stringify(hygieneRaw)}`,
-    )
+    throw new Error(`hygiene must be strict or permissive, got ${JSON.stringify(hygieneRaw)}`)
   }
   return {
     maxPayloadBytes: parseInteger(
       env["NOONIEN_LIMIT_PAYLOAD_BYTES"],
       4 * 1024 * 1024,
-      "NOONIEN_LIMIT_PAYLOAD_BYTES",
+      "limits.payloadBytes",
     ),
-    maxBatchEntries: parseInteger(env["NOONIEN_LIMIT_BATCH"], 10_000, "NOONIEN_LIMIT_BATCH"),
+    maxBatchEntries: parseInteger(env["NOONIEN_LIMIT_BATCH"], 10_000, "limits.batch"),
     maxObservationLength: parseInteger(
       env["NOONIEN_LIMIT_OBSERVATION"],
       1_000_000,
-      "NOONIEN_LIMIT_OBSERVATION",
+      "limits.observation",
     ),
-    maxEntities: parseInteger(
-      env["NOONIEN_LIMIT_ENTITIES"],
-      1_000_000,
-      "NOONIEN_LIMIT_ENTITIES",
-      0,
-    ),
+    maxEntities: parseInteger(env["NOONIEN_LIMIT_ENTITIES"], 1_000_000, "limits.entities", 0),
     maxObservations: parseInteger(
       env["NOONIEN_LIMIT_OBSERVATIONS"],
       10_000_000,
-      "NOONIEN_LIMIT_OBSERVATIONS",
+      "limits.observations",
       0,
     ),
     maxResponseBytes: parseInteger(
       env["NOONIEN_LIMIT_RESPONSE_BYTES"],
       16 * 1024 * 1024,
-      "NOONIEN_LIMIT_RESPONSE_BYTES",
+      "limits.responseBytes",
     ),
     maxToolInputElements: parseInteger(
       env["NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS"],
       100_000,
-      "NOONIEN_LIMIT_TOOL_INPUT_ELEMENTS",
+      "limits.toolInputElements",
     ),
     maxCallsPerSecond: parseInteger(
       env["NOONIEN_LIMIT_CALLS_PER_SECOND"],
       1000,
-      "NOONIEN_LIMIT_CALLS_PER_SECOND",
+      "limits.callsPerSecond",
     ),
-    maxConcurrentCalls: parseInteger(
-      env["NOONIEN_LIMIT_CONCURRENT"],
-      64,
-      "NOONIEN_LIMIT_CONCURRENT",
-    ),
+    maxConcurrentCalls: parseInteger(env["NOONIEN_LIMIT_CONCURRENT"], 64, "limits.concurrent"),
     requestTimeoutMs: parseInteger(
       env["NOONIEN_REQUEST_TIMEOUT_MS"],
       120_000,
-      "NOONIEN_REQUEST_TIMEOUT_MS",
+      "limits.requestTimeoutMs",
     ),
     hygiene: hygieneRaw === "strict" ? "strict" : "permissive",
   }

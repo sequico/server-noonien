@@ -45,22 +45,20 @@ export function blobLimitsFromEnv(source: NodeJS.ProcessEnv = process.env): Blob
   const rawMax = nonEmptyTrimmed(env["NOONIEN_BLOB_MAX_BYTES"])
   const maxBytes = rawMax === undefined ? DEFAULT_BLOB_MAX_BYTES : Number(rawMax)
   if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
-    throw new Error(
-      `NOONIEN_BLOB_MAX_BYTES must be a positive byte count, got ${JSON.stringify(rawMax)}`,
-    )
+    throw new Error(`blobs.maxBytes must be a positive byte count, got ${JSON.stringify(rawMax)}`)
   }
   const allowed = nonEmptyTrimmed(env["NOONIEN_BLOB_MIME"])
   let allowedMime: string[] | undefined
   if (allowed !== undefined) {
     allowedMime = parseCommaList(allowed)
     if (allowedMime.length === 0) {
-      throw new Error("NOONIEN_BLOB_MIME must name at least one MIME type")
+      throw new Error("blobs.mime must name at least one MIME type")
     }
   }
   const rawGrace = nonEmptyTrimmed(env["NOONIEN_BLOB_GRACE"])
   const graceMs = rawGrace === undefined ? DEFAULT_BLOB_GRACE_MS : Number(rawGrace)
   if (!Number.isInteger(graceMs) || graceMs < 0) {
-    throw new Error(`NOONIEN_BLOB_GRACE must be a non-negative millisecond count`)
+    throw new Error(`blobs.graceMs must be a non-negative millisecond count`)
   }
   return {
     maxBytes,

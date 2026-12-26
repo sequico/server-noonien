@@ -13,7 +13,7 @@ const home = mkdtempSync(join(tmpdir(), "noonien-test-home-"))
 mkdirSync(join(home, ".config"), { recursive: true })
 mkdirSync(join(home, "run"), { recursive: true })
 for (const key of Object.keys(process.env)) {
-  if (isSettingEnvName(key)) {
+  if (key === "NOONIEN_CONFIG_FILE" || isSettingEnvName(key)) {
     delete process.env[key]
   }
 }

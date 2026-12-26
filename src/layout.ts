@@ -24,7 +24,7 @@ export function parseScopeName(value: string | undefined): string {
   }
   if (!isSafeNodeId(trimmed)) {
     throw new Error(
-      `NOONIEN_SCOPE must be a safe scope name (letters, digits, dot, underscore, hyphen; ` +
+      `scope must be a safe scope name (letters, digits, dot, underscore, hyphen; ` +
         `at most 128 characters), got ${JSON.stringify(value)}`,
     )
   }

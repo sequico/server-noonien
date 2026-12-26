@@ -59,7 +59,7 @@ describe("F5 scopes", () => {
   it("validates scope names and owns every one-off suffix", () => {
     expect(parseScopeName(undefined)).toBe("default")
     expect(parseScopeName(" project-a ")).toBe("project-a")
-    expect(() => parseScopeName("../escape")).toThrow(/NOONIEN_SCOPE/)
+    expect(() => parseScopeName("../escape")).toThrow(/scope must be a safe scope name/)
     expect(parseScopeName("default")).toBe("default")
     expect(stateKey("n1", "checkpoint.json")).toBe("state/n1/checkpoint.json")
     expect(ownShardNodes("n1")).toEqual(["n1", "n1-import", "n1-restore", "n1-daemon"])

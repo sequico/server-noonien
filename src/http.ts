@@ -120,9 +120,7 @@ function parseAllowedOrigins(env: NodeJS.ProcessEnv): Set<string> {
       try {
         url = new URL(entry)
       } catch {
-        throw new Error(
-          `NOONIEN_HTTP_ALLOWED_ORIGINS has an invalid origin ${JSON.stringify(entry)}`,
-        )
+        throw new Error(`http.allowedOrigins has an invalid origin ${JSON.stringify(entry)}`)
       }
       if (
         (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -133,9 +131,7 @@ function parseAllowedOrigins(env: NodeJS.ProcessEnv): Set<string> {
         url.hash !== "" ||
         url.hostname.includes("*")
       ) {
-        throw new Error(
-          `NOONIEN_HTTP_ALLOWED_ORIGINS has an invalid origin ${JSON.stringify(entry)}`,
-        )
+        throw new Error(`http.allowedOrigins has an invalid origin ${JSON.stringify(entry)}`)
       }
       return url.origin
     }),
@@ -157,11 +153,7 @@ function assertHttpExposure(
   env: NodeJS.ProcessEnv,
   reload = false,
 ): void {
-  const allowInsecure = parseFlag(
-    env["NOONIEN_HTTP_ALLOW_INSECURE"],
-    false,
-    "NOONIEN_HTTP_ALLOW_INSECURE",
-  )
+  const allowInsecure = parseFlag(env["NOONIEN_HTTP_ALLOW_INSECURE"], false, "http.allowInsecure")
   if (isLoopbackHost(host)) {
     return
   }
@@ -171,15 +163,15 @@ function assertHttpExposure(
     }
     throw new Error(
       reload
-        ? "refusing to reload auth mode off on a non-loopback host without NOONIEN_HTTP_ALLOW_INSECURE=true"
+        ? "refusing to reload auth.mode off on a non-loopback host without http.allowInsecure: true"
         : `refusing to bind HTTP to non-loopback host ${host} without authentication; ` +
-            "set NOONIEN_AUTH or NOONIEN_HTTP_ALLOW_INSECURE=true",
+            "set auth.mode or http.allowInsecure: true",
     )
   }
   if (tls === undefined && !behindProxy) {
     throw new Error(
       `refusing to serve authenticated HTTP (auth=${authMode}) to non-loopback host ${host} ` +
-        "over plain HTTP; configure HTTP TLS or set NOONIEN_HTTP_BEHIND_PROXY=true behind a trusted TLS-terminating proxy",
+        "over plain HTTP; configure http.tls or set http.behindProxy: true behind a trusted TLS-terminating proxy",
     )
   }
 }
@@ -237,7 +229,7 @@ async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["t
     return undefined
   }
   if (certPath === undefined || keyPath === undefined) {
-    throw new Error("NOONIEN_HTTP_TLS_CERT and NOONIEN_HTTP_TLS_KEY must both be set")
+    throw new Error("http.tls.cert and http.tls.key must both be set")
   }
   const caPath = nonEmptyTrimmed(env["NOONIEN_HTTP_TLS_CA"])
   const credentials = await loadTlsCredentials(
@@ -248,7 +240,7 @@ async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["t
     },
     env,
   )
-  const policy = tlsPolicyFromEnv(env, "NOONIEN_HTTP_TLS")
+  const policy = tlsPolicyFromEnv(env, "NOONIEN_HTTP_TLS", "http.tls")
   return {
     ...credentials,
     minVersion: policy.minVersion,
@@ -334,9 +326,7 @@ function assertHttpBindUnchanged(
     const rawNextPort = nonEmptyTrimmed(nextEnv["NOONIEN_HTTP_PORT"])
     const nextPort = rawNextPort === undefined ? HTTP_DEFAULT_PORT : Number(rawNextPort)
     if (!Number.isInteger(nextPort) || nextPort < 0 || nextPort > 65535) {
-      throw new Error(
-        `NOONIEN_HTTP_PORT must be a port number, got ${nextEnv["NOONIEN_HTTP_PORT"]}`,
-      )
+      throw new Error(`http.port must be a port number, got ${nextEnv["NOONIEN_HTTP_PORT"]}`)
     }
     if (nextPort !== initial.port) {
       changed.push("http.port")
@@ -594,7 +584,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   const rawPort = nonEmptyTrimmed(env["NOONIEN_HTTP_PORT"])
   const port = options.port ?? (rawPort === undefined ? HTTP_DEFAULT_PORT : Number(rawPort))
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`NOONIEN_HTTP_PORT must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
+    throw new Error(`http.port must be a port number, got ${env["NOONIEN_HTTP_PORT"]}`)
   }
   const initialBind = {
     host,
@@ -602,11 +592,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     tls: options.tls === undefined ? tlsBindSignature(env) : undefined,
   }
   const tls = options.tls ?? (await loadHttpTls(env))
-  const envBehindProxy = parseFlag(
-    env["NOONIEN_HTTP_BEHIND_PROXY"],
-    false,
-    "NOONIEN_HTTP_BEHIND_PROXY",
-  )
+  const envBehindProxy = parseFlag(env["NOONIEN_HTTP_BEHIND_PROXY"], false, "http.behindProxy")
   let behindProxy = options.behindProxy === true || envBehindProxy
   let authConfig = options.auth ?? loadAuthConfig(env)
   let profileState = profileFromEnv(env)
@@ -788,7 +774,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       const nextEnvBehindProxy = parseFlag(
         nextEnv["NOONIEN_HTTP_BEHIND_PROXY"],
         false,
-        "NOONIEN_HTTP_BEHIND_PROXY",
+        "http.behindProxy",
       )
       const nextBehindProxy = options.behindProxy === true || nextEnvBehindProxy
       assertHttpExposure(host, nextAuth.mode, tls, nextBehindProxy, nextEnv, true)

@@ -19,14 +19,16 @@ export interface TlsPolicy {
 export function tlsPolicyFromEnv(
   source: NodeJS.ProcessEnv = process.env,
   prefix = "NOONIEND_TLS",
+  fieldPrefix?: string,
 ): TlsPolicy {
   const env = effectiveEnv(source)
+  const versionField =
+    fieldPrefix === undefined ? `${prefix}_MIN_VERSION` : `${fieldPrefix}.minVersion`
+  const cipherField = fieldPrefix === undefined ? `${prefix}_CIPHERS` : `${fieldPrefix}.ciphers`
   const rawVersion = nonEmptyTrimmed(env[`${prefix}_MIN_VERSION`])
   const minVersion: TlsVersion = rawVersion === undefined ? "TLSv1.2" : (rawVersion as TlsVersion)
   if (minVersion !== "TLSv1.2" && minVersion !== "TLSv1.3") {
-    throw new Error(
-      `${prefix}_MIN_VERSION must be TLSv1.2 or TLSv1.3, got ${JSON.stringify(rawVersion)}`,
-    )
+    throw new Error(`${versionField} must be TLSv1.2 or TLSv1.3, got ${JSON.stringify(rawVersion)}`)
   }
   const rawCiphers = nonEmptyTrimmed(env[`${prefix}_CIPHERS`])
   if (rawCiphers === undefined) {
@@ -38,11 +40,11 @@ export function tlsPolicyFromEnv(
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "")
   if (ciphers.length === 0) {
-    throw new Error(`${prefix}_CIPHERS must name at least one supported cipher`)
+    throw new Error(`${cipherField} must name at least one supported cipher`)
   }
   for (const cipher of ciphers) {
     if (!available.has(cipher.toUpperCase())) {
-      throw new Error(`${prefix}_CIPHERS contains unsupported cipher ${JSON.stringify(cipher)}`)
+      throw new Error(`${cipherField} contains unsupported cipher ${JSON.stringify(cipher)}`)
     }
   }
   return { minVersion, ciphers: ciphers.join(":") }

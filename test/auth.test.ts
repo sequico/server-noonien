@@ -96,7 +96,7 @@ describe("HTTP authentication modes", () => {
       /Invalid bearer token/,
     )
     expect(() => loadAuthConfig({ NOONIEN_AUTH: "bearer" })).toThrow(
-      /requires NOONIEN_AUTH_TOKEN or NOONIEN_AUTH_TOKENS_FILE/,
+      /requires auth\.token or auth\.tokensFile/,
     )
     expect(() => loadAuthConfig({ NOONIEN_AUTH: "oauth" })).toThrow(/expected off or bearer/)
   })

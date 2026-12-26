@@ -92,9 +92,11 @@ describe("explicit configuration reload", () => {
     )
     const refused = await fetch(`${handle.url}/admin/reload`, { method: "POST" })
     expect(refused.status).toBe(400)
-    expect(((await refused.json()) as { error: string }).error).toContain("NOONIEN_PROFILE")
+    expect(((await refused.json()) as { error: string }).error).toContain(
+      'unknown profile "not-a-profile"',
+    )
     expect(effectiveEnv(handle.graph.env)["NOONIEN_HYGIENE"]).toBeUndefined()
-    expect(() => handle.reload()).toThrow(/NOONIEN_PROFILE/)
+    expect(() => handle.reload()).toThrow(/unknown profile/)
   })
 
   it("refuses an idempotent replay of a tool disabled by a profile reload", async () => {
@@ -200,6 +202,12 @@ describe("explicit configuration reload", () => {
     expect(() => handle.reload()).toThrow(/http\.port, http\.tls/)
     await writeFile(file, JSON.stringify({ ...base, http: { host: "0.0.0.0", port: 0 } }), "utf8")
     expect(() => handle.reload()).toThrow(/http\.host/)
+    await writeFile(
+      file,
+      JSON.stringify({ ...base, compactAfter: 1, compactBytes: 2, gc: true }),
+      "utf8",
+    )
+    expect(() => handle.reload()).toThrow(/compactAfter, compactBytes, gc/)
   })
 
   it("releases the store lock when graph construction fails", async () => {
@@ -270,7 +278,7 @@ describe("explicit configuration reload", () => {
         host: "127.0.0.1",
         port: 0,
       }),
-    ).rejects.toThrow(/NOONIEN_LIMIT_BATCH/)
+    ).rejects.toThrow(/limits\.batch/)
     const lock = await acquireStoreLock(directory, "exclusive", { waitMs: 0 })
     await lock.release()
   })

@@ -31,6 +31,6 @@ export function readKeyringSecret(name: string, source: NodeJS.ProcessEnv = proc
     // `secret-tool` absent or the entry missing: fall through to the named error.
   }
   throw new Error(
-    `keyring entry ${JSON.stringify(name)} is unavailable: set NOONIEN_KEYRING_<name> or store it in the OS keyring (secret-tool store --label=noonien service noonien account ${name})`,
+    `keyring entry ${JSON.stringify(name)} is unavailable: set keyring.${name} in the settings file or store it in the OS keyring (secret-tool store --label=noonien service noonien account ${name})`,
   )
 }

@@ -240,7 +240,7 @@ function mergeUnique(byId: Map<string, Operation>, name: string, op: Operation):
   if (encodeOperation(existing) !== encodeOperation(op)) {
     throw new Error(
       `Conflicting operations share id ${op.id}: two writers used the shard ` +
-        `"${name}". Give each a unique NOONIEN_NODE_ID.`,
+        `"${name}". Give each a unique nodeId.`,
     )
   }
 }

@@ -211,9 +211,7 @@ export function shardChanged(name: string): ShardChangedError {
 
 /** The error a backend raises when concurrent appends exhaust the retry budget. */
 export function shardContended(name: string): Error {
-  return new Error(
-    `Shard ${name} is being written concurrently: give each writer a unique NOONIEN_NODE_ID.`,
-  )
+  return new Error(`Shard ${name} is being written concurrently: give each writer a unique nodeId.`)
 }
 
 /**

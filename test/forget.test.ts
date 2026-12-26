@@ -7,13 +7,13 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { createImportGraph, createMemoryGraph } from "../src/config.js"
 import { readAllExportMarkers, writeExportMarker } from "../src/export-store.js"
-import { decodeOperations } from "../src/graph/codec.js"
 import {
   applyForget,
   applyPendingPurgeMarkers,
   enforceRetentionForGraph,
   forgetStatusFor,
 } from "../src/forget.js"
+import { decodeOperations } from "../src/graph/codec.js"
 import { MemoryGraph } from "../src/graph/graph.js"
 import { collectPurgeState, isOperationPurged, purgeAckKey } from "../src/graph/purge.js"
 import { healthFor } from "../src/health.js"

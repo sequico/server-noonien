@@ -438,6 +438,24 @@ describe("HTTP authentication modes", () => {
     const reader = body.getReader()
     const decoder = new TextDecoder()
     let received = ""
+    const readNext = async (needle: string, remaining: number) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`timed out waiting for ${needle}`)),
+              remaining,
+            )
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+        }
+      }
+    }
     const readUntil = async (needle: string): Promise<void> => {
       const deadline = Date.now() + 5_000
       while (!received.includes(needle)) {
@@ -445,26 +463,11 @@ describe("HTTP authentication modes", () => {
         if (remaining <= 0) {
           throw new Error(`timed out waiting for ${needle}`)
         }
-        let timer: ReturnType<typeof setTimeout> | undefined
-        try {
-          const next = await Promise.race([
-            reader.read(),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(
-                () => reject(new Error(`timed out waiting for ${needle}`)),
-                remaining,
-              )
-            }),
-          ])
-          if (next === undefined || next.done === true) {
-            throw new Error(`stream ended waiting for ${needle}`)
-          }
-          received += decoder.decode(next.value, { stream: true })
-        } finally {
-          if (timer !== undefined) {
-            clearTimeout(timer)
-          }
+        const next = await readNext(needle, remaining)
+        if (next === undefined || next.done === true) {
+          throw new Error(`stream ended waiting for ${needle}`)
         }
+        received += decoder.decode(next.value, { stream: true })
       }
     }
     const create = (id: number, name: string, headers: Record<string, string>) =>

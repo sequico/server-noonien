@@ -77,6 +77,9 @@ Streamable HTTP. Authentication, scopes and tool profiles are described in
 
 ## Cursor
 
+Install directly with the [Cursor deeplink](cursor://anysphere.cursor-deeplink/mcp/install?name=memory&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInNlcnZlci1ub29uaWVuIl0sImVudiI6eyJOT09OSUVOX0RJUiI6In4vLm5vb25pZW4ifX0%3D)
+or add this snippet:
+
 ```json
 {
   "mcpServers": {
@@ -90,6 +93,10 @@ Streamable HTTP. Authentication, scopes and tool profiles are described in
 ```
 
 ## VS Code
+
+Register it from the CLI with
+`code --add-mcp '{"name":"memory","command":"npx","args":["-y","server-noonien"],"env":{"NOONIEN_DIR":"~/.noonien"}}'`
+or add this snippet:
 
 ```json
 {

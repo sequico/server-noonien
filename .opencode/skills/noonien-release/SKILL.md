@@ -53,16 +53,17 @@ require the owner's approval.
   formatting — a hand-edit must match what its JSON updater writes (arrays expanded, two-space
   indent).
 - `skip-changelog: true`: release-please does not write `CHANGELOG.md`. That file is the one
-  historical artifact, kept concise by hand — one line per release, pending changes under
-  `Unreleased` between releases, then hand-cut to `## X.Y.Z (YYYY-MM-DD)` before the Release
-  workflow runs. `README.md`/`docs/plan.md` stay snapshot-only, and in-binary
-  help/guide/descriptions ship the same contract.
+  historical artifact, kept concise by hand — grouped bullets of user-visible changes per release,
+  never a per-commit dump or internal review log, pending changes under `Unreleased` between
+  releases, then hand-cut to `## X.Y.Z (YYYY-MM-DD)` before the Release workflow runs.
+  `README.md`/`docs/plan.md` stay snapshot-only, and in-binary help/guide/descriptions ship the
+  same contract.
 
 ## Files
 
 - `release-please-config.json` — release-please configuration (no leading dot).
 - `.release-please-manifest.json` — the last released version; release-please maintains it.
-- `CHANGELOG.md` — the release history, one line per release, maintained by hand.
+- `CHANGELOG.md` — the release history, concise hand-written grouped bullets per release.
 - `.github/workflows/release.yml` — release-please and npm publish.
 - `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including standalone
   package metadata and tarballs.

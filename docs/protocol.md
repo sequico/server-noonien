@@ -18,7 +18,7 @@ configuration is listed in
 | Replication             | Push the node's own shards (base plus `-import`, `-restore`, `-daemon` variants), pull peer replicas; push on change + periodic anti-entropy (`daemon.interval`)               |
 | Efficiency              | `seq`-based deltas, 8 MiB push batches, fixed 16-bucket digest at/above `daemon.digestMinShards`, snapshots with byte-range resume, blob routes                                |
 | Capabilities (additive) | `digest`, `coverage`, `v2`, `scopes`, `sync-view`, `snapshots`, `blobs`; protocol revision `1`                                                                                 |
-| Errors                  | `{"error":"<message>"}`; `400` malformed, `403` unauthorized/revoked, `404` unknown path, `405` method, `413` too large, `429` rate limit, `500` internal, `507` shard ceiling |
+| Errors                  | `{"error":"<message>"}`; `400` malformed, `403` unauthorized/revoked, `404` unknown path or other unsupported method, `405` method on the operations route, `413` too large, `429` rate limit, `500` internal, `507` shard ceiling |
 
 Quick probes:
 
@@ -112,11 +112,12 @@ Snapshot responses carry a versioned content-addressed manifest in the
 `x-noonien-snapshot-address` (the compressed body's SHA-256 content address) headers beside the
 node, generation, max sequence, length and digest headers.
 
-An unknown path answers `404`, an unsupported method `405`, a revoked caller or an unauthorized push
-(including a push for the local node's own shard) `403`, a malformed node id or bucket list `400`, an
+An unknown path answers `404`; an unsupported method on the operations route answers `405`, while
+other routes answer `404` to a wrong method. A revoked caller or an unauthorized push (including a
+push for the local node's own shard) answers `403`, a malformed node id or bucket list `400`, an
 oversized body or a graph past the fold ceiling `413`, a store already holding as many shards as a
-peer may advertise `507`, and an internal failure `500`. Every error body is `{"error":"<message>"}` and
-never echoes server-side state.
+peer may advertise `507`, and an internal failure `500`. Every error body is `{"error":"<message>"}`
+and never echoes server-side state.
 
 ## Operations
 

@@ -167,7 +167,7 @@ export function loadGossipConfig(source: NodeJS.ProcessEnv = process.env): Gossi
   // never uses — doing nothing, silently, with no watchful eye on it. Refuse instead.
   if (base.backend !== "file") {
     throw new Error(
-      `NOONIEND replicates a shard directory, but backend is "${base.backend}": ` +
+      `nooniend replicates a shard directory, but backend is "${base.backend}": ` +
         'set backend to "file" (or leave it unset)',
     )
   }

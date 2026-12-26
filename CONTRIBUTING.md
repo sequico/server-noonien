@@ -61,8 +61,9 @@ The manual **Release** workflow opens, gates and merges the Release PR, tags the
 Publishing (the standalone client package after the core package) and to the MCP Registry, and attaches the
 built MCPB bundle to the GitHub Release. After publishing, only older minor/patch versions of the same
 major line are deprecated; older major lines stay installable and undeprecated
-(v1 stays available when v2 ships, v2 when v3 ships). `CHANGELOG.md` is written by hand: one line
-per release, pending changes under **Unreleased**, then the top heading hand-cut to
+(v1 stays available when v2 ships, v2 when v3 ships). `CHANGELOG.md` is written by hand: concise
+grouped bullets of user-visible changes per release, pending changes under **Unreleased**, then the
+top heading hand-cut to
 `## X.Y.Z (YYYY-MM-DD)` for the version release-please will compute before the Release workflow is
 triggered (`npm run release:check` rejects `Unreleased` and checks that the versioned artifacts, the
 packed tarballs and the changelog heading agree before the merge). Workflow and release-config

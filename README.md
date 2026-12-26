@@ -216,12 +216,8 @@ Install it in a client:
 - **Claude Desktop** — install the `.mcpb` bundle from
   [Releases](https://github.com/sequico/server-noonien/releases/latest) (drag it into Claude
   Desktop), or add the `noonien` entry from [`docs/clients.md`](docs/clients.md)
-- **Cursor** —
-  [Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=memory&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInNlcnZlci1ub29uaWVuIl0sImVudiI6eyJOT09OSUVOX0RJUiI6In4vLm5vb25pZW4ifX0%3D)
-  or add the entry from [`docs/clients.md`](docs/clients.md)
-- **VS Code** —
-  `code --add-mcp '{"name":"memory","command":"npx","args":["-y","server-noonien"],"env":{"NOONIEN_DIR":"~/.noonien"}}'`
-  or add the entry from [`docs/clients.md`](docs/clients.md)
+- **Cursor** — add the entry (or use the install link) from [`docs/clients.md`](docs/clients.md)
+- **VS Code** — add the entry (or use the CLI command) from [`docs/clients.md`](docs/clients.md)
 - **OpenCode** — add the block from [`docs/clients.md`](docs/clients.md)
 
 The one copy of every client snippet lives in [`docs/clients.md`](docs/clients.md); point your client

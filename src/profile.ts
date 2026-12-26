@@ -122,11 +122,15 @@ export function profileFromEnv(source: NodeJS.ProcessEnv): {
   if (profile === "custom") {
     const rawTools = nonEmptyTrimmed(env["NOONIEN_TOOLS"])
     if (rawTools === undefined) {
-      throw new Error("profile=custom requires tools as a comma-separated list")
+      throw new Error(
+        'profile "custom" requires tools as a non-empty JSON string array (or --tools on the CLI)',
+      )
     }
     const tools = parseCommaList(rawTools).map((name) => canonicalToolName(name))
     if (tools.length === 0) {
-      throw new Error("profile=custom requires tools to name at least one tool")
+      throw new Error(
+        'profile "custom" requires tools to name at least one tool (a JSON string array, or --tools on the CLI)',
+      )
     }
     assertKnownTools(tools, "tools")
     return { profile, customTools: tools }

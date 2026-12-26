@@ -288,6 +288,14 @@ describe("noonien write controls", () => {
     ).rejects.toThrow(/both daemon\.tls\.cert and daemon\.tls\.key/)
   })
 
+  it("validates the daemon TLS policy when re-pulling replicas", async () => {
+    const directory = await tempDirectory()
+    await writeFile(join(directory, "peer.jsonl"), "corrupt line\n")
+    await expect(
+      pullCorruptReplicas(env(directory, { NOONIEND_TLS_MIN_VERSION: "TLSv1.1" })),
+    ).rejects.toThrow(/daemon\.tls\.minVersion must be TLSv1\.2 or TLSv1\.3/)
+  })
+
   it("refuses --apply together with --dry-run before writing", async () => {
     const directory = await tempDirectory()
     const log = new ShardLog(new FileBackend(directory), "n1")

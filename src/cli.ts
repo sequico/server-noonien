@@ -78,6 +78,7 @@ import { ShardLog } from "./store/log.js"
 import { upgradeStore } from "./store/upgrade.js"
 import { isSafeNodeId, nodeOfShard } from "./sync/backend.js"
 import { FileBackend } from "./sync/file.js"
+import { tlsPolicyFromEnv } from "./tls-policy.js"
 
 export { verifySnapshotObject } from "./snapshot.js"
 
@@ -900,6 +901,7 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
   }
   const certPath = nonEmptyTrimmed(env["NOONIEND_TLS_CERT"])
   const keyPath = nonEmptyTrimmed(env["NOONIEND_TLS_KEY"])
+  const tlsPolicy = tlsPolicyFromEnv(env, "NOONIEND_TLS", "daemon.tls")
   let tls: ClientTls | undefined
   if ((certPath === undefined) !== (keyPath === undefined)) {
     throw new Error(
@@ -916,7 +918,13 @@ export async function pullCorruptReplicas(source: NodeJS.ProcessEnv): Promise<{
       },
       env,
     )
-    tls = { ...credentials, ca: credentials.ca, rejectUnauthorized: true }
+    tls = {
+      ...credentials,
+      ca: credentials.ca,
+      rejectUnauthorized: true,
+      minVersion: tlsPolicy.minVersion,
+      ...(tlsPolicy.ciphers === undefined ? {} : { ciphers: tlsPolicy.ciphers }),
+    }
   }
   const pulled: { shard: string; ops: number }[] = []
   const skipped: { shard: string; reason: string }[] = []

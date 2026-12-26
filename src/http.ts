@@ -349,6 +349,19 @@ function assertHttpBindUnchanged(
   }
 }
 
+async function modernSessionFromBody(request: Request): Promise<string | undefined> {
+  try {
+    const body = (await request.clone().json()) as {
+      params?: { _meta?: Record<string, unknown> }
+    }
+    const meta = body.params?._meta?.["io.noonien/session"]
+    return typeof meta === "string" ? nonEmptyTrimmed(meta) : undefined
+  } catch {
+    // The body is already consumed by classification or is not JSON.
+    return undefined
+  }
+}
+
 async function jsonRpcRequestIds(web: Request): Promise<(string | number)[]> {
   if (web.method !== "POST") {
     return []
@@ -673,25 +686,14 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     if (header !== undefined) {
       return header
     }
-    if (request !== undefined) {
-      const mapped = modernSessionIds.get(request)
-      if (mapped !== undefined) {
-        return mapped
-      }
-      try {
-        const body = (await request.clone().json()) as {
-          params?: { _meta?: Record<string, unknown> }
-        }
-        const meta = body.params?._meta?.["io.noonien/session"]
-        const metaSession = typeof meta === "string" ? nonEmptyTrimmed(meta) : undefined
-        if (metaSession !== undefined) {
-          return metaSession
-        }
-      } catch {
-        // The body is already consumed by classification or is not JSON.
-      }
+    if (request === undefined) {
+      return randomUUID()
     }
-    return randomUUID()
+    const mapped = modernSessionIds.get(request)
+    if (mapped !== undefined) {
+      return mapped
+    }
+    return (await modernSessionFromBody(request)) ?? randomUUID()
   }
 
   const makeServer = async (

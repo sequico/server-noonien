@@ -702,7 +702,6 @@ export async function restoreFile(
   )
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: backup verification reports every restore failure
 async function verifyBackup(
   file: string | undefined,
   json: boolean,

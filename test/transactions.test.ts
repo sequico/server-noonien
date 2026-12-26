@@ -161,25 +161,20 @@ describe("v2 transactions", () => {
   })
 
   it("never folds part of a transaction at a historical cut", () => {
-    const created = op(
-      {
-        type: "entity.create",
-        name: "Ada",
-        entityType: "person",
-        tx: { id: "tx-cut", index: 0, count: 2 },
-      },
-      { ts: "2026-01-01T00:00:00.000Z", seq: 0 },
-    )
-    const observed = op(
-      {
-        type: "observation.add",
-        entityName: "Ada",
-        content: "role: analyst",
-        slot: 0,
-        tx: { id: "tx-cut", index: 1, count: 2 },
-      },
-      { ts: "2026-01-01T00:00:01.000Z", seq: 1 },
-    )
+    const created = {
+      ...op(
+        { type: "entity.create", name: "Ada", entityType: "person" },
+        { ts: "2026-01-01T00:00:00.000Z", seq: 0 },
+      ),
+      tx: { id: "tx-cut", index: 0, count: 2 },
+    }
+    const observed = {
+      ...op(
+        { type: "observation.add", entityName: "Ada", content: "role: analyst", slot: 0 },
+        { ts: "2026-01-01T00:00:01.000Z", seq: 1 },
+      ),
+      tx: { id: "tx-cut", index: 1, count: 2 },
+    }
     expect(
       foldOperationsAt([created, observed], Date.parse("2026-01-01T00:00:00.500Z")).entities,
     ).toEqual([])

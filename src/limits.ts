@@ -187,6 +187,26 @@ interface LimitCounts {
   readonly seenObservations: Map<string, Set<string>>
 }
 
+function recordNewObservation(
+  counts: LimitCounts,
+  entityName: string,
+  content: string,
+  existing: ReadonlySet<string> | undefined,
+  track: Set<string> | undefined,
+): void {
+  if (existing?.has(content) === true) {
+    return
+  }
+  const seen = counts.seenObservations.get(entityName) ?? new Set<string>()
+  if (seen.has(content)) {
+    return
+  }
+  seen.add(content)
+  counts.seenObservations.set(entityName, seen)
+  track?.add(content)
+  counts.createdObservations += 1
+}
+
 /** Inspect a tool call's raw arguments against the configured limits. */
 export function checkToolCallLimits(
   tool: string,
@@ -309,31 +329,12 @@ function checkToolLimits(
     }
     if (counts.projected !== undefined && typeof entityName === "string") {
       const existing = counts.projected.get(entityName)
-      if (existing?.has(content) === true) {
-        return
-      }
-      const seen = counts.seenObservations.get(entityName) ?? new Set<string>()
-      if (seen.has(content)) {
-        return
-      }
-      seen.add(content)
-      counts.seenObservations.set(entityName, seen)
-      existing?.add(content)
-      counts.createdObservations += 1
+      recordNewObservation(counts, entityName, content, existing, existing)
       return
     }
     if (usage?.observationsByEntity !== undefined && typeof entityName === "string") {
       const existing = usage.observationsByEntity.get(entityName)
-      if (existing?.has(content) === true) {
-        return
-      }
-      const seen = counts.seenObservations.get(entityName) ?? new Set<string>()
-      if (seen.has(content)) {
-        return
-      }
-      seen.add(content)
-      counts.seenObservations.set(entityName, seen)
-      counts.createdObservations += 1
+      recordNewObservation(counts, entityName, content, existing, undefined)
       return
     }
     counts.createdObservations += 1

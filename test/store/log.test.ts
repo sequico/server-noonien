@@ -320,21 +320,14 @@ describe("ShardLog", () => {
     }
   })
 
-  it("fails loudly when two writers share a shard", async () => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
-      const backend = new MemoryBackend()
-      await Promise.all([
-        new ShardLog(backend, "n1").append([{ type: "entity.create", name: "A", entityType: "t" }]),
-        new ShardLog(backend, "n1").append([{ type: "entity.delete", name: "A" }]),
-      ])
-      await expect(new ShardLog(backend, "n1").read()).rejects.toThrow(
-        /Conflicting operations share id/,
-      )
-    } finally {
-      vi.useRealTimers()
-    }
+  it("fails loudly when a shard holds two different operations with one id", async () => {
+    const backend = new MemoryBackend()
+    const created = op({ type: "entity.create", name: "A", entityType: "t" }, { seq: 0 })
+    const deleted = op({ type: "entity.delete", name: "A" }, { seq: 0 })
+    await backend.append("n1.jsonl", `${encodeOperation(created)}\n${encodeOperation(deleted)}\n`)
+    await expect(new ShardLog(backend, "n1").read()).rejects.toThrow(
+      /Conflicting operations share id/,
+    )
   })
 
   it("compacts a shard to the latest operation per element and keeps the graph", async () => {

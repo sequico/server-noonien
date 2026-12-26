@@ -351,9 +351,12 @@ export async function inProcessClient(
   const createMemoryGraph = configModule["createMemoryGraph"] as (env: NodeJS.ProcessEnv) => unknown
   const quotaUsage = quotaModule["quotaUsage"] as (graph: unknown) => Promise<unknown>
   const repairShards = repairModule["repairShards"] as (env: NodeJS.ProcessEnv) => Promise<unknown>
-  const verifySnapshotObject = cliModule["verifySnapshotObject"] as (
-    snapshot: unknown,
-  ) => Promise<{ ok: boolean; reason?: string }>
+  const verifySnapshotObject = cliModule["verifySnapshotObject"] as (snapshot: unknown) => Promise<{
+    readonly ok: boolean
+    readonly verified: boolean
+    readonly digest?: string
+    readonly reason?: string
+  }>
   const parseSnapshot = snapshotModule["parseSnapshot"] as (raw: unknown) => unknown
   const exportGraph = cliModule["exportGraph"] as (
     options: Record<string, unknown>,

@@ -548,10 +548,10 @@ describe("filtered watch", () => {
         method: "tools/call",
         params: { name: "read_graph", arguments: {} },
       }),
-    })
+    }).catch(() => undefined)
     await startedPromise
     controller.abort()
     await abortedPromise
-    await pending.catch(() => undefined)
+    await pending
   })
 })

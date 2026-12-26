@@ -4396,33 +4396,44 @@ interface MetadataStamps {
 
 const metadataStamps = new WeakMap<ObservationMetadataView, MetadataStamps>()
 
+function cloneObservationMetadata(entry: ObservationMetadataView): ObservationMetadataView {
+  return {
+    ...entry,
+    ...(entry.attachments === undefined
+      ? {}
+      : { attachments: entry.attachments.map((attachment) => ({ ...attachment })) }),
+  }
+}
+
+function metadataStampsFor(
+  state: FoldState,
+  entityName: string,
+  content: string,
+  entry: ObservationMetadataView,
+): MetadataStamps {
+  const obsKey = observationContentKey(entityName, content)
+  const annotation = state.annotations.get(obsKey)
+  const attachments = new Map<string, LogicalStamp>()
+  for (const attachment of entry.attachments ?? []) {
+    const record = state.attachments.get(observationAttachmentKey(obsKey, attachment.hash))
+    if (record !== undefined) {
+      attachments.set(attachment.hash, { at: record.at, by: record.by })
+    }
+  }
+  return {
+    ...(annotation === undefined ? {} : { annotation: { at: annotation.at, by: annotation.by } }),
+    attachments,
+  }
+}
+
 function mutableMetadata(state: FoldState): MutableMetadata {
   const metadata = state.metadataView()
   const copy: MutableMetadata = new Map()
   for (const [entityName, byContent] of metadata.observations) {
     const entries = new Map<string, ObservationMetadataView>()
     for (const [content, entry] of byContent) {
-      const cloned: ObservationMetadataView = {
-        ...entry,
-        ...(entry.attachments === undefined
-          ? {}
-          : { attachments: entry.attachments.map((attachment) => ({ ...attachment })) }),
-      }
-      const obsKey = observationContentKey(entityName, content)
-      const annotation = state.annotations.get(obsKey)
-      const attachments = new Map<string, LogicalStamp>()
-      for (const attachment of entry.attachments ?? []) {
-        const record = state.attachments.get(observationAttachmentKey(obsKey, attachment.hash))
-        if (record !== undefined) {
-          attachments.set(attachment.hash, { at: record.at, by: record.by })
-        }
-      }
-      metadataStamps.set(cloned, {
-        ...(annotation === undefined
-          ? {}
-          : { annotation: { at: annotation.at, by: annotation.by } }),
-        attachments,
-      })
+      const cloned = cloneObservationMetadata(entry)
+      metadataStamps.set(cloned, metadataStampsFor(state, entityName, content, entry))
       entries.set(content, cloned)
     }
     copy.set(entityName, entries)
@@ -4473,12 +4484,7 @@ function metadataCopyDrafts(
     )
   }
   const byContent = metadata.get(toEntity) ?? new Map<string, ObservationMetadataView>()
-  const cloned: ObservationMetadataView = {
-    ...entry,
-    ...(entry.attachments === undefined
-      ? {}
-      : { attachments: entry.attachments.map((attachment) => ({ ...attachment })) }),
-  }
+  const cloned = cloneObservationMetadata(entry)
   if (stamps !== undefined) {
     metadataStamps.set(cloned, stamps)
   }

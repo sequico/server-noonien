@@ -61,7 +61,7 @@ for agents that never open a file.
 | [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                             |
 | [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                      |
 | [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                              |
-| [Evaluation report](evaluation.md)                    | Frozen release-2.0.0 report: measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted tools      |
+| [Evaluation report](evaluation.md)                    | Frozen release-2.0.0 report: measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted tools   |
 | [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior           |
 
 ## In-binary documentation

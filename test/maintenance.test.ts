@@ -77,6 +77,7 @@ describe("F12 repair workflows", () => {
       new (await import("../src/sealing.js")).SealedBackend(
         new FileBackend(directory),
         (await import("../src/sealing.js")).loadSealingKey(keyPath),
+        { allowUnsealed: true },
       ),
       "n1",
     )

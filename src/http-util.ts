@@ -99,6 +99,7 @@ export function readBoundedBody(
       settled = true
       reject(error)
     }
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: bounded body stream handles chunk cap, charge refusal and truncation branches
     const consume = (chunk: Buffer | string): void => {
       if (settled) {
         return

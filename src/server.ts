@@ -13,7 +13,7 @@ import {
 } from "./actor.js"
 import { type BlobMeta, blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
 import { isRecord } from "./canonical.js"
-import { logStructured, setNoticeSink } from "./diagnostics.js"
+import { logStructured, setNoticeSink, warn } from "./diagnostics.js"
 import { describe } from "./errors.js"
 import {
   IdempotencyConflictError,
@@ -1775,8 +1775,9 @@ export function createMemoryServer(
               readonly observationsByEntity: ReadonlyMap<string, ReadonlySet<string>>
             }
           | undefined
-        const batchGrows = Array.isArray(effectiveArguments?.["batch"])
-          ? (effectiveArguments?.["batch"] as unknown[]).some(
+        const batch = effectiveArguments?.["batch"]
+        const batchGrows = Array.isArray(batch)
+          ? (batch as unknown[]).some(
               (entry) =>
                 isRecord(entry) &&
                 (entry["action"] === "set_observations" ||

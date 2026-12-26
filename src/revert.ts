@@ -6,9 +6,9 @@ import { compareStrings } from "./canonical.js"
 import {
   type FoldState,
   foldState,
+  type ObservationMetadataView,
   observationAttachmentKey,
   observationClearKey,
-  type ObservationMetadataView,
   survivingObservationSlots,
 } from "./graph/fold.js"
 import { type MemoryGraph, PreconditionFailedError, type PreconditionSpec } from "./graph/graph.js"

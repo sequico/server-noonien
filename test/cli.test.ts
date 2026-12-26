@@ -325,7 +325,12 @@ describe("noonien reseal", () => {
     const scopeDirectory = join(directory, "scopes", "alpha")
     await mkdir(scopeDirectory, { recursive: true })
     for (const target of [directory, scopeDirectory]) {
-      const log = new ShardLog(new SealedBackend(new FileBackend(target), oldKey), "n1")
+      const log = new ShardLog(
+        new SealedBackend(new FileBackend(target), oldKey, {
+          scope: target === scopeDirectory ? "alpha" : "default",
+        }),
+        "n1",
+      )
       await log.append([{ type: "entity.create", name: "Ada", entityType: "person" }])
     }
     const output = await runCliCaptured(["reseal", "--new-key-file", newKeyPath], {
@@ -337,10 +342,11 @@ describe("noonien reseal", () => {
     })
     expect(output).toContain("resealed 2 shard(s)")
     for (const target of [directory, scopeDirectory]) {
-      const log = new ShardLog(new SealedBackend(new FileBackend(target), newKey), "n1")
+      const scope = target === scopeDirectory ? "alpha" : "default"
+      const log = new ShardLog(new SealedBackend(new FileBackend(target), newKey, { scope }), "n1")
       expect((await log.read()).map((entry) => entry.type)).toEqual(["entity.create"])
       await expect(
-        new ShardLog(new SealedBackend(new FileBackend(target), oldKey), "n1").read(),
+        new ShardLog(new SealedBackend(new FileBackend(target), oldKey, { scope }), "n1").read(),
       ).rejects.toThrow(/wrong key/)
     }
   })

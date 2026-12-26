@@ -38,7 +38,7 @@ describe("structured configuration file", () => {
     )
   })
 
-  it("maps grouped sections to settings and lets environment variables override them", async () => {
+  it("maps grouped sections to settings with legacy environment precedence before v2 migration", async () => {
     const file = await configFile({
       nodeId: "from-file",
       dir: "/var/lib/noonien",
@@ -221,7 +221,7 @@ describe("structured configuration file", () => {
     })
   })
 
-  it("re-reads a changed file on explicit reload while keeping explicit env overrides", async () => {
+  it("re-reads a changed legacy file on explicit reload while keeping legacy env precedence", async () => {
     const file = await configFile({ scope: "file-scope", limits: { batch: 5 } })
     const source = { NOONIEN_CONFIG_FILE: file, NOONIEN_SCOPE: "env-scope" }
     const resolved = effectiveEnv(source)

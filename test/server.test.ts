@@ -577,7 +577,7 @@ describe("memory MCP server", () => {
     }
   })
 
-  it("accepts deprecated 1.x extension names without listing them and replaces them with the grouped action", async () => {
+  it("accepts deprecated flat extension names including attach_blob without listing them and replaces them with the grouped action", async () => {
     const client = start()
     await client.initialize()
     const listed = result<{ tools: { name: string }[] }>(await client.request("tools/list")).tools

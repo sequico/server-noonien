@@ -116,11 +116,6 @@ interface ScopeRuntime {
   metricsCache: ScopeMetricsCache | undefined
 }
 
-/** True when a peer may hold or be granted a scope, from its advertised `/info`. */
-function peerInScope(membership: Membership, node: string, scope: string): boolean {
-  return peerServesScope(membership, node, scope)
-}
-
 /**
  * Exchange with every sampled peer, a bounded number at a time, accounting for each
  * one. The results keep the sample's order — that is what the frontier recording
@@ -331,16 +326,17 @@ export async function startGossip(
     await storeLock.release()
     throw error
   }
+  const environmentForScope = (scope: string): NodeJS.ProcessEnv => ({
+    ...env,
+    ["NOONIEN_DIR"]: config.directory,
+    ["NOONIEN_SCOPE"]: scope,
+    ["NOONIEN_NODE_ID"]: config.nodeId,
+  })
   // One graph per scope reused across rounds and metric scrapes: its ShardLog and
   // checkpoint caches stay warm instead of re-reading and re-checkpointing every time.
   const graphForScope = (runtime: ScopeRuntime): MemoryGraph => {
     if (runtime.graph === undefined) {
-      runtime.graph = createMemoryGraph({
-        ...env,
-        ["NOONIEN_DIR"]: config.directory,
-        ["NOONIEN_SCOPE"]: runtime.scope,
-        ["NOONIEN_NODE_ID"]: config.nodeId,
-      })
+      runtime.graph = createMemoryGraph(environmentForScope(runtime.scope))
     }
     return runtime.graph
   }
@@ -498,7 +494,9 @@ export async function startGossip(
     let totalShards = 0
     let totalReplicated = 0
     for (const runtime of runtimes) {
-      const scopePeers = sample.filter((peer) => peerInScope(membership, peer.node, runtime.scope))
+      const scopePeers = sample.filter((peer) =>
+        peerServesScope(membership, peer.node, runtime.scope),
+      )
       const corruptReplicas = new Set(
         (await runtime.replica.corruptShards()).filter(
           (node) => !isOwnShardNode(config.nodeId, node),
@@ -633,7 +631,7 @@ export async function startGossip(
         local: new Map(local.map((summary) => [summary.node, summary.maxSeq])),
         forgetAfterMs: config.forgetAfterMs,
         absence: runtime.absence,
-        inScope: (node) => peerInScope(membership, node, runtime.scope),
+        inScope: (node) => peerServesScope(membership, node, runtime.scope),
         scope: runtime.scope,
       })
       // Retirement mutates the durable knowledge after the pre-collection save;
@@ -712,12 +710,7 @@ export async function startGossip(
       } catch (error) {
         log(`blob sync failed for scope ${runtime.scope}: ${describe(error)}`)
       }
-      const scopeEnv: NodeJS.ProcessEnv = {
-        ...env,
-        ["NOONIEN_DIR"]: config.directory,
-        ["NOONIEN_SCOPE"]: runtime.scope,
-        ["NOONIEN_NODE_ID"]: config.nodeId,
-      }
+      const scopeEnv = environmentForScope(runtime.scope)
       const scopeGraph = graphForScope(runtime)
       try {
         await applyPendingPurgeMarkers(scopeEnv).catch(() => undefined)
@@ -879,25 +872,22 @@ async function startLocalSyncServer(
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: local listener routes each operational endpoint
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://localhost")
-    const send = (status: number, payload: unknown): void => {
-      sendJsonResponse(response, status, payload)
-    }
     if (url.pathname !== "/sync") {
-      send(404, { error: "not found" })
+      sendJsonResponse(response, 404, { error: "not found" })
       return
     }
     const provided = request.headers["x-noonien-local-token"]
     if (typeof provided !== "string" || provided !== token) {
-      send(403, { error: "invalid local token" })
+      sendJsonResponse(response, 403, { error: "invalid local token" })
       return
     }
     if (request.method !== "GET") {
-      send(405, { error: "method not allowed" })
+      sendJsonResponse(response, 405, { error: "method not allowed" })
       return
     }
     const scope = url.searchParams.get("scope") ?? "default"
     if (!scopes.includes(scope)) {
-      send(403, { error: `scope ${scope} is not served by this node` })
+      sendJsonResponse(response, 403, { error: `scope ${scope} is not served by this node` })
       return
     }
     const data =
@@ -910,12 +900,12 @@ async function startLocalSyncServer(
           }
         : undefined)
     if (data === undefined) {
-      send(403, { error: `scope ${scope} is not available on this node` })
+      sendJsonResponse(response, 403, { error: `scope ${scope} is not available on this node` })
       return
     }
     void buildSyncView(gossipOptions, scope, data)
-      .then((view) => send(200, { ...view, now: Date.now() }))
-      .catch(() => send(500, { error: "internal error" }))
+      .then((view) => sendJsonResponse(response, 200, { ...view, now: Date.now() }))
+      .catch(() => sendJsonResponse(response, 500, { error: "internal error" }))
   })
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
@@ -1014,7 +1004,7 @@ export function stableRemotes(
   knowledge: { frontier(node: string): ReadonlyMap<string, number> | undefined },
 ): readonly ReadonlyMap<string, number>[] {
   return peers
-    .filter((peer) => peerInScope(membership, peer.node, scope))
+    .filter((peer) => peerServesScope(membership, peer.node, scope))
     .map((peer) => knowledge.frontier(peer.node) ?? EMPTY_SHARDS)
 }
 

@@ -599,6 +599,27 @@ function reviveCaller(
   }
 }
 
+type ByteRange = { readonly start: number; readonly end: number } | "unsupported" | "unsatisfiable"
+
+/** Parse one single byte range header against a body length. */
+function parseByteRange(header: string, total: number): ByteRange {
+  const match = /^bytes=(\d+)-(\d*)$/.exec(header.trim())
+  if (match === null) {
+    return "unsupported"
+  }
+  const start = Number(match[1])
+  const end = match[2] === undefined || match[2] === "" ? total - 1 : Number(match[2])
+  return start <= end && end < total ? { start, end } : "unsatisfiable"
+}
+
+function sendRangeNotSatisfiable(response: ServerResponse, total: number): void {
+  response.writeHead(416, {
+    "content-range": `bytes */${total}`,
+    "content-type": "application/json",
+  })
+  response.end(JSON.stringify({ error: "range not satisfiable" }))
+}
+
 /** The host a request came from, its IPv4-mapped IPv6 prefix stripped. */
 function sourceHost(request: IncomingMessage): string | undefined {
   const remote = request.socket.remoteAddress
@@ -774,27 +795,20 @@ async function handleGet(
     }
     const range = request.headers.range
     if (typeof range === "string") {
-      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim())
-      if (match === null) {
+      const parsed = parseByteRange(range, compressed.byteLength)
+      if (parsed === "unsupported") {
         send(response, 416, { error: "unsupported range" })
         return true
       }
-      const start = Number(match[1])
-      const end =
-        match[2] === undefined || match[2] === "" ? compressed.byteLength - 1 : Number(match[2])
-      if (start > end || end >= compressed.byteLength) {
-        response.writeHead(416, {
-          "content-range": `bytes */${compressed.byteLength}`,
-          "content-type": "application/json",
-        })
-        response.end(JSON.stringify({ error: "range not satisfiable" }))
+      if (parsed === "unsatisfiable") {
+        sendRangeNotSatisfiable(response, compressed.byteLength)
         return true
       }
-      const slice = compressed.subarray(start, end + 1)
+      const slice = compressed.subarray(parsed.start, parsed.end + 1)
       response.writeHead(206, {
         ...headers,
         "content-length": String(slice.byteLength),
-        "content-range": `bytes ${start}-${end}/${compressed.byteLength}`,
+        "content-range": `bytes ${parsed.start}-${parsed.end}/${compressed.byteLength}`,
       })
       response.end(slice)
       return true
@@ -837,30 +851,23 @@ async function handleGet(
     }
     const range = request.headers.range
     if (typeof range === "string") {
-      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim())
-      if (match === null) {
+      const parsed = parseByteRange(range, blob.bytes.byteLength)
+      if (parsed === "unsupported") {
         send(response, 416, { error: "unsupported range" })
         return true
       }
-      const start = Number(match[1])
-      const end =
-        match[2] === undefined || match[2] === "" ? blob.bytes.byteLength - 1 : Number(match[2])
-      if (start <= end && end < blob.bytes.byteLength) {
-        const slice = blob.bytes.subarray(start, end + 1)
-        response.writeHead(206, {
-          "content-type": blob.mime,
-          "content-length": String(slice.byteLength),
-          "content-range": `bytes ${start}-${end}/${blob.bytes.byteLength}`,
-          "x-noonien-sha256": blob.hash,
-        })
-        response.end(slice)
+      if (parsed === "unsatisfiable") {
+        sendRangeNotSatisfiable(response, blob.bytes.byteLength)
         return true
       }
-      response.writeHead(416, {
-        "content-range": `bytes */${blob.bytes.byteLength}`,
-        "content-type": "application/json",
+      const slice = blob.bytes.subarray(parsed.start, parsed.end + 1)
+      response.writeHead(206, {
+        "content-type": blob.mime,
+        "content-length": String(slice.byteLength),
+        "content-range": `bytes ${parsed.start}-${parsed.end}/${blob.bytes.byteLength}`,
+        "x-noonien-sha256": blob.hash,
       })
-      response.end(JSON.stringify({ error: "range not satisfiable" }))
+      response.end(slice)
       return true
     }
     response.writeHead(200, {

@@ -1072,8 +1072,8 @@ export class MemoryGraph {
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: shared write transaction covers dry-run, idempotency lookup, staging and rollback
     return this.run(async () => {
       const dryRun = options.dryRun === true
-      const key = options.idempotencyKey?.trim()
-      if (options.idempotencyKey !== undefined && (key === undefined || key === "")) {
+      const key = nonEmptyTrimmed(options.idempotencyKey)
+      if (options.idempotencyKey !== undefined && key === undefined) {
         throw new Error("idempotencyKey must be a non-empty string")
       }
       if (key !== undefined && key.length > 256) {
@@ -1131,17 +1131,7 @@ export class MemoryGraph {
             ...(record === undefined ? {} : { idempotency: record }),
           })
         }
-        if (active.draftCount > 0) {
-          this.uncompacted += active.draftCount
-          this.metrics?.counter(
-            "noonien_mcp_ops_appended_total",
-            "Operations appended",
-            active.draftCount,
-          )
-          if (this.checkpoint !== undefined) {
-            await this.currentGraph()
-          }
-        }
+        await this.noteAppended(active.draftCount)
         return result
       } catch (error) {
         if (canTransaction) {
@@ -1157,6 +1147,18 @@ export class MemoryGraph {
   /** Run a composite extension write (single action or batch) through one transaction. */
   async runWrite<T>(options: WriteOptions, action: () => Promise<T>): Promise<T> {
     return this.writeTransaction(options, action)
+  }
+
+  /** Account for appended drafts and refresh the derived checkpoint when present. */
+  private async noteAppended(count: number): Promise<void> {
+    if (count <= 0) {
+      return
+    }
+    this.uncompacted += count
+    this.metrics?.counter("noonien_mcp_ops_appended_total", "Operations appended", count)
+    if (this.checkpoint !== undefined) {
+      await this.currentGraph()
+    }
   }
 
   /**
@@ -1179,11 +1181,7 @@ export class MemoryGraph {
       return
     }
     await this.log.append(drafts)
-    this.uncompacted += drafts.length
-    this.metrics?.counter("noonien_mcp_ops_appended_total", "Operations appended", drafts.length)
-    if (this.checkpoint !== undefined) {
-      await this.currentGraph()
-    }
+    await this.noteAppended(drafts.length)
   }
 
   /** Append raw drafts through the serialized write queue (F18/F25/F28/F35 helpers). */

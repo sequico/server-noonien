@@ -1,6 +1,6 @@
 {
   "name": "@sequico/noonien-htclient",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Typed client SDK for server-noonien (MCP Streamable HTTP and in-process Node administration).",
   "license": "MPL-2.0",
   "author": "Sequi Company (https://sequi.company)",

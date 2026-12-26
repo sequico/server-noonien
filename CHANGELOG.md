@@ -23,6 +23,13 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 - **Agent and operator guidance**: self-documenting binaries (`server-noonien --help`, `noonien help`, `nooniend --help`), in-band `memory://guide`, tool descriptions and output schemas, `noonien setup` client configuration, and the layered documentation set aligned by `npm run docs:check`.
 - **Evaluation, packaging and support**: `docs/evaluation.md` records measured efficiency, effectiveness, two-host validation and comparison; the MCPB bundle, npm packages and MCP Registry publication ship from the Release workflow; Node.js 24 or later is supported (`engines.node >= 24`) with development and CI on Node 26.
 
+## 1.4.2 (2026-12-24)
+
+- **Node.js 26 or later is required** (the active LTS; the type toolchain and CI run on Node 26).
+- **npm does not enforce the Node 26 baseline on install** (`engine-strict=false`): a builder on an
+  older Node, such as Glama's Node 24 container, can still install and build; Node 26 remains the
+  baseline in `engines`, `.nvmrc`, CI and the Dockerfile.
+
 ## 1.4.1 (2026-12-23)
 
 - **A shard object with a multipart ETag reads and stats normally**; only a conditional write

@@ -130,6 +130,7 @@ Commands:
                      idempotency conflicts (--json)
   upgrade [--check]  Validate the scope layout and create the scope container when a
                      non-default scope is configured; --check reports without writing
+                     (the first-start v1 settings migration still writes the config once)
   reseal --new-key-file <path>  Re-seal every shard and object under a new key
   repair             Quarantine corrupt authored-shard lines and rewrite cleanly;
                      --pull-replicas re-pulls corrupt foreign replicas (--json)

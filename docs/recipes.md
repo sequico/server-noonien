@@ -152,19 +152,31 @@ openssl x509 -req -in node1.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
 ```
 
 Put each node's certificate and key on that node (node1 shown; node2 uses its own
-`node2.crt`/`node2.key`):
+`node2.crt`/`node2.key`). On a fresh install the `NOONIEND_TLS_*` variables are first-start
+migration inputs; on an existing v2 install stop `nooniend`, set the matching `daemon.tls` fields in
+`config.json` (merge this section into the existing file, keeping `version: 2`), and restart it:
+
+```json
+{
+  "daemon": {
+    "tls": {
+      "cert": "/etc/noonien/node1.crt",
+      "key": "/etc/noonien/node1.key",
+      "ca": "/etc/noonien/ca.crt",
+      "requireClient": true
+    }
+  }
+}
+```
 
 ```sh
-NOONIEND_TLS_CERT=/etc/noonien/node1.crt
-NOONIEND_TLS_KEY=/etc/noonien/node1.key
-NOONIEND_TLS_CA=/etc/noonien/ca.crt
-# NOONIEND_TLS_REQUIRE_CLIENT=true (default)
+nooniend
 ```
 
 The daemon serves HTTPS and verifies peer certificates against the CA; the
-client always verifies the peer certificate too. `NOONIEND_TLS_MIN_VERSION` and
-`NOONIEND_TLS_CIPHERS` tighten TLS policy. `NOONIEND_REVOKED` and
-`NOONIEND_DEPARTED` require mTLS identities to take effect.
+client always verifies the peer certificate too. `daemon.tls.minVersion` and
+`daemon.tls.ciphers` tighten TLS policy. `daemon.revoked` and
+`daemon.departed` require mTLS identities to take effect.
 
 ## Shared folder with the `file` backend
 

@@ -544,7 +544,7 @@ export function createResourceDispatcher(graph: MemoryGraph): ResourceDispatcher
   })
   dispatcher.add({
     name: "changes-window",
-    uriTemplate: `${CHANGES_RESOURCE_URI}{?since,until,entity,entityType,relation,node}`,
+    uriTemplate: `${CHANGES_RESOURCE_URI}{?since,until,entity,entityType,relation,node,limit,offset}`,
     title: "Changes since",
     description: "What moved since an ISO-8601 moment: the same body as read_changes",
     mimeType: "application/json",

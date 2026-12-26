@@ -959,7 +959,7 @@ describe("memory MCP server", () => {
       await client.request("resources/templates/list"),
     ).resourceTemplates
     expect(templates.map((template) => template.uriTemplate)).toContain(
-      "memory://changes{?since,until,entity,entityType,relation,node}",
+      "memory://changes{?since,until,entity,entityType,relation,node,limit,offset}",
     )
 
     await client.callTool("create_entities", {

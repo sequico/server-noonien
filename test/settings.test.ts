@@ -14,6 +14,7 @@ import {
   DEFAULT_CONFIG_TEMPLATE,
   effectiveEnv,
   legacySettingsMigrationHint,
+  loadSettingsSnapshot,
   migrateLegacySettings,
   reloadEffectiveEnv,
 } from "../src/settings.js"
@@ -230,6 +231,23 @@ describe("structured configuration file", () => {
     const reloaded = reloadEffectiveEnv(source)
     expect(reloaded["NOONIEN_SCOPE"]).toBe("env-scope")
     expect(serverLimitsFromEnv(reloaded).maxBatchEntries).toBe(9)
+  })
+
+  it("keeps a loaded snapshot immutable until an explicit reload", async () => {
+    const file = await configFile({ scope: "snapshot", limits: { batch: 5 } })
+    const source = { NOONIEN_CONFIG_FILE: file }
+    const snapshot = loadSettingsSnapshot(source)
+    await writeFile(file, JSON.stringify({ scope: "changed", limits: { batch: 9 } }), "utf8")
+    const reloaded = reloadEffectiveEnv(source)
+    expect(reloaded["NOONIEN_SCOPE"]).toBe("changed")
+    expect(serverLimitsFromEnv(reloaded).maxBatchEntries).toBe(9)
+    expect(effectiveEnv(snapshot.env)).toBe(snapshot.env)
+    expect(effectiveEnv(snapshot.env)["NOONIEN_SCOPE"]).toBe("snapshot")
+    expect(serverLimitsFromEnv(effectiveEnv(snapshot.env)).maxBatchEntries).toBe(5)
+    await writeFile(file, "{not json", "utf8")
+    expect(() => reloadEffectiveEnv(source)).toThrow(/cannot read configuration file/)
+    expect(effectiveEnv(snapshot.env)).toBe(snapshot.env)
+    expect(serverLimitsFromEnv(effectiveEnv(snapshot.env)).maxBatchEntries).toBe(5)
   })
 
   it("requires mode 0600 for a config file that carries a secret", async () => {

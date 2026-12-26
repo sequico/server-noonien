@@ -523,7 +523,18 @@ const CONFIG_STAT_TTL_MS = 1000
 let configCache = new Map<string, CachedConfig>()
 let statCache = new Map<string, CachedStat>()
 let resolvedEnvs = new WeakMap<NodeJS.ProcessEnv, ResolvedEnv>()
+const immutableEnvs = new WeakSet<NodeJS.ProcessEnv>()
 const cliOverrides = new WeakMap<NodeJS.ProcessEnv, ReadonlySet<string>>()
+
+/**
+ * Freeze an environment that already holds resolved settings values so later
+ * configuration-file edits are ignored until an explicit reload.
+ */
+export function freezeResolvedEnv<T extends NodeJS.ProcessEnv>(env: T): T {
+  const frozen = Object.freeze(env) as T
+  immutableEnvs.add(frozen)
+  return frozen
+}
 
 /**
  * Mark an environment copy whose named keys are explicit CLI operation flags
@@ -965,7 +976,7 @@ export function migrateLegacySettings(
  * call {@link migrateLegacySettings} first and persist it.
  */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: resolves JSON settings with cached fingerprints and legacy migration fallback
-export function effectiveEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function resolveEffectiveEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const path = configFilePath(env)
   if (path === undefined) {
     return env
@@ -1013,6 +1024,14 @@ export function effectiveEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
   return merged
 }
 
+/** Resolve the JSON settings source, reusing an immutable snapshot as-is. */
+export function effectiveEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (immutableEnvs.has(env)) {
+    return env
+  }
+  return resolveEffectiveEnv(env)
+}
+
 /** Load the immutable resolved settings snapshot from the JSON source. */
 export function loadSettingsSnapshot(source: NodeJS.ProcessEnv = process.env): SettingsSnapshot {
   const env = effectiveEnv(source)
@@ -1024,22 +1043,17 @@ export function loadSettingsSnapshot(source: NodeJS.ProcessEnv = process.env): S
     }
   }
   let parsed: ParsedConfig | undefined
-  let fingerprint: string | undefined
   if (path !== undefined) {
     try {
       const status = statConfigFile(path, source["NOONIEN_CONFIG_FILE"] !== undefined)
       if (!status.missing) {
         parsed = readConfigFile(path, status)
-        fingerprint = status.fingerprint
       }
     } catch {
       parsed = undefined
     }
   }
-  const snapshotEnv = Object.freeze({ ...env }) as NodeJS.ProcessEnv
-  if (path !== undefined && fingerprint !== undefined) {
-    resolvedEnvs.set(snapshotEnv, { path, fingerprint })
-  }
+  const snapshotEnv = freezeResolvedEnv({ ...env })
   return Object.freeze({
     path,
     version: parsed?.version ?? SETTINGS_VERSION,
@@ -1136,7 +1150,7 @@ export function reloadEffectiveEnv(env: NodeJS.ProcessEnv = process.env): NodeJS
   const previous = snapshotConfigResolution()
   clearResolutionCaches(true)
   try {
-    return effectiveEnv(env)
+    return resolveEffectiveEnv(env)
   } catch (error) {
     restoreConfigResolution(previous)
     throw error

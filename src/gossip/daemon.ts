@@ -26,7 +26,12 @@ import { Metrics } from "../metrics.js"
 import { scopeDirectory } from "../paths.js"
 import { quotaUsage } from "../quota.js"
 import { loadSealingKey, SealedBackend } from "../sealing.js"
-import { effectiveEnv, markCliOverrides, migrateLegacySettings } from "../settings.js"
+import {
+  freezeResolvedEnv,
+  loadSettingsSnapshot,
+  markCliOverrides,
+  migrateLegacySettings,
+} from "../settings.js"
 import { acquireStoreLock } from "../store/lock.js"
 import { ShardLog } from "../store/log.js"
 import type { SyncBackend } from "../sync/backend.js"
@@ -197,7 +202,7 @@ export async function startGossip(
   options: StartOptions = {},
 ): Promise<GossipHandle> {
   migrateLegacySettings(source, { allowDefaultPath: source["XDG_CONFIG_HOME"] !== undefined })
-  const env = effectiveEnv(source)
+  const env = loadSettingsSnapshot(source).env as NodeJS.ProcessEnv
   const config = loadGossipConfig(env)
   const tls = await loadTls(config, env)
   const metrics = new Metrics()
@@ -330,14 +335,16 @@ export async function startGossip(
     throw error
   }
   const environmentForScope = (scope: string): NodeJS.ProcessEnv =>
-    markCliOverrides(
-      {
-        ...env,
-        ["NOONIEN_DIR"]: config.directory,
-        ["NOONIEN_SCOPE"]: scope,
-        ["NOONIEN_NODE_ID"]: config.nodeId,
-      },
-      ["NOONIEN_DIR", "NOONIEN_SCOPE", "NOONIEN_NODE_ID"],
+    freezeResolvedEnv(
+      markCliOverrides(
+        {
+          ...env,
+          ["NOONIEN_DIR"]: config.directory,
+          ["NOONIEN_SCOPE"]: scope,
+          ["NOONIEN_NODE_ID"]: config.nodeId,
+        },
+        ["NOONIEN_DIR", "NOONIEN_SCOPE", "NOONIEN_NODE_ID"],
+      ),
     )
   // One graph per scope reused across rounds and metric scrapes: its ShardLog and
   // checkpoint caches stay warm instead of re-reading and re-checkpointing every time.

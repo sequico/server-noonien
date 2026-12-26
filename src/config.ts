@@ -72,6 +72,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const env = effectiveEnv(source)
   const backend = parseBackend(env["NOONIEN_BACKEND"])
   const home = homeDirectory(env)
+  const keyFile = env["NOONIEN_KEY_FILE"]?.trim()
   return {
     backend,
     directory: expandPath(env["NOONIEN_DIR"], env) ?? join(home, ".noonien"),
@@ -91,10 +92,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
       0,
     ),
     collect: parseFlag(env["NOONIEN_GC"], false, "NOONIEN_GC"),
-    keyFile:
-      env["NOONIEN_KEY_FILE"]?.trim() === undefined || env["NOONIEN_KEY_FILE"]?.trim() === ""
-        ? undefined
-        : env["NOONIEN_KEY_FILE"]?.trim(),
+    keyFile: keyFile === undefined || keyFile === "" ? undefined : keyFile,
   }
 }
 

@@ -10,6 +10,7 @@ import {
   clientById,
   clientSnippet,
   ensureEntryContainer,
+  entryContainer,
   genericSnippet,
   SERVER_ENTRY_NAME,
 } from "./clients.js"
@@ -123,7 +124,7 @@ export async function runSetup(
     )
   }
   const entry = selected.snippet(SERVER_ENTRY_NAME)
-  const written = (entryContainerOf(entry, selected) ?? {}) as Record<string, unknown>
+  const written = (entryContainer(entry, selected.shape) ?? {}) as Record<string, unknown>
   container[SERVER_ENTRY_NAME] = written[SERVER_ENTRY_NAME]
   const after = `${JSON.stringify(parsed, null, 2)}\n`
   if (options.dryRun) {
@@ -140,16 +141,4 @@ export async function runSetup(
   if (exists) {
     printDiff(original, after)
   }
-}
-
-/** The entry map of a snippet object produced by `ClientDefinition.snippet`. */
-function entryContainerOf(
-  snippet: Record<string, unknown>,
-  client: ClientDefinition,
-): Record<string, unknown> | undefined {
-  if (client.shape === "opencode") {
-    const mcp = snippet["mcp"] as Record<string, unknown> | undefined
-    return mcp?.["servers"] as Record<string, unknown> | undefined
-  }
-  return snippet[client.shape] as Record<string, unknown> | undefined
 }

@@ -10,7 +10,6 @@ import { readSecretFile } from "./secrets.js"
 import { effectiveEnv } from "./settings.js"
 import {
   NO_SHARD,
-  ObjectChangedError,
   type ObjectInfo,
   type ObjectRead,
   type ObjectStat,
@@ -75,16 +74,33 @@ export function openText(key: SealingKey, raw: string): string {
   return openBytes(key, Buffer.from(raw, "utf8")).toString("utf8")
 }
 
-function sealBytes(key: SealingKey, bytes: Uint8Array): Buffer {
+interface SealedPayload {
+  readonly iv: Buffer
+  readonly tag: Buffer
+  readonly data: Buffer
+}
+
+function encryptBytes(key: SealingKey, bytes: Uint8Array): SealedPayload {
   const iv = randomBytes(12)
   const cipher = createCipheriv("aes-256-gcm", key.key, iv)
   cipher.setAAD(Buffer.from(key.kid, "utf8"))
   const data = Buffer.concat([cipher.update(bytes), cipher.final()])
-  const tag = cipher.getAuthTag()
+  return { iv, tag: cipher.getAuthTag(), data }
+}
+
+function decryptBytes(key: SealingKey, iv: Buffer, tag: Buffer, data: Buffer): Buffer {
+  const decipher = createDecipheriv("aes-256-gcm", key.key, iv)
+  decipher.setAAD(Buffer.from(key.kid, "utf8"))
+  decipher.setAuthTag(tag)
+  return Buffer.concat([decipher.update(data), decipher.final()])
+}
+
+function sealBytes(key: SealingKey, bytes: Uint8Array): Buffer {
+  const sealed = encryptBytes(key, bytes)
   return Buffer.concat([
     Buffer.from(`${OBJECT_MAGIC}${key.kid}\n`, "utf8"),
-    Buffer.from(`${iv.toString("base64")}\n${tag.toString("base64")}\n`, "utf8"),
-    Buffer.from(data.toString("base64"), "utf8"),
+    Buffer.from(`${sealed.iv.toString("base64")}\n${sealed.tag.toString("base64")}\n`, "utf8"),
+    Buffer.from(sealed.data.toString("base64"), "utf8"),
   ])
 }
 
@@ -105,25 +121,18 @@ function openBytes(key: SealingKey, raw: Buffer): Buffer {
   const tag = Buffer.from(lines[3] ?? "", "base64")
   const data = Buffer.from(lines.slice(4).join(""), "base64")
   try {
-    const decipher = createDecipheriv("aes-256-gcm", key.key, iv)
-    decipher.setAAD(Buffer.from(key.kid, "utf8"))
-    decipher.setAuthTag(tag)
-    return Buffer.concat([decipher.update(data), decipher.final()])
+    return decryptBytes(key, iv, tag, data)
   } catch {
     throw new Error(`sealed object cannot be decrypted with key ${JSON.stringify(key.kid)}`)
   }
 }
 
 function sealLine(key: SealingKey, line: string): string {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv("aes-256-gcm", key.key, iv)
-  cipher.setAAD(Buffer.from(key.kid, "utf8"))
-  const data = Buffer.concat([cipher.update(Buffer.from(line, "utf8")), cipher.final()])
-  const tag = cipher.getAuthTag()
+  const sealed = encryptBytes(key, Buffer.from(line, "utf8"))
   return JSON.stringify({
-    iv: iv.toString("base64"),
-    tag: tag.toString("base64"),
-    data: data.toString("base64"),
+    iv: sealed.iv.toString("base64"),
+    tag: sealed.tag.toString("base64"),
+    data: sealed.data.toString("base64"),
   })
 }
 
@@ -137,13 +146,12 @@ function openLine(key: SealingKey, line: string): string {
     throw new Error("malformed sealed shard record")
   }
   try {
-    const decipher = createDecipheriv("aes-256-gcm", key.key, Buffer.from(parsed.iv, "base64"))
-    decipher.setAAD(Buffer.from(key.kid, "utf8"))
-    decipher.setAuthTag(Buffer.from(parsed.tag, "base64"))
-    return Buffer.concat([
-      decipher.update(Buffer.from(parsed.data, "base64")),
-      decipher.final(),
-    ]).toString("utf8")
+    return decryptBytes(
+      key,
+      Buffer.from(parsed.iv, "base64"),
+      Buffer.from(parsed.tag, "base64"),
+      Buffer.from(parsed.data, "base64"),
+    ).toString("utf8")
   } catch {
     throw new Error(`sealed shard record cannot be decrypted with key ${JSON.stringify(key.kid)}`)
   }
@@ -320,14 +328,7 @@ export class SealedBackend implements SyncBackend {
   ): Promise<void> {
     const plain = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes)
     const sealed = sealBytes(this.key, plain)
-    try {
-      await this.raw.putObject(key, new Uint8Array(sealed), expected)
-    } catch (error) {
-      if (error instanceof ObjectChangedError) {
-        throw error
-      }
-      throw error
-    }
+    await this.raw.putObject(key, new Uint8Array(sealed), expected)
   }
 
   async deleteObject(key: string, expected: string | undefined): Promise<void> {

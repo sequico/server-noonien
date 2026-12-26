@@ -12,6 +12,7 @@ import {
 } from "@modelcontextprotocol/server"
 import { sha256Hex } from "./canonical.js"
 import { describe } from "./errors.js"
+import { fileStatToken } from "./file-stat.js"
 import { isIsoTimestamp } from "./iso.js"
 import { resolvePath } from "./paths.js"
 import { readSecretFile, resolveConfiguredSecret } from "./secrets.js"
@@ -175,7 +176,7 @@ function bearerVerifier(source: BearerSource): OAuthTokenVerifier {
       return source.single === undefined ? [] : [source.single]
     }
     const info = statSync(source.filePath)
-    const fingerprint = `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}:${info.mode}`
+    const fingerprint = fileStatToken(info, true)
     let fileEntries: readonly BearerEntry[]
     if (fileCache?.fingerprint === fingerprint) {
       fileEntries = fileCache.entries

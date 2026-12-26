@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import { writeFileAtomicSync } from "./atomic-file.js"
 import { parseBooleanToken } from "./env.js"
 import { describe } from "./errors.js"
+import { fileStatToken } from "./file-stat.js"
 import { expandPath, homeDirectory } from "./paths.js"
 
 /** The settings file format version written and required by v2. */
@@ -700,7 +701,7 @@ function statConfigFile(path: string, explicit: boolean): CachedStat {
     next = {
       checkedAt: now,
       missing: false,
-      fingerprint: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}:${info.mode}`,
+      fingerprint: fileStatToken(info, true),
       mode: info.mode,
     }
   } catch (error) {

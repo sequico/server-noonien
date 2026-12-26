@@ -5,7 +5,7 @@
 import { sha256Hex } from "./canonical.js"
 import { describe } from "./diagnostics.js"
 import type { SyncBackend } from "./sync/backend.js"
-import { assertObjectKey, isSafeNodeId } from "./sync/backend.js"
+import { assertObjectKey, isSafeNodeId, SHARD_EXTENSION } from "./sync/backend.js"
 
 /** The scope used when NOONIEN_SCOPE is unset and the only scope a v1 peer sees. */
 export const DEFAULT_SCOPE = "default"
@@ -47,10 +47,10 @@ export function isOwnShardNode(nodeId: string, shardNode: string): boolean {
 
 /** True when a shard file name belongs to this node's own author set. */
 export function isOwnShardFile(nodeId: string, file: string): boolean {
-  if (!file.endsWith(".jsonl")) {
+  if (!file.endsWith(SHARD_EXTENSION)) {
     return false
   }
-  return isOwnShardNode(nodeId, file.slice(0, -".jsonl".length))
+  return isOwnShardNode(nodeId, file.slice(0, -SHARD_EXTENSION.length))
 }
 
 /** The scope-relative object key of a node-local state file. */

@@ -2474,11 +2474,12 @@ export class MemoryGraph {
       const graph = foldOperationsAt(ops, untilMs)
       const window = windowOfHlc(ops, sinceMs, untilMs)
       const { entities, deleted } = selectChanges(graph, window, options)
+      const paged = page(entities, options)
       return {
         since: sinceText,
         until: untilText,
-        entities: page(entities, options),
-        relations: incidentRelations(graph, page(entities, options)),
+        entities: paged,
+        relations: incidentRelations(graph, paged),
         deleted,
       }
     }
@@ -2528,6 +2529,7 @@ export class MemoryGraph {
       options.includeExpired === false ? foldedState.metadataView(Date.now()) : undefined
     // F28: resolve aliases in the query and filters when asked.
     let effectiveOptions = options
+    let resolvedQuery = query
     if (options.resolveAliases === true) {
       const aliases = new Map<string, string>()
       for (const alias of foldedState.aliases.keys()) {
@@ -2541,7 +2543,6 @@ export class MemoryGraph {
         }
       }
       const resolve = (value: string): string => aliases.get(value) ?? value
-      let resolvedQuery = query
       for (const [alias, canonical] of [...aliases.entries()].sort(
         (left, right) => right[0].length - left[0].length,
       )) {
@@ -2556,7 +2557,6 @@ export class MemoryGraph {
         ...(options.relatedTo === undefined ? {} : { relatedTo: resolve(options.relatedTo) }),
         ...(options.value === undefined ? {} : { value: resolve(options.value) }),
       }
-      ;(effectiveOptions as { _resolvedQuery?: string })._resolvedQuery = resolvedQuery
     }
     // F37: historical search over the retained log.
     const historical = options.includeDeleted === true ? collectHistorical(ops, cutMs) : undefined
@@ -2604,9 +2604,7 @@ export class MemoryGraph {
       }
       graph = { entities: mergedEntities, relations: [...relationByKey.values()] }
     }
-    const trimmedQuery = (
-      (effectiveOptions as { _resolvedQuery?: string })._resolvedQuery ?? query
-    ).trim()
+    const trimmedQuery = resolvedQuery.trim()
     let touchedSince: Set<string> | undefined
     if (options.updatedSince !== undefined) {
       const sinceMs = parseIsoTimestamp(options.updatedSince)
@@ -2856,13 +2854,25 @@ export class MemoryGraph {
     const known = new Set(graph.entities.map((entity) => entity.name))
     const allowedTypes =
       options.relationTypes === undefined ? undefined : new Set(options.relationTypes)
-    const adjacency = new Map<string, string[]>()
-    for (const relation of graph.relations) {
-      if (allowedTypes !== undefined && !allowedTypes.has(relation.relationType)) {
-        continue
+    const neighbourhood = neighbourhoodIndex(graph)
+    let adjacency: ReadonlyMap<string, ReadonlySet<string>>
+    if (allowedTypes === undefined) {
+      adjacency = neighbourhood.neighbours
+    } else {
+      const filtered = new Map<string, Set<string>>()
+      for (const [from, byType] of neighbourhood.byType) {
+        for (const [relationType, targets] of byType) {
+          if (!allowedTypes.has(relationType)) {
+            continue
+          }
+          const set = filtered.get(from) ?? new Set<string>()
+          for (const target of targets) {
+            set.add(target)
+          }
+          filtered.set(from, set)
+        }
       }
-      addNeighbour(adjacency, relation.from, relation.to)
-      addNeighbour(adjacency, relation.to, relation.from)
+      adjacency = filtered
     }
     let resolvedNames = names
     if (options.resolveAliases === true) {
@@ -3919,20 +3929,7 @@ function latestTouchingOperations(
 
 /** Newest first, with the sequence breaking a tie inside one millisecond. */
 function compareNewest(left: Operation, right: Operation): number {
-  if (left.ts !== right.ts) {
-    return left.ts < right.ts ? 1 : -1
-  }
-  return right.seq - left.seq
-}
-
-/** Add one neighbour to an undirected adjacency map. */
-function addNeighbour(adjacency: Map<string, string[]>, from: string, to: string): void {
-  const list = adjacency.get(from)
-  if (list === undefined) {
-    adjacency.set(from, [to])
-  } else {
-    list.push(to)
-  }
+  return compareStrings(right.ts, left.ts) || right.seq - left.seq
 }
 
 /** One element to settle: either an observation or a relation, with its label. */
@@ -3972,7 +3969,7 @@ function elementSpec(input: ResolveInput): ElementSpec {
 /** One level of the walk: add what fits, and report the next frontier. */
 function visitLevel(
   frontier: readonly string[],
-  adjacency: ReadonlyMap<string, readonly string[]>,
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
   seen: Set<string>,
   limit: number,
 ): { next: Set<string>; truncated: boolean } {
@@ -3999,7 +3996,7 @@ function visitLevel(
 /** Breadth-first walk over an undirected adjacency map, capped in name order. */
 function walkNeighbours(
   start: readonly string[],
-  adjacency: ReadonlyMap<string, readonly string[]>,
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
   depth: number,
   limit: number,
 ): { seen: Set<string>; truncated: boolean } {
@@ -4430,14 +4427,12 @@ function freshnessFrom(ops: readonly Operation[], metadata: MetadataView): Map<s
   return newest
 }
 
-/** Count the operations, and remember the newest stamp per entity they name. */
+/** Count the operations and the deletions, and the newest authored timestamp. */
 function opCounts(ops: readonly Operation[]): {
   operations: number
   deletions: number
   lastMutation: string | undefined
-  newest: Map<string, string>
 } {
-  const newest = new Map<string, string>()
   let operations = 0
   let deletions = 0
   let lastMutation: string | undefined
@@ -4449,13 +4444,9 @@ function opCounts(ops: readonly Operation[]): {
     if (op.type.endsWith(".delete")) {
       deletions += 1
     }
-    lastMutation = lastMutation === undefined || op.ts > lastMutation ? op.ts : lastMutation
-    for (const name of namesIn(op)) {
-      const known = newest.get(name)
-      if (known === undefined || op.ts > known) {
-        newest.set(name, op.ts)
-      }
+    if (lastMutation === undefined || compareStrings(op.ts, lastMutation) > 0) {
+      lastMutation = op.ts
     }
   }
-  return { operations, deletions, lastMutation, newest }
+  return { operations, deletions, lastMutation }
 }

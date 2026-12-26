@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { randomBytes } from "node:crypto"
-import type { Dirent } from "node:fs"
+import type { Dirent, Stats } from "node:fs"
 import {
   type FileHandle,
   mkdir,
@@ -17,6 +17,7 @@ import {
 import { dirname, join } from "node:path"
 import { compareStrings, sha256Hex } from "../canonical.js"
 import { isNotFound } from "../errors.js"
+import { fileStatToken } from "../file-stat.js"
 import {
   createHolderFile,
   holderToken,
@@ -126,7 +127,7 @@ export class FileBackend implements SyncBackend {
       // filesystem) two writes in one tick share all three, and an append guarded by
       // that token would be allowed to spend a sequence already spent.
       return {
-        token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
+        token: fileStatToken(info),
         size: info.size,
       }
     } catch (error) {
@@ -166,12 +167,7 @@ export class FileBackend implements SyncBackend {
   /** The object layer's token for a file, or `undefined` when it is absent. */
   private async objectStat(path: string): Promise<ObjectStat | undefined> {
     try {
-      const info = await stat(path)
-      return {
-        token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
-        size: info.size,
-        modifiedAt: info.mtimeMs,
-      }
+      return objectStatOf(await stat(path))
     } catch (error) {
       if (isNotFound(error)) {
         return undefined
@@ -184,13 +180,7 @@ export class FileBackend implements SyncBackend {
     const path = this.objectPath(key)
     try {
       const bytes = await readFile(path)
-      const info = await stat(path)
-      return {
-        bytes: new Uint8Array(bytes),
-        token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
-        size: info.size,
-        modifiedAt: info.mtimeMs,
-      }
+      return { bytes: new Uint8Array(bytes), ...objectStatOf(await stat(path)) }
     } catch (error) {
       if (isNotFound(error)) {
         return undefined
@@ -308,12 +298,7 @@ export class FileBackend implements SyncBackend {
             continue
           }
           const info = await stat(path)
-          objects.push({
-            key,
-            token: `${info.mtimeMs}:${info.ctimeMs}:${info.ino}:${info.size}`,
-            size: info.size,
-            modifiedAt: info.mtimeMs,
-          })
+          objects.push({ key, ...objectStatOf(info) })
         }
       }
     }
@@ -355,6 +340,11 @@ export class FileBackend implements SyncBackend {
       }
     })
   }
+}
+
+/** The object metadata of one filesystem stat. */
+function objectStatOf(info: Stats): ObjectStat {
+  return { token: fileStatToken(info), size: info.size, modifiedAt: info.mtimeMs }
 }
 
 /** Read a directory, or `undefined` when it does not exist yet. */

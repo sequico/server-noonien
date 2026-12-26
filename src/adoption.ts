@@ -8,9 +8,8 @@ import { createBackend, loadConfig } from "./config.js"
 import { warn } from "./diagnostics.js"
 import { MemoryGraph } from "./graph/graph.js"
 import {
-  DAEMON_SHARD_SUFFIX,
   IMPORT_SHARD_SUFFIX,
-  RESTORE_SHARD_SUFFIX,
+  isOwnShardNode,
   readJsonObject,
   stateKey,
   writeJsonObject,
@@ -19,7 +18,7 @@ import { parseOfficialMemory } from "./migrate.js"
 import { resolvePath } from "./paths.js"
 import { effectiveEnv } from "./settings.js"
 import { ShardLog } from "./store/log.js"
-import type { SyncBackend } from "./sync/backend.js"
+import { SHARD_EXTENSION, type SyncBackend } from "./sync/backend.js"
 
 /** One auto-import attempt's outcome. */
 export interface AutoImportResult {
@@ -33,13 +32,9 @@ export interface AutoImportResult {
 
 /** True for a shard this node's auto-import may have authored or that a daemon owns. */
 export function isOwnAutoImportShard(nodeId: string, shard: string): boolean {
-  const name = shard.endsWith(".jsonl") ? shard : `${shard}.jsonl`
-  const stem = name.slice(0, -".jsonl".length)
-  return (
-    stem === `${nodeId}${IMPORT_SHARD_SUFFIX}` ||
-    stem === `${nodeId}${RESTORE_SHARD_SUFFIX}` ||
-    stem === `${nodeId}${DAEMON_SHARD_SUFFIX}`
-  )
+  const name = shard.endsWith(SHARD_EXTENSION) ? shard : `${shard}${SHARD_EXTENSION}`
+  const stem = name.slice(0, -SHARD_EXTENSION.length)
+  return stem !== nodeId && isOwnShardNode(nodeId, stem)
 }
 
 /** The marker key under this scope's `state/<node>/`. */

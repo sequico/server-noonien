@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { sha256Hex } from "./canonical.js"
 import { loadConfig } from "./config.js"
@@ -71,7 +72,6 @@ export async function readDaemonRuntime(
   source: NodeJS.ProcessEnv = process.env,
 ): Promise<DaemonRuntimeFile | undefined> {
   const env = effectiveEnv(source)
-  const { readFile } = await import("node:fs/promises")
   try {
     const text = await readFile(defaultLocalStateFile(env), "utf8")
     const parsed = JSON.parse(text) as Partial<DaemonRuntimeFile>

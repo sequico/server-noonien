@@ -209,6 +209,25 @@ function jsonResponse(status: number, payload: unknown): Response {
   })
 }
 
+function sendJsonResponse(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): void {
+  response.writeHead(status, { "content-type": "application/json", ...headers })
+  response.end(JSON.stringify(payload))
+}
+
+function sendJsonError(
+  response: ServerResponse,
+  status: number,
+  error: string,
+  headers: Record<string, string> = {},
+): void {
+  sendJsonResponse(response, status, { error }, headers)
+}
+
 async function authenticate(
   request: IncomingMessage,
   authConfig: AuthConfig,
@@ -467,6 +486,10 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       }
     | undefined
 
+  const sdkLogger = {
+    warn: (...args: unknown[]) => warn(args.map((arg) => String(arg)).join(" ")),
+    debug: () => undefined,
+  }
   const asNodeRequest = (request: IncomingMessage): NodeIncomingMessageLike =>
     request as unknown as NodeIncomingMessageLike
   const legacyNotify = (uri: string): void => {
@@ -564,10 +587,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       ...(ctx.era === "legacy" && sessionOverride !== undefined
         ? { subscriptionOwner: sessionOverride }
         : {}),
-      logger: {
-        warn: (...args: unknown[]) => warn(args.map((arg) => String(arg)).join(" ")),
-        debug: () => undefined,
-      },
+      logger: sdkLogger,
     })
     scopedMetrics.counter(
       "noonien_mcp_server_create_total",
@@ -585,10 +605,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     legacy: "reject",
     bus,
     onerror: (error) => warn(describe(error)),
-    logger: {
-      warn: (...args: unknown[]) => warn(args.map((arg) => String(arg)).join(" ")),
-      debug: () => undefined,
-    },
+    logger: sdkLogger,
   })
 
   /** Re-read the configuration file and apply the reloadable, non-bind policy. */
@@ -701,13 +718,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       url.pathname !== "/metrics" &&
       url.pathname !== "/admin/reload"
     ) {
-      response.writeHead(404, { "content-type": "application/json" })
-      response.end(JSON.stringify({ error: "not found" }))
+      sendJsonError(response, 404, "not found")
       return
     }
     if (!isOriginAllowed(request, secure, extraOrigins, behindProxy)) {
-      response.writeHead(403, { "content-type": "application/json" })
-      response.end(JSON.stringify({ error: "forbidden origin" }))
+      sendJsonError(response, 403, "forbidden origin")
       return
     }
     const auth = await authenticate(request, authConfig)
@@ -718,8 +733,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     const authInfo = auth.authInfo
     if (url.pathname === "/metrics") {
       if (!authInfo.scopes.includes("memory:read")) {
-        response.writeHead(403, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "memory:read scope required" }))
+        sendJsonError(response, 403, "memory:read scope required")
         return
       }
       try {
@@ -746,29 +760,23 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     }
     if (url.pathname === "/admin/reload") {
       if (method !== "POST") {
-        response.writeHead(405, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "method not allowed" }))
+        sendJsonError(response, 405, "method not allowed")
         return
       }
       if (!authInfo.scopes.includes("memory:admin")) {
-        response.writeHead(403, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "memory:admin scope required" }))
+        sendJsonError(response, 403, "memory:admin scope required")
         return
       }
       try {
-        const report = reload()
-        response.writeHead(200, { "content-type": "application/json" })
-        response.end(JSON.stringify(report))
+        sendJsonResponse(response, 200, reload())
       } catch (error) {
-        response.writeHead(400, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: describe(error) }))
+        sendJsonError(response, 400, describe(error))
       }
       return
     }
     // /mcp: authenticate done, classify era and route.
     if (method !== "POST" && method !== "GET" && method !== "DELETE") {
-      response.writeHead(405, { "content-type": "application/json" })
-      response.end(JSON.stringify({ error: "method not allowed" }))
+      sendJsonError(response, 405, "method not allowed")
       return
     }
     const rawWeb = await toWebRequest(asNodeRequest(request))
@@ -813,8 +821,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         }
       }
       if (modernHandler === undefined) {
-        response.writeHead(503, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "server unavailable" }))
+        sendJsonError(response, 503, "server unavailable")
         return
       }
       try {
@@ -832,13 +839,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     if (typeof sessionId === "string" && sessionId !== "") {
       const existing = legacySessions.get(sessionId)
       if (existing === undefined) {
-        response.writeHead(404, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "unknown session" }))
+        sendJsonError(response, 404, "unknown session")
         return
       }
       if (subjectOf(existing.authInfo) !== subjectOf(authInfo)) {
-        response.writeHead(403, { "content-type": "application/json" })
-        response.end(JSON.stringify({ error: "session belongs to another authenticated subject" }))
+        sendJsonError(response, 403, "session belongs to another authenticated subject")
         return
       }
       refreshSessionPolicy(existing, authInfo)
@@ -847,8 +852,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       return
     }
     if (method !== "POST") {
-      response.writeHead(400, { "content-type": "application/json" })
-      response.end(JSON.stringify({ error: "missing mcp-session-id header" }))
+      sendJsonError(response, 400, "missing mcp-session-id header")
       return
     }
     let session: LegacySession | undefined
@@ -880,8 +884,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   const idleWaiters: (() => void)[] = []
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
     if (closing) {
-      response.writeHead(503, { "content-type": "application/json", connection: "close" })
-      response.end(JSON.stringify({ error: "server is draining" }))
+      sendJsonError(response, 503, "server is draining", { connection: "close" })
       return
     }
     activeRequests += 1
@@ -889,8 +892,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       .catch((error: unknown) => {
         warn(`HTTP request failed: ${describe(error)}`)
         if (!response.headersSent) {
-          response.writeHead(500, { "content-type": "application/json" })
-          response.end(JSON.stringify({ error: "internal error" }))
+          sendJsonError(response, 500, "internal error")
         } else {
           response.end()
         }

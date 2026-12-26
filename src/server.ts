@@ -1084,33 +1084,12 @@ const WRITE_ACTIONS = new Set<string>([
   ...EXTENSION_GROUP_ACTIONS.noonien_decide,
 ])
 
-/** Common optional write controls accepted by write extension actions. */
-function writeControlShape(): z.ZodRawShape {
-  return {
-    dryRun: z.boolean().optional().describe("Preview the result without writing"),
-    idempotencyKey: z
-      .string()
-      .min(1)
-      .max(256)
-      .optional()
-      .describe("Actor/scope-scoped idempotency key for safe retries"),
-    batch: z
-      .array(z.record(z.string(), z.unknown()))
-      .optional()
-      .describe("Ordered write actions committed as one transaction"),
-  }
-}
-
 function buildExtensionGroupSchemas() {
   return EXTENSION_GROUPS.map((group) => {
-    const controls = group.actions.some((action) => WRITE_ACTIONS.has(action))
-      ? writeControlShape()
-      : {}
     const inputVariants = group.actions.map((action) => {
       const spec = toolSchemaFor(action)
       return z.object({
         action: z.literal(action).describe(`Action to run: ${action}`),
-        ...(WRITE_ACTIONS.has(action) ? controls : {}),
         ...toolShape(spec.inputSchema, action),
       })
     })
@@ -1140,6 +1119,14 @@ let extensionGroupSchemaCache: ReturnType<typeof buildExtensionGroupSchemas> | u
 function extensionGroupSchemas(): ReturnType<typeof buildExtensionGroupSchemas> {
   extensionGroupSchemaCache ??= buildExtensionGroupSchemas()
   return extensionGroupSchemaCache
+}
+
+/** Normalize a tool result's structuredContent into the object an action result echoes. */
+function structuredPayload(structured: unknown): Record<string, unknown> {
+  if (typeof structured === "object" && structured !== null && !Array.isArray(structured)) {
+    return structured as Record<string, unknown>
+  }
+  return structured === undefined ? {} : { result: structured }
 }
 
 /**
@@ -1232,13 +1219,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
               dry ? { ...entryArguments, dryRun: true } : entryArguments,
               ctx,
             )
-            const structured = entryOutput.structuredContent
-            const payload =
-              typeof structured === "object" && structured !== null && !Array.isArray(structured)
-                ? (structured as Record<string, unknown>)
-                : structured === undefined
-                  ? {}
-                  : { result: structured }
+            const payload = structuredPayload(entryOutput.structuredContent)
             results.push({ action: entryAction, output: { action: entryAction, ...payload } })
           }
           return {
@@ -1295,13 +1276,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
           structuredContent?: unknown
           isError?: boolean
         }
-        const structured = output.structuredContent
-        const payload =
-          typeof structured === "object" && structured !== null && !Array.isArray(structured)
-            ? (structured as Record<string, unknown>)
-            : structured === undefined
-              ? {}
-              : { result: structured }
+        const payload = structuredPayload(output.structuredContent)
         return {
           ...output,
           ...(dry ? { structuredContent: { action, dryRun: true, ...payload } } : {}),
@@ -1551,13 +1526,7 @@ export function createMemoryServer(
   })
   const dispatcher = createResourceDispatcher(graph)
   registry.setValidator((uri) => {
-    let resolved: ReturnType<ResourceDispatcher["resolve"]>
-    try {
-      resolved = dispatcher.resolve(uri)
-    } catch (error) {
-      throw error instanceof Error ? error : new Error(String(error))
-    }
-    if (resolved === undefined) {
+    if (dispatcher.resolve(uri) === undefined) {
       throw new Error(`unknown resource URI ${JSON.stringify(uri)}`)
     }
   })

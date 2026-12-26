@@ -132,16 +132,20 @@ export interface ResourceRoute {
   read(input: ResourceReadInput): Promise<ReadResourceResult>
 }
 
-/** A route paired with the parsed pattern that matches a concrete URI. */
-interface ParsedRoute {
-  readonly route: ResourceRoute
+/** A parsed URI template: its host, path segments and whether it has variables. */
+interface ParsedTemplate {
   readonly host: string
   readonly segments: readonly (string | { readonly variable: string })[]
   readonly template: boolean
 }
 
+/** A route paired with the parsed pattern that matches a concrete URI. */
+interface ParsedRoute extends ParsedTemplate {
+  readonly route: ResourceRoute
+}
+
 /** Parse a URI template into host, path segments and whether it has variables. */
-function parseTemplate(template: string): ParsedRoute | undefined {
+function parseTemplate(template: string): ParsedTemplate | undefined {
   if (!template.startsWith("memory://")) {
     return undefined
   }
@@ -166,17 +170,12 @@ function parseTemplate(template: string): ParsedRoute | undefined {
       segments.push(segment)
     }
   }
-  return {
-    route: undefined as unknown as ResourceRoute,
-    host,
-    segments,
-    template: hasVariable,
-  }
+  return { host, segments, template: hasVariable }
 }
 
 /** Whether a parsed URL matches one route pattern, returning its path variables. */
 function matchParsed(
-  parsed: ParsedRoute,
+  parsed: ParsedTemplate,
   uri: URL,
 ): { readonly vars: Record<string, string> } | undefined {
   if (uri.hostname !== parsed.host) {
@@ -264,14 +263,8 @@ export class ResourceDispatcher {
     if (parsed === undefined) {
       throw new Error(`resource template "${route.uriTemplate}" is not a valid memory:// URI`)
     }
-    const bound: ParsedRoute = {
-      route,
-      host: parsed.host,
-      segments: parsed.segments,
-      template: parsed.template,
-    }
     this.routes.push(route)
-    this.parsed.set(route, bound)
+    this.parsed.set(route, { route, ...parsed })
   }
 
   /** Every route currently registered, in declaration order. */
@@ -301,24 +294,25 @@ export class ResourceDispatcher {
     if (uri.protocol !== "memory:") {
       return undefined
     }
-    const candidates = this.routes
-      .filter((route) => {
-        const parsed = this.parsed.get(route)
-        return parsed !== undefined && matchParsed(parsed, uri) !== undefined
-      })
-      .sort((left, right) => {
-        const leftParsed = this.parsed.get(left)
-        const rightParsed = this.parsed.get(right)
-        return Number(leftParsed?.template ?? false) - Number(rightParsed?.template ?? false)
-      })
-    for (const route of candidates) {
+    const candidates: {
+      readonly route: ResourceRoute
+      readonly vars: Record<string, string>
+      readonly template: boolean
+    }[] = []
+    for (const route of this.routes) {
       const parsed = this.parsed.get(route)
-      const matched = parsed === undefined ? undefined : matchParsed(parsed, uri)
-      if (matched === undefined) {
+      if (parsed === undefined) {
         continue
       }
-      const query = this.parseQuery(route, uri)
-      return { route, uri, query, vars: matched.vars }
+      const matched = matchParsed(parsed, uri)
+      if (matched !== undefined) {
+        candidates.push({ route, vars: matched.vars, template: parsed.template })
+      }
+    }
+    candidates.sort((left, right) => Number(left.template) - Number(right.template))
+    for (const candidate of candidates) {
+      const query = this.parseQuery(candidate.route, uri)
+      return { route: candidate.route, uri, query, vars: candidate.vars }
     }
     return undefined
   }
@@ -369,28 +363,18 @@ export class ResourceDispatcher {
     for (const route of this.routes) {
       const base = route.uriTemplate.split("{")[0] ?? route.uriTemplate
       const hasQueryTemplate = route.uriTemplate.includes("{?")
-      const hasPathVariable = /\{[A-Za-z][A-Za-z0-9]*\}/.test(
-        route.uriTemplate.split("{?")[0] ?? route.uriTemplate,
-      )
+      const hasPathVariable = this.parsed.get(route)?.template === true
       const config = {
         title: route.title,
         description: route.description,
         ...(route.mimeType === undefined ? {} : { mimeType: route.mimeType }),
       }
       const fallback = async (uri: URL): Promise<ReadResourceResult> => this.read(uri.href)
-      if (hasQueryTemplate) {
-        server.registerResource(
-          `${route.name}-template`,
-          new ResourceTemplate(route.uriTemplate, { list: undefined }),
-          config,
-          async (uri) => fallback(uri),
-        )
-      }
       if (!hasQueryTemplate && !hasPathVariable) {
         server.registerResource(route.name, base, config, async (uri) => fallback(uri))
-      } else if (hasPathVariable && !hasQueryTemplate) {
+      } else {
         server.registerResource(
-          route.name,
+          hasQueryTemplate ? `${route.name}-template` : route.name,
           new ResourceTemplate(route.uriTemplate, { list: undefined }),
           config,
           async (uri) => fallback(uri),
@@ -408,17 +392,7 @@ export class ResourceDispatcher {
 export function installResourceDispatcher(server: McpServer, dispatcher: ResourceDispatcher): void {
   server.server.use("resources/read", async (request, ctx, next) => {
     const uri = request.params?.["uri"]
-    if (typeof uri !== "string") {
-      return next(request, ctx)
-    }
-    let owned: boolean
-    try {
-      owned = dispatcher.resolve(uri) !== undefined
-    } catch {
-      // The route matches but the query is malformed: answer with the named error.
-      owned = true
-    }
-    if (!owned) {
+    if (typeof uri !== "string" || !dispatcher.owns(uri)) {
       return next(request, ctx)
     }
     return dispatcher.read(uri)

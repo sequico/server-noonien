@@ -3,12 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { createBackend, loadConfig } from "./config.js"
-import {
-  DAEMON_SHARD_SUFFIX,
-  IMPORT_SHARD_SUFFIX,
-  quarantineKey,
-  RESTORE_SHARD_SUFFIX,
-} from "./layout.js"
+import { isOwnShardNode, quarantineKey } from "./layout.js"
 import { acquireStoreLock } from "./store/lock.js"
 import { ShardLog } from "./store/log.js"
 import { nodeOfShard } from "./sync/backend.js"
@@ -53,12 +48,6 @@ async function repairWithBackend(
   }[]
 }> {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
-  const own = new Set([
-    config.nodeId,
-    `${config.nodeId}${IMPORT_SHARD_SUFFIX}`,
-    `${config.nodeId}${RESTORE_SHARD_SUFFIX}`,
-    `${config.nodeId}${DAEMON_SHARD_SUFFIX}`,
-  ])
   const result: {
     shard: string
     rewritten: boolean
@@ -67,7 +56,7 @@ async function repairWithBackend(
   }[] = []
   for (const shard of await backend.list()) {
     const stem = nodeOfShard(shard)
-    if (!own.has(stem)) {
+    if (!isOwnShardNode(config.nodeId, stem)) {
       continue
     }
     const log = new ShardLog(backend, stem)

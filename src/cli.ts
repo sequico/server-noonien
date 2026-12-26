@@ -1297,7 +1297,13 @@ export async function runCli(
               : `created ${report.created.join(", ")}`,
             report.configFile.path === ""
               ? "config file disabled"
-              : `config file ${report.configFile.path} (${report.configFile.created ? "created" : "present"})`,
+              : `config file ${report.configFile.path} (${
+                  report.configFile.created
+                    ? "created"
+                    : report.configFile.exists
+                      ? "present"
+                      : "missing"
+                })`,
           ]
           process.stdout.write(`${lines.join("\n")}\n`)
         }

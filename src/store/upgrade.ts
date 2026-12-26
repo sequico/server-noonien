@@ -26,6 +26,7 @@ export interface UpgradeReport {
   readonly changed: boolean
   readonly configFile: {
     readonly path: string
+    readonly exists: boolean
     readonly created: boolean
   }
 }
@@ -126,7 +127,8 @@ export async function upgradeStore(
     }
     const configPath = configFilePath(env)
     let configFileCreated = false
-    if (!check && configPath !== undefined && !existsSync(configPath)) {
+    let configFileExists = configPath !== undefined && existsSync(configPath)
+    if (!check && configPath !== undefined && !configFileExists) {
       await mkdir(dirname(configPath), { recursive: true })
       try {
         await writeFile(configPath, `${JSON.stringify(DEFAULT_CONFIG_TEMPLATE, null, 2)}\n`, {
@@ -135,11 +137,13 @@ export async function upgradeStore(
           mode: 0o600,
         })
         configFileCreated = true
+        configFileExists = true
         created.push(`config ${configPath}`)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
           throw error
         }
+        configFileExists = true
       }
     }
     return {
@@ -153,6 +157,7 @@ export async function upgradeStore(
       changed: created.length > 0,
       configFile: {
         path: configPath ?? "",
+        exists: configFileExists,
         created: configFileCreated,
       },
     }

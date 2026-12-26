@@ -59,10 +59,11 @@ const IdempotencyKeySchema = z
   .describe(
     "Actor/scope-scoped idempotency key; retries with the same payload return the stored result, a different payload is refused",
   )
-const BatchSchema = z
+const BatchEntriesSchema = z
   .array(z.record(z.string(), z.unknown()))
-  .optional()
+  .min(1)
   .describe("Ordered write actions committed together as one transaction")
+const BatchSchema = BatchEntriesSchema.optional()
 
 const SuccessResultSchema = z.object({
   success: z

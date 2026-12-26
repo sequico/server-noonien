@@ -170,18 +170,44 @@ function countInputElements(value: unknown): number {
   return 0
 }
 
+/** The current graph counts a write call is measured against. */
+interface LimitUsage {
+  readonly entities: number
+  readonly observations: number
+  readonly entityNames?: ReadonlySet<string>
+  readonly observationsByEntity?: ReadonlyMap<string, ReadonlySet<string>>
+}
+
+/** Counts accumulated across one call and its nested batch entries. */
+interface LimitCounts {
+  createdEntities: number
+  createdObservations: number
+  readonly projectedObservations: Map<string, Set<string>>
+  readonly seenObservations: Map<string, Set<string>>
+}
+
 /** Inspect a tool call's raw arguments against the configured limits. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: limit checks inspect payload, hygiene, batch, size and usage bounds
 export function checkToolCallLimits(
   tool: string,
   args: Record<string, unknown> | undefined,
   limits: ServerLimits,
-  usage?: {
-    readonly entities: number
-    readonly observations: number
-    readonly entityNames?: ReadonlySet<string>
-    readonly observationsByEntity?: ReadonlyMap<string, ReadonlySet<string>>
-  },
+  usage?: LimitUsage,
+): void {
+  checkToolLimits(tool, args, limits, usage, {
+    createdEntities: 0,
+    createdObservations: 0,
+    projectedObservations: new Map(),
+    seenObservations: new Map(),
+  })
+}
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: limit checks inspect payload, hygiene, batch, size and usage bounds
+function checkToolLimits(
+  tool: string,
+  args: Record<string, unknown> | undefined,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
 ): void {
   if (args === undefined) {
     return
@@ -235,8 +261,20 @@ export function checkToolCallLimits(
     "entityNames",
     "names",
     "entityTypes",
+    "batch",
   ]) {
     checkArray(key)
+  }
+  if (Array.isArray(args["batch"])) {
+    for (const entry of args["batch"] as unknown[]) {
+      if (!isRecord(entry)) {
+        continue
+      }
+      const { batch: _nestedBatch, ...entryArguments } = entry
+      const entryAction = entryArguments["action"]
+      const entryTool = typeof entryAction === "string" ? entryAction : tool
+      checkToolLimits(entryTool, entryArguments, limits, usage, counts)
+    }
   }
   const checkObservation = (value: unknown, path: string): void => {
     if (typeof value === "string" && value.length > limits.maxObservationLength) {
@@ -246,22 +284,18 @@ export function checkToolCallLimits(
       )
     }
   }
-  let createdEntities = 0
-  let createdObservations = 0
-  const projectedObservations = new Map<string, Set<string>>()
-  const seenObservations = new Map<string, Set<string>>()
   const projectedObservationSet = (entityName: string): Set<string> | undefined => {
     if (usage?.observationsByEntity === undefined) {
       return undefined
     }
-    let project = projectedObservations.get(entityName)
+    let project = counts.projectedObservations.get(entityName)
     if (project === undefined) {
       const existing = usage.observationsByEntity.get(entityName)
       if (existing === undefined) {
         return undefined
       }
       project = new Set(existing)
-      projectedObservations.set(entityName, project)
+      counts.projectedObservations.set(entityName, project)
     }
     return project
   }
@@ -274,16 +308,16 @@ export function checkToolCallLimits(
       if (existing?.has(content) === true) {
         return
       }
-      const seen = seenObservations.get(entityName) ?? new Set<string>()
+      const seen = counts.seenObservations.get(entityName) ?? new Set<string>()
       if (seen.has(content)) {
         return
       }
       seen.add(content)
-      seenObservations.set(entityName, seen)
-      createdObservations += 1
+      counts.seenObservations.set(entityName, seen)
+      counts.createdObservations += 1
       return
     }
-    createdObservations += 1
+    counts.createdObservations += 1
   }
   if (tool === "create_entities" && Array.isArray(args["entities"])) {
     const seenEntities = new Set<string>()
@@ -297,7 +331,7 @@ export function checkToolCallLimits(
           (usage?.entityNames === undefined || !usage.entityNames.has(name))
         if (createsEntity) {
           seenEntities.add(name)
-          createdEntities += 1
+          counts.createdEntities += 1
         }
         if (Array.isArray(record.observations)) {
           if (record.observations.length > limits.maxBatchEntries) {
@@ -411,7 +445,7 @@ export function checkToolCallLimits(
             }
             project.add(content)
             if (project.size > before) {
-              createdObservations += project.size - before
+              counts.createdObservations += project.size - before
             }
           }
         }
@@ -420,19 +454,22 @@ export function checkToolCallLimits(
   }
   // Soft entity/observation count caps: only a write that would raise the count is refused.
   if (usage !== undefined) {
-    if (createdEntities > 0 && usage.entities + createdEntities > limits.maxEntities) {
+    if (
+      counts.createdEntities > 0 &&
+      usage.entities + counts.createdEntities > limits.maxEntities
+    ) {
       throw new LimitError(
         "entities",
-        `creating ${createdEntities} entities would exceed the ${limits.maxEntities}-entity limit`,
+        `creating ${counts.createdEntities} entities would exceed the ${limits.maxEntities}-entity limit`,
       )
     }
     if (
-      createdObservations > 0 &&
-      usage.observations + createdObservations > limits.maxObservations
+      counts.createdObservations > 0 &&
+      usage.observations + counts.createdObservations > limits.maxObservations
     ) {
       throw new LimitError(
         "observations",
-        `adding ${createdObservations} observations would exceed the ${limits.maxObservations}-observation limit`,
+        `adding ${counts.createdObservations} observations would exceed the ${limits.maxObservations}-observation limit`,
       )
     }
   }

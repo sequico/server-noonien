@@ -69,8 +69,9 @@ export function logStructured(
   event: string,
   fields: Readonly<Record<string, unknown>> = {},
   level: "info" | "warn" | "error" = "info",
+  sourceEnv: NodeJS.ProcessEnv = process.env,
 ): void {
-  if (nonEmptyTrimmed(effectiveEnv(process.env)["NOONIEN_LOG"])?.toLowerCase() === "json") {
+  if (nonEmptyTrimmed(effectiveEnv(sourceEnv)["NOONIEN_LOG"])?.toLowerCase() === "json") {
     process.stderr.write(
       `${JSON.stringify({ ts: new Date().toISOString(), level, event, ...fields })}\n`,
     )

@@ -5,7 +5,12 @@
 import type { Implementation, ServerContext } from "@modelcontextprotocol/server"
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import { type OperationActor, stdioActor, withAuthoringContext } from "./actor.js"
+import {
+  currentAuthoringContext,
+  type OperationActor,
+  stdioActor,
+  withAuthoringContext,
+} from "./actor.js"
 import { type BlobMeta, blobLimitsFromEnv, decodeBlobBase64 } from "./blobs.js"
 import { isRecord } from "./canonical.js"
 import { logStructured, setNoticeSink } from "./diagnostics.js"
@@ -912,7 +917,7 @@ function registerMemoryToolDefinitions(
       annotations: annotationsUpdate,
     },
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: attach_blob validates blob limits, store availability and metadata linkage
-    async ({ entityName, content, data, hash, mime, name }) => {
+    async ({ entityName, content, data, hash, mime, name, dryRun }) => {
       const store = graph.blobStore()
       if (store === undefined) {
         throw new Error("attach_blob requires a store backend")
@@ -926,7 +931,8 @@ function registerMemoryToolDefinitions(
           throw new Error("attach_blob with data requires a mime type")
         }
         const bytes = decodeBlobBase64(data, blobLimitsFromEnv(graph.env).maxBytes)
-        meta = await store.put(bytes, mime, name)
+        meta =
+          dryRun === true ? store.prepare(bytes, mime, name) : await store.put(bytes, mime, name)
       } else {
         const existing = await store.stat(hash as string)
         if (existing === undefined) {
@@ -934,13 +940,16 @@ function registerMemoryToolDefinitions(
         }
         meta = name === undefined ? existing : { ...existing, name }
       }
-      await graph.attachBlob({
-        entityName,
-        content,
-        hash: meta.hash,
-        mime: meta.mime,
-        ...(meta.name === undefined ? {} : { name: meta.name }),
-      })
+      await graph.attachBlob(
+        {
+          entityName,
+          content,
+          hash: meta.hash,
+          mime: meta.mime,
+          ...(meta.name === undefined ? {} : { name: meta.name }),
+        },
+        dryRun === true ? { dryRun: true } : {},
+      )
       onMutate({ entities: [entityName], metadataOnly: true })
       return jsonToolResult(meta)
     },
@@ -1025,6 +1034,16 @@ interface CollectedExtensionTool {
     input: Record<string, unknown>,
     ctx: ServerContext,
   ) => Promise<{ content?: unknown; structuredContent?: unknown; isError?: boolean }>
+}
+
+/** A batch entry refused by its handler; carries the structured refusal for the caller. */
+class BatchEntryRefusal extends Error {
+  readonly result: unknown
+  constructor(result: unknown) {
+    super("batch entry refused")
+    this.name = "BatchEntryRefusal"
+    this.result = result
+  }
 }
 
 /** The structured refusal returned when a configured limit refuses a call. */
@@ -1126,30 +1145,86 @@ const WRITE_ACTIONS = new Set<string>([
 
 function buildExtensionGroupSchemas() {
   return EXTENSION_GROUPS.map((group) => {
-    const inputVariants = group.actions.map((action) => {
+    const writeActions = group.actions.filter((action) => WRITE_ACTIONS.has(action))
+    const actionInputVariants = group.actions.map((action) => {
       const spec = toolSchemaFor(action)
       return z.object({
         action: z.literal(action).describe(`Action to run: ${action}`),
         ...toolShape(spec.inputSchema, action),
       })
     })
+    const batchInputVariants = writeActions.map((action) =>
+      z.object({
+        action: z.literal(action).describe(`Action to run: ${action}`),
+        batch: z
+          .array(z.record(z.string(), z.unknown()))
+          .min(1)
+          .describe("Ordered write actions committed together as one transaction"),
+        dryRun: z.boolean().optional().describe("Preview the result and write nothing"),
+        idempotencyKey: z
+          .string()
+          .min(1)
+          .max(256)
+          .optional()
+          .describe(
+            "Actor/scope-scoped idempotency key; retries with the same payload return the stored result, a different payload is refused",
+          ),
+      }),
+    )
     const outputVariants = group.actions.map((action) => {
       const spec = toolSchemaFor(action)
       return z.object({
         action: z.literal(action).describe(`Action that ran: ${action}`),
         ...toolShape(spec.outputSchema, action),
+        dryRun: z.boolean().optional().describe("Present and true for a dry run"),
       })
     })
+    const outputVariantTuple = outputVariants as [
+      (typeof outputVariants)[number],
+      ...(typeof outputVariants)[number][],
+    ]
+    const batchOutputVariants = writeActions.map((action) =>
+      z.object({
+        action: z.literal(action).describe(`Action that ran: ${action}`),
+        results: z
+          .array(z.union(outputVariantTuple))
+          .describe("One result per executed batch entry, in request order"),
+        dryRun: z.boolean().optional().describe("Present and true for a dry run"),
+      }),
+    )
+    const inputVariants = [...actionInputVariants, ...batchInputVariants]
+    const allOutputVariants = [...outputVariants, ...batchOutputVariants]
+    const inputSchema =
+      batchInputVariants.length === 0
+        ? z.discriminatedUnion(
+            "action",
+            actionInputVariants as [
+              (typeof actionInputVariants)[number],
+              ...(typeof actionInputVariants)[number][],
+            ],
+          )
+        : z.union(
+            inputVariants as [(typeof inputVariants)[number], ...(typeof inputVariants)[number][]],
+          )
+    const outputSchema =
+      batchOutputVariants.length === 0
+        ? z.discriminatedUnion(
+            "action",
+            outputVariants as [
+              (typeof outputVariants)[number],
+              ...(typeof outputVariants)[number][],
+            ],
+          )
+        : z.union(
+            allOutputVariants as [
+              (typeof allOutputVariants)[number],
+              ...(typeof allOutputVariants)[number][],
+            ],
+          )
     return {
       name: group.name,
-      inputSchema: z.discriminatedUnion(
-        "action",
-        inputVariants as [(typeof inputVariants)[number], ...(typeof inputVariants)[number][]],
-      ),
-      outputSchema: z.discriminatedUnion(
-        "action",
-        outputVariants as [(typeof outputVariants)[number], ...(typeof outputVariants)[number][]],
-      ),
+      inputSchema,
+      outputSchema,
     }
   })
 }
@@ -1207,6 +1282,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     if (schema === undefined) {
       throw new Error(`extension group ${group.name} has no cached schema`)
     }
+    const allowedBatchActions = new Set(group.actions.filter((action) => WRITE_ACTIONS.has(action)))
     server.registerTool(
       group.name,
       {
@@ -1239,9 +1315,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
             }
             const entryRecord = entry
             const entryAction = entryRecord["action"]
-            if (typeof entryAction !== "string" || !WRITE_ACTIONS.has(entryAction)) {
+            if (typeof entryAction !== "string" || !allowedBatchActions.has(entryAction)) {
               throw new Error(
-                `${group.name} batch action ${JSON.stringify(entryAction)} is not a write action`,
+                `${group.name} batch action ${JSON.stringify(entryAction)} is not a write action of ${group.name}`,
               )
             }
             const entrySpec = collected.get(entryAction)
@@ -1255,10 +1331,27 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
               batch: _entryBatch,
               ...entryArguments
             } = entryRecord
+            const entrySchema = toolSchemaFor(entryAction).inputSchema as {
+              safeParse(
+                value: unknown,
+              ):
+                | { readonly success: true; readonly data: unknown }
+                | { readonly success: false; readonly error: { readonly message: string } }
+            }
+            const parsedEntry = entrySchema.safeParse(entryArguments)
+            if (!parsedEntry.success) {
+              throw new Error(
+                `${group.name} batch ${entryAction} entry is invalid: ${parsedEntry.error.message}`,
+              )
+            }
+            const validatedEntry = isRecord(parsedEntry.data) ? parsedEntry.data : entryArguments
             const entryOutput = await entrySpec.handler(
-              dry ? { ...entryArguments, dryRun: true } : entryArguments,
+              dry ? { ...validatedEntry, dryRun: true } : validatedEntry,
               ctx,
             )
+            if (entryOutput.isError === true) {
+              throw new BatchEntryRefusal(entryOutput)
+            }
             const payload = structuredPayload(entryOutput.structuredContent)
             results.push({ action: entryAction, output: { action: entryAction, ...payload } })
           }
@@ -1282,7 +1375,8 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
           return spec.handler(dry ? { ...argumentsObject, dryRun: true } : argumentsObject, ctx)
         }
         const useWriteWrapper =
-          WRITE_ACTIONS.has(action) && (dry || key !== undefined || batch !== undefined)
+          (WRITE_ACTIONS.has(action) || Array.isArray(batch)) &&
+          (dry || key !== undefined || batch !== undefined)
         let result: unknown
         try {
           result = useWriteWrapper
@@ -1300,6 +1394,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
         } catch (error) {
           if (error instanceof IdempotencyConflictError) {
             return idempotencyRefusal(error) as never
+          }
+          if (error instanceof BatchEntryRefusal) {
+            return error.result as never
           }
           throw error
         }
@@ -1424,7 +1521,9 @@ function registerGraphSubscriptions(
           void server.server.sendResourceUpdated({ uri }).catch(() => undefined)
         }
       }
-    })()
+    })().catch((error: unknown) => {
+      warn(`resource notification failed: ${describe(error)}`)
+    })
   }
 }
 
@@ -1560,7 +1659,13 @@ export function createMemoryServer(
     options.notifyResourceUpdated,
     options.subscriptionOwner,
   )
-  registerMemoryTools(server, graph, notify)
+  const guardedNotify: Notifier = (hint) => {
+    if (currentAuthoringContext()?.dryRun === true) {
+      return
+    }
+    notify(hint)
+  }
+  registerMemoryTools(server, graph, guardedNotify)
   if (options.tools !== undefined) {
     applyToolProfile(server, options.tools)
   }
@@ -1603,7 +1708,8 @@ export function createMemoryServer(
       effectiveRequest.params as { arguments?: Record<string, unknown> } | undefined
     )?.arguments
     const officialWrite = OFFICIAL_WRITE_TOOLS.has(tool)
-    const writeDryRun = officialWrite && rawWriteArguments?.["dryRun"] === true
+    const requestedDryRun = rawWriteArguments?.["dryRun"] === true
+    const writeDryRun = officialWrite && requestedDryRun
     const rawIdempotencyKey =
       officialWrite && rawWriteArguments !== undefined
         ? (rawWriteArguments["idempotencyKey"] ?? rawWriteArguments["idempotency_key"])
@@ -1650,13 +1756,21 @@ export function createMemoryServer(
               readonly observationsByEntity: ReadonlyMap<string, ReadonlySet<string>>
             }
           | undefined
+        const batchGrows = Array.isArray(effectiveArguments?.["batch"])
+          ? (effectiveArguments?.["batch"] as unknown[]).some(
+              (entry) =>
+                isRecord(entry) &&
+                (entry["action"] === "set_observations" || entry["action"] === "resolve_conflict"),
+            )
+          : false
         const growsCounts =
           tool === "create_entities" ||
           tool === "add_observations" ||
           tool === "set_observations" ||
           tool === "resolve_conflict" ||
           (tool === "noonien_edit" && effectiveArguments?.["action"] === "set_observations") ||
-          (tool === "noonien_decide" && effectiveArguments?.["action"] === "resolve_conflict")
+          (tool === "noonien_decide" && effectiveArguments?.["action"] === "resolve_conflict") ||
+          batchGrows
         if (growsCounts) {
           const current = await graph.readGraph()
           const entityNames = new Set(current.entities.map((entity) => entity.name))
@@ -1677,7 +1791,12 @@ export function createMemoryServer(
       } catch (error) {
         if (error instanceof LimitError) {
           outcome = "refused"
-          logStructured("tool_call_refused", { scope, tool, outcome, error: error.message })
+          logStructured(
+            "tool_call_refused",
+            { scope, tool, outcome, error: error.message },
+            "info",
+            graph.env,
+          )
           return limitRefusal(error.limit, error.message)
         }
         throw error
@@ -1692,6 +1811,7 @@ export function createMemoryServer(
               actor,
               ...(options.session === undefined ? {} : { session: options.session }),
               signal: callSignal,
+              ...(requestedDryRun ? { dryRun: true } : {}),
               notice: (level, message) => {
                 const log = (
                   ctx as { mcpReq?: { log?: (level: string, data: unknown) => Promise<void> } }
@@ -1723,7 +1843,7 @@ export function createMemoryServer(
       )
       if ((result as { isError?: unknown } | undefined)?.isError === true) {
         outcome = "error"
-        logStructured("tool_call_refused", { scope, tool, outcome })
+        logStructured("tool_call_refused", { scope, tool, outcome }, "info", graph.env)
       }
       const content = (result as { content?: unknown } | undefined)?.content
       if (Array.isArray(content)) {
@@ -1757,12 +1877,17 @@ export function createMemoryServer(
         return idempotencyRefusal(error)
       }
       outcome = "error"
-      logStructured("tool_call_refused", {
-        scope,
-        tool,
-        outcome,
-        error: describe(error),
-      })
+      logStructured(
+        "tool_call_refused",
+        {
+          scope,
+          tool,
+          outcome,
+          error: describe(error),
+        },
+        "info",
+        graph.env,
+      )
       throw error
     } finally {
       release?.()

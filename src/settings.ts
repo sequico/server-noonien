@@ -553,15 +553,24 @@ export function legacySettingEnvKeys(source: NodeJS.ProcessEnv = process.env): s
   return Object.keys(source)
     .filter(
       (name) =>
-        source[name] !== undefined && isSettingEnvName(name) && !isCliOverride(source, name),
+        isSettingEnvName(name) &&
+        !isCliOverride(source, name) &&
+        helperLegacyEnvValue(source[name]) !== undefined,
     )
     .sort()
+}
+
+function helperLegacyEnvValue(value: string | undefined): string | undefined {
+  return value === undefined || nonEmptyTrimmed(value) === undefined ? undefined : value
 }
 
 function legacySettingEnvEntries(source: NodeJS.ProcessEnv): Map<string, string> {
   const entries = new Map<string, string>()
   for (const name of legacySettingEnvKeys(source)) {
-    entries.set(name, source[name] as string)
+    const value = helperLegacyEnvValue(source[name])
+    if (value !== undefined) {
+      entries.set(name, value)
+    }
   }
   return entries
 }

@@ -359,6 +359,10 @@ export async function inProcessClient(
     env?: NodeJS.ProcessEnv,
     options?: { readonly dryRun?: boolean },
   ) => Promise<unknown>
+  const withSharedStoreLock = cliModule["withSharedStoreLock"] as <T>(
+    env: NodeJS.ProcessEnv,
+    task: () => Promise<T>,
+  ) => Promise<T>
   const auditTrail = auditModule["auditTrail"] as (
     ops: readonly unknown[],
     options?: { readonly since?: Date; readonly session?: string },
@@ -379,21 +383,30 @@ export async function inProcessClient(
     graph,
     env,
     export: (options = {}) =>
-      exportGraph(
-        {
-          out: options.out,
-          keep: options.keep ?? 7,
-          dryRun: options.dryRun === true,
-          format: options.format ?? "json",
-          verify: options.verify === true,
-          withBlobs: options.withBlobs === true,
-        },
-        env,
+      withSharedStoreLock(env, () =>
+        exportGraph(
+          {
+            out: options.out,
+            keep: options.keep ?? 7,
+            dryRun: options.dryRun === true,
+            format: options.format ?? "json",
+            verify: options.verify === true,
+            withBlobs: options.withBlobs === true,
+          },
+          env,
+        ),
       ),
     restore: (file, options = {}) => restoreFile(file, env, options),
     verifyBackup: async (file: string) => {
-      const snapshot = parseSnapshot(JSON.parse(await readFile(file, "utf8")))
-      return verifySnapshotObject(snapshot)
+      try {
+        const snapshot = parseSnapshot(JSON.parse(await readFile(file, "utf8")))
+        return await verifySnapshotObject(snapshot)
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
     },
     repair: () => repairShards(env),
     review: (days?: number) => graphObject.review(days === undefined ? {} : { days }),
@@ -415,7 +428,7 @@ export async function inProcessClient(
       if (!apply) {
         return { dryRun: true, targets: parsed }
       }
-      return applyForget(env, parsed)
+      return withSharedStoreLock(env, () => applyForget(env, parsed))
     },
   }
 }

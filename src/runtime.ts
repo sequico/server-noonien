@@ -141,6 +141,7 @@ export async function bootstrapRuntime(
         })
       }
       graph = createMemoryGraph(currentEnv, undefined, options.metrics)
+      graph.updateEnvironment(currentEnv, sourceEnv)
     } catch (error) {
       await storeLock?.release()
       throw error
@@ -161,10 +162,29 @@ export async function bootstrapRuntime(
     return reloadRuntimeSettings(sourceEnv, () => {
       const nextSettings = loadSettingsSnapshot(sourceEnv)
       const nextEnv = nextSettings.env as NodeJS.ProcessEnv
+      const nextConfig = loadConfig(nextEnv)
+      const changed = (
+        [
+          "backend",
+          "directory",
+          "nodeId",
+          "scope",
+          "s3",
+          "compactAfter",
+          "compactBytes",
+          "collect",
+          "keyFile",
+        ] as const
+      ).filter((field) => JSON.stringify(config[field]) !== JSON.stringify(nextConfig[field]))
+      if (changed.length > 0) {
+        throw new Error(
+          `configuration reload cannot change ${changed.join(", ")}; restart the process to apply`,
+        )
+      }
       const result = apply(nextEnv)
       settings = nextSettings
       currentEnv = nextEnv
-      activeGraph.updateEnvironment(nextEnv)
+      activeGraph.updateEnvironment(nextEnv, sourceEnv)
       return result
     })
   }

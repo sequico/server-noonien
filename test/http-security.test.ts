@@ -134,6 +134,56 @@ describe("HTTP origin checks", () => {
     expect(forbidden.status).toBe(403)
   })
 
+  it("rejects a foreign Host header and answers 413 for a body over the payload cap", async () => {
+    const handle = await startHttpServer({
+      env: {
+        NOONIEN_CONFIG_FILE: "",
+        NOONIEN_BACKEND: "memory",
+        NOONIEN_NODE_ID: "host-node",
+        NOONIEN_LIMIT_PAYLOAD_BYTES: "128",
+      },
+      host: "127.0.0.1",
+      port: 0,
+    })
+    handles.push(handle)
+    const url = new URL(handle.url)
+    const foreignHost = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: url.hostname,
+          port: Number(url.port),
+          path: "/metrics",
+          method: "GET",
+          headers: { host: "evil.example" },
+        },
+        (response) => {
+          response.resume()
+          response.on("end", () => resolve(response.statusCode ?? 0))
+        },
+      )
+      request.on("error", reject)
+      request.end()
+    })
+    expect(foreignHost).toBe(403)
+    const oversized = await fetch(`${handle.url}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "oversized", version: "0" },
+          pad: "x".repeat(256),
+        },
+      }),
+    })
+    expect(oversized.status).toBe(413)
+    await oversized.text()
+  })
+
   it("answers 403 for a malformed Host header instead of failing with 500", async () => {
     const handle = await startHttpServer({
       env: {

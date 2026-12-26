@@ -785,6 +785,95 @@ describe("memory MCP server", () => {
     })
   })
 
+  it("accepts batch-only grouped writes, validates entries and aborts on a stale precondition", async () => {
+    const graph = newGraph()
+    const client = connect(graph)
+    clients.push(client)
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: [] }],
+    })
+    const batched = await client.callTool("noonien_edit", {
+      action: "update_entities",
+      batch: [
+        { action: "update_entities", entities: [{ name: "Ada", newName: "Ada Lovelace" }] },
+        {
+          action: "set_observations",
+          entries: [{ entityName: "Ada Lovelace", key: "role", value: "analyst" }],
+        },
+      ],
+    })
+    expect(batched.isError).toBeUndefined()
+    expect(batched.structuredContent).toMatchObject({
+      action: "update_entities",
+      results: [
+        {
+          action: "update_entities",
+          results: [
+            { name: "Ada", renamedTo: "Ada Lovelace", entityType: "person", updated: true },
+          ],
+        },
+        {
+          action: "set_observations",
+          results: [
+            {
+              entityName: "Ada Lovelace",
+              key: "role",
+              content: "role: analyst",
+              action: "added",
+            },
+          ],
+        },
+      ],
+    })
+    expect(await graph.readGraph()).toMatchObject({
+      entities: [{ name: "Ada Lovelace", entityType: "person", observations: ["role: analyst"] }],
+    })
+
+    const invalid = await client.callTool("noonien_edit", {
+      action: "update_entities",
+      batch: [{ action: "set_observations", entries: [{ entityName: "Ada Lovelace" }] }],
+    })
+    expect(invalid.isError).toBe(true)
+    expect(invalid.content?.[0]?.text).toContain("entry is invalid")
+
+    const preview = await client.callTool("noonien_edit", {
+      action: "update_entities",
+      dryRun: true,
+      batch: [
+        { action: "update_entities", entities: [{ name: "Ada Lovelace", entityType: "company" }] },
+      ],
+    })
+    expect(preview.isError).toBeUndefined()
+    expect(preview.structuredContent).toMatchObject({
+      action: "update_entities",
+      dryRun: true,
+    })
+    expect((await graph.readGraph()).entities[0]?.entityType).toBe("person")
+
+    const refused = await client.callTool("noonien_edit", {
+      action: "update_entities",
+      batch: [
+        { action: "update_entities", entities: [{ name: "Ada Lovelace", entityType: "company" }] },
+        {
+          action: "update_entities",
+          entities: [{ name: "Ada Lovelace", entityType: "org", version: "stale-version" }],
+        },
+      ],
+    })
+    expect(refused.isError).toBe(true)
+    expect(refused.structuredContent).toMatchObject({
+      refused: "precondition",
+      expected: "stale-version",
+      actual: expect.any(String),
+    })
+    expect((await graph.readGraph()).entities[0]).toMatchObject({
+      name: "Ada Lovelace",
+      entityType: "person",
+      observations: ["role: analyst"],
+    })
+  })
+
   it("notifies a legacy subscriber of a concrete changes-template URI", async () => {
     const client = start()
     await client.initialize()

@@ -50,6 +50,7 @@ import { nonEmptyTrimmed, parseCommaList, parseFlag } from "./env.js"
 import type { GraphView, MemoryGraph } from "./graph/graph.js"
 import { HEALTH_METRICS_TTL_MS, type MemoryHealth, publishOperationalMetrics } from "./health.js"
 import {
+  isHostAllowed,
   isLoopbackHost,
   isOriginAllowed,
   loadTlsCredentials,
@@ -60,6 +61,7 @@ import { Metrics } from "./metrics.js"
 import { PACKAGE } from "./package.js"
 import { ALL_TOOLS, effectiveTools, profileFromEnv } from "./profile.js"
 import type { QuotaUsage } from "./quota.js"
+import { createResourceDispatcher } from "./resources.js"
 import { waitForDrainOrClose } from "./response-stream.js"
 import { bootstrapRuntime } from "./runtime.js"
 import {
@@ -160,7 +162,7 @@ function assertHttpExposure(
     false,
     "NOONIEN_HTTP_ALLOW_INSECURE",
   )
-  if (isLoopbackHost(host) || tls !== undefined) {
+  if (isLoopbackHost(host)) {
     return
   }
   if (authMode === "off") {
@@ -174,12 +176,58 @@ function assertHttpExposure(
             "set NOONIEN_AUTH or NOONIEN_HTTP_ALLOW_INSECURE=true",
     )
   }
-  if (!behindProxy) {
+  if (tls === undefined && !behindProxy) {
     throw new Error(
       `refusing to serve authenticated HTTP (auth=${authMode}) to non-loopback host ${host} ` +
         "over plain HTTP; configure HTTP TLS or set NOONIEN_HTTP_BEHIND_PROXY=true behind a trusted TLS-terminating proxy",
     )
   }
+}
+
+function normalizeHostname(value: string): string | undefined {
+  const candidate = value.includes(":") && !value.startsWith("[") ? `[${value}]` : value
+  try {
+    return new URL(`http://${candidate}`).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+function hostnameAllowlist(host: string, extraOrigins: ReadonlySet<string>): Set<string> {
+  const allowed = new Set<string>()
+  const trimmed = host.trim().toLowerCase()
+  if (trimmed === "0.0.0.0" || trimmed === "::" || trimmed === "[::]") {
+    allowed.add("*")
+  } else {
+    const normalized = normalizeHostname(trimmed)
+    if (normalized !== undefined) {
+      allowed.add(normalized)
+    }
+  }
+  if (isLoopbackHost(trimmed)) {
+    for (const name of ["localhost", "127.0.0.1", "::1", "[::1]"]) {
+      const normalized = normalizeHostname(name)
+      if (normalized !== undefined) {
+        allowed.add(normalized)
+      }
+    }
+  }
+  for (const origin of extraOrigins) {
+    try {
+      allowed.add(new URL(origin).hostname.toLowerCase())
+    } catch {
+      // Origins were validated when parsed.
+    }
+  }
+  return allowed
+}
+
+function isRequestBodyTooLarge(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false
+  }
+  const record = error as { name?: unknown; status?: unknown }
+  return record.name === "RequestBodyTooLargeError" || record.status === 413
 }
 
 async function loadHttpTls(env: NodeJS.ProcessEnv): Promise<HttpServerOptions["tls"]> {
@@ -227,6 +275,7 @@ function sendJsonError(
 async function authenticate(
   request: IncomingMessage,
   authConfig: AuthConfig,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ readonly authInfo: AuthInfo } | { readonly response: Response }> {
   if (authConfig.mode === "off") {
     return { authInfo: anonymousAuthInfo() }
@@ -237,7 +286,7 @@ async function authenticate(
     })
     return { authInfo }
   } catch (error) {
-    logStructured("auth_failure", { error: describe(error) }, "warn")
+    logStructured("auth_failure", { error: describe(error) }, "warn", env)
     if (error instanceof OAuthError) {
       return { response: bearerAuthChallengeResponse(error, {}) }
     }
@@ -452,6 +501,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   let profileState = profileFromEnv(env)
   assertHttpExposure(host, authConfig.mode, tls, behindProxy, env)
   let extraOrigins = parseAllowedOrigins(env)
+  let allowedHostnames = hostnameAllowlist(host, extraOrigins)
   let currentLimits = serverLimitsFromEnv(env)
   const metrics = options.metrics ?? new Metrics()
   const runtime = await bootstrapRuntime({
@@ -466,6 +516,12 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
   env = runtime.env
   const scopedMetrics = metrics.withDefaults({ scope: config.scope })
   const sharedSubscriptions = new SubscriptionRegistry()
+  const subscriptionDispatcher = createResourceDispatcher(activeGraph)
+  sharedSubscriptions.setValidator((uri) => {
+    if (subscriptionDispatcher.resolve(uri) === undefined) {
+      throw new Error(`unknown resource URI ${JSON.stringify(uri)}`)
+    }
+  })
   const sharedLimiter = new CallRateLimiter(currentLimits)
   const bus = new InMemoryServerEventBus((error) => warn(describe(error)))
   const legacySessions = new Map<string, LegacySession>()
@@ -622,6 +678,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       profileState = nextProfile
       currentLimits = nextLimits
       extraOrigins = nextOrigins
+      allowedHostnames = hostnameAllowlist(host, nextOrigins)
       sharedLimiter.updateLimits(nextLimits)
       for (const session of legacySessions.values()) {
         refreshSessionPolicy(session, session.authInfo, { force: true })
@@ -691,7 +748,12 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       const headers = new Headers(web.headers)
       headers.delete("content-length")
       headers.set("content-type", "application/json")
-      return new Request(web.url, { method: web.method, headers, body: JSON.stringify(body) })
+      return new Request(web.url, {
+        method: web.method,
+        headers,
+        body: JSON.stringify(body),
+        signal: web.signal,
+      })
     } catch {
       return web
     }
@@ -715,11 +777,15 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       sendJsonError(response, 404, "not found")
       return
     }
-    if (!isOriginAllowed(request, secure, extraOrigins, behindProxy)) {
+    if (!isHostAllowed(request, allowedHostnames)) {
+      sendJsonError(response, 403, "forbidden host")
+      return
+    }
+    if (!isOriginAllowed(request, secure, extraOrigins, behindProxy, allowedHostnames)) {
       sendJsonError(response, 403, "forbidden origin")
       return
     }
-    const auth = await authenticate(request, authConfig)
+    const auth = await authenticate(request, authConfig, env)
     if ("response" in auth) {
       await sendWebResponse(response, auth.response, acceptEncodingOf(request))
       return
@@ -773,7 +839,26 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
       sendJsonError(response, 405, "method not allowed")
       return
     }
-    const rawWeb = await toWebRequest(asNodeRequest(request))
+    const abortController = new AbortController()
+    request.once("aborted", () => abortController.abort())
+    response.once("close", () => {
+      if (!response.writableEnded) {
+        abortController.abort()
+      }
+    })
+    let rawWeb: Request
+    try {
+      rawWeb = await toWebRequest(asNodeRequest(request), undefined, {
+        signal: abortController.signal,
+        maxRequestBodySize: currentLimits.maxPayloadBytes,
+      })
+    } catch (error) {
+      if (isRequestBodyTooLarge(error)) {
+        sendJsonError(response, 413, "request body too large", { connection: "close" })
+        return
+      }
+      throw error
+    }
     const web = await applyWriteHeaders(rawWeb, request)
     const legacy = await isLegacyRequest(web)
     if (!legacy) {
@@ -900,28 +985,31 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
         }
       })
   }
-  const server: Server =
-    tls === undefined
-      ? createHttpServer(handler)
-      : createHttpsServer(
-          {
-            key: tls.key,
-            cert: tls.cert,
-            ...(tls.ca === undefined ? {} : { ca: tls.ca }),
-            minVersion: tls.minVersion ?? "TLSv1.2",
-            ...(tls.ciphers === undefined ? {} : { ciphers: tls.ciphers }),
-          },
-          handler,
-        )
-  server.requestTimeout = 0
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(port, host, () => resolve())
-  }).catch(async (error: unknown) => {
-    await modernHandler?.close()
-    await runtime.close()
+  let server: Server
+  try {
+    server =
+      tls === undefined
+        ? createHttpServer(handler)
+        : createHttpsServer(
+            {
+              key: tls.key,
+              cert: tls.cert,
+              ...(tls.ca === undefined ? {} : { ca: tls.ca }),
+              minVersion: tls.minVersion ?? "TLSv1.2",
+              ...(tls.ciphers === undefined ? {} : { ciphers: tls.ciphers }),
+            },
+            handler,
+          )
+    server.requestTimeout = 0
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(port, host, () => resolve())
+    })
+  } catch (error) {
+    await modernHandler?.close().catch(() => undefined)
+    await runtime.close().catch(() => undefined)
     throw error
-  })
+  }
   const address = server.address() as AddressInfo
   const boundHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
   const scheme = tls === undefined ? "http" : "https"

@@ -279,6 +279,35 @@ describe("F19 server limits, cancellation and content hygiene", () => {
         original,
       ),
     ).toThrow(/element limit/)
+    const batchLimits = serverLimitsFromEnv({
+      NOONIEN_BACKEND: "memory",
+      NOONIEN_LIMIT_OBSERVATIONS: "1",
+    })
+    expect(() =>
+      checkToolCallLimits(
+        "noonien_edit",
+        {
+          action: "update_entities",
+          batch: [
+            {
+              action: "set_observations",
+              entries: [{ entityName: "Ada", key: "role", value: "analyst" }],
+            },
+            {
+              action: "set_observations",
+              entries: [{ entityName: "Ada", key: "city", value: "Ancona" }],
+            },
+          ],
+        },
+        batchLimits,
+        {
+          entities: 1,
+          observations: 0,
+          entityNames: new Set(["Ada"]),
+          observationsByEntity: new Map([["Ada", new Set<string>()]]),
+        },
+      ),
+    ).toThrow(/observation.*limit/)
   })
 
   it("recovers rate limits, aborts timed-out work and leaves cancelled writes unwritten", async () => {

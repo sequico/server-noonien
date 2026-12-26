@@ -59,9 +59,12 @@ function chunkLimit(
   bufferedChunks: number,
   nextBytes: number,
   maxBytes: number,
-): "truncate" | "too-large" | undefined {
+): "keep-first-truncated" | "truncate" | "too-large" | undefined {
   if (keepFirstChunk) {
-    return nextBytes > maxBytes && bufferedChunks > 0 ? "truncate" : undefined
+    if (nextBytes > maxBytes) {
+      return bufferedChunks === 0 ? "keep-first-truncated" : "truncate"
+    }
+    return undefined
   }
   return nextBytes > maxBytes ? "too-large" : undefined
 }
@@ -108,6 +111,12 @@ export function readBoundedBody(
         next,
         options.maxBytes,
       )
+      if (limit === "keep-first-truncated") {
+        chunks.push(buffer)
+        request.destroy()
+        finish({ bytes: Buffer.concat(chunks), truncated: true })
+        return
+      }
       if (limit === "truncate") {
         request.destroy()
         finish({ bytes: Buffer.concat(chunks), truncated: true })
@@ -155,12 +164,47 @@ export function sendJsonResponse(
   response.end(JSON.stringify(payload))
 }
 
+function hostnameOfHostHeader(host: string): string | undefined {
+  try {
+    return new URL(`http://${host}`).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+/** True when the request Host names this server rather than an attacker DNS name. */
+export function isHostAllowed(
+  request: IncomingMessage,
+  allowedHostnames: ReadonlySet<string>,
+): boolean {
+  const host = request.headers.host
+  if (typeof host !== "string" || host === "") {
+    return false
+  }
+  const hostname = hostnameOfHostHeader(host)
+  if (hostname === undefined) {
+    return false
+  }
+  if (allowedHostnames.has(hostname)) {
+    return true
+  }
+  // A wildcard bind accepts direct IP-literal hosts but never arbitrary DNS names.
+  if (
+    allowedHostnames.has("*") &&
+    (hostname.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(hostname))
+  ) {
+    return true
+  }
+  return false
+}
+
 /** One browser-origin check for the Streamable HTTP API. */
 export function isOriginAllowed(
   request: IncomingMessage,
   tls: boolean,
   extraOrigins: ReadonlySet<string>,
   behindProxy: boolean,
+  allowedHostnames: ReadonlySet<string>,
 ): boolean {
   const origin = request.headers.origin
   if (typeof origin !== "string" || origin === "") {
@@ -176,7 +220,7 @@ export function isOriginAllowed(
     return false
   }
   const host = request.headers.host
-  if (typeof host === "string" && host !== "") {
+  if (typeof host === "string" && host !== "" && isHostAllowed(request, allowedHostnames)) {
     try {
       const scheme = tls || behindProxy ? "https" : "http"
       const own = `${scheme}://${host}`

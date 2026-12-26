@@ -147,7 +147,6 @@ Global options:
   --idempotency-key <key>  Actor/scope idempotency key for writes (retry returns the
                      stored result; a different payload with the same key is refused)
   --dry-run          Preview a write without committing (where the command accepts it)
-  --batch <json>     Batch input for commands that accept an ordered batch
 
 Run \`noonien help <command>\` for arguments, options, output and examples.
 
@@ -743,7 +742,7 @@ async function verifyBackup(
     process.stdout.write(`FAILED ${file}: ${result.reason ?? "verification failed"}\n`)
   }
   // Record the verification result in this node's marker.
-  if (!file.endsWith(".md") && (result.digest !== undefined || !result.ok)) {
+  if (!file.endsWith(".md")) {
     await withSharedStoreLock(env, async () => {
       const config = loadConfig(env)
       const backend = createBackend(config, env)
@@ -1082,7 +1081,6 @@ export async function runCli(argv: string[]): Promise<void> {
       "pull-replicas": { type: "boolean" },
       "new-key-file": { type: "string" },
       "idempotency-key": { type: "string" },
-      batch: { type: "string" },
     },
   })
   if (values.version === true) {

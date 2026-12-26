@@ -597,15 +597,11 @@ function formatScalar(path: string, value: unknown, kind: ConfigKind): string {
       }
       return String(value)
     case "boolean":
-      if (typeof value !== "boolean") {
-        throw new Error(`configuration field ${path} must be a boolean`)
-      }
-      return value ? "true" : "false"
     case "toggle":
       if (typeof value !== "boolean") {
         throw new Error(`configuration field ${path} must be a boolean`)
       }
-      return value ? "on" : "off"
+      return kind === "toggle" ? (value ? "on" : "off") : value ? "true" : "false"
     case "stringList":
       if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
         throw new Error(`configuration field ${path} must be an array of strings`)
@@ -846,6 +842,15 @@ function backupLegacySettings(path: string): string {
   return backup
 }
 
+/** Drop the configuration-file and stat caches after a write or before a reload. */
+function clearResolutionCaches(resetResolved = false): void {
+  configCache = new Map()
+  statCache = new Map()
+  if (resetResolved) {
+    resolvedEnvs = new WeakMap()
+  }
+}
+
 /**
  * Seamlessly migrate v1 settings (an unversioned configuration file and/or
  * recognised v1 setting environment variables) into the canonical v2 JSON file:
@@ -909,8 +914,7 @@ export function migrateLegacySettings(
     } catch (error) {
       throw new Error(`cannot migrate legacy settings to ${path}: ${describe(error)}`)
     }
-    configCache = new Map()
-    statCache = new Map()
+    clearResolutionCaches()
     return { migrated: true, path, backup: undefined, legacyEnvKeys, reason: undefined }
   }
   let raw: unknown
@@ -939,18 +943,13 @@ export function migrateLegacySettings(
     all.set(name, value)
   }
   const object = configObjectFromEnvValues(all)
-  let backup: string
+  const backup = backupLegacySettings(path)
   try {
-    backup = backupLegacySettings(path)
     atomicWriteSettings(path, object)
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("cannot back up")) {
-      throw error
-    }
     throw new Error(`cannot migrate legacy settings to ${path}: ${describe(error)}`)
   }
-  configCache = new Map()
-  statCache = new Map()
+  clearResolutionCaches()
   return { migrated: true, path, backup, legacyEnvKeys, reason: undefined }
 }
 
@@ -1132,9 +1131,7 @@ export function restoreConfigResolution(snapshot: ConfigResolutionSnapshot): voi
  */
 export function reloadEffectiveEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const previous = snapshotConfigResolution()
-  configCache = new Map()
-  statCache = new Map()
-  resolvedEnvs = new WeakMap()
+  clearResolutionCaches(true)
   try {
     return effectiveEnv(env)
   } catch (error) {

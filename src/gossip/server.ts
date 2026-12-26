@@ -273,17 +273,12 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: request handler enforces draining, budgets, routing and authentication
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
     if (closing) {
-      response.writeHead(503, { "content-type": "application/json", connection: "close" })
-      response.end(JSON.stringify({ error: "server is draining" }))
+      send(response, 503, { error: "server is draining" }, { connection: "close" })
       return
     }
     const refused = checkPeerLimits(options, request)
     if (refused !== undefined) {
-      response.writeHead(429, {
-        "content-type": "application/json",
-        "retry-after": "1",
-      })
-      response.end(JSON.stringify({ error: refused }))
+      send(response, 429, { error: refused }, { "retry-after": "1" })
       return
     }
     let byteStates = peerByteState.get(options)
@@ -301,12 +296,11 @@ export function startGossipServer(options: GossipServerOptions): Promise<GossipS
     const declared = Number(request.headers["content-length"] ?? "0")
     const declaredBytes = Number.isFinite(declared) && declared > 0 ? declared : 0
     if (current.bytes + declaredBytes > byteLimit) {
-      response.writeHead(429, {
-        "content-type": "application/json",
-        "retry-after": "1",
-      })
-      response.end(
-        JSON.stringify({ error: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` }),
+      send(
+        response,
+        429,
+        { error: `bytes-per-round limit ${byteLimit} exceeded for ${limitKey}` },
+        { "retry-after": "1" },
       )
       return
     }
@@ -613,14 +607,6 @@ function parseByteRange(header: string, total: number): ByteRange {
   return start <= end && end < total ? { start, end } : "unsatisfiable"
 }
 
-function sendRangeNotSatisfiable(response: ServerResponse, total: number): void {
-  response.writeHead(416, {
-    "content-range": `bytes */${total}`,
-    "content-type": "application/json",
-  })
-  response.end(JSON.stringify({ error: "range not satisfiable" }))
-}
-
 /** The host a request came from, its IPv4-mapped IPv6 prefix stripped. */
 function sourceHost(request: IncomingMessage): string | undefined {
   const remote = request.socket.remoteAddress
@@ -802,7 +788,12 @@ async function handleGet(
         return true
       }
       if (parsed === "unsatisfiable") {
-        sendRangeNotSatisfiable(response, compressed.byteLength)
+        send(
+          response,
+          416,
+          { error: "range not satisfiable" },
+          { "content-range": `bytes */${compressed.byteLength}` },
+        )
         return true
       }
       const slice = compressed.subarray(parsed.start, parsed.end + 1)
@@ -858,7 +849,12 @@ async function handleGet(
         return true
       }
       if (parsed === "unsatisfiable") {
-        sendRangeNotSatisfiable(response, blob.bytes.byteLength)
+        send(
+          response,
+          416,
+          { error: "range not satisfiable" },
+          { "content-range": `bytes */${blob.bytes.byteLength}` },
+        )
         return true
       }
       const slice = blob.bytes.subarray(parsed.start, parsed.end + 1)
@@ -1208,13 +1204,18 @@ async function writeOperations(response: ServerResponse, ops: readonly Operation
   }
 }
 
-function send(response: ServerResponse, status: number, payload: unknown): void {
+function send(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  headers: Record<string, string> = {},
+): void {
   if (response.headersSent) {
     response.end()
     return
   }
   const body = JSON.stringify(payload)
-  response.writeHead(status, { "content-type": "application/json" })
+  response.writeHead(status, { "content-type": "application/json", ...headers })
   response.end(body)
 }
 

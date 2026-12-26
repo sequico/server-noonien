@@ -304,6 +304,16 @@ export const MAX_LEGACY_SESSIONS = 256
 
 const MAX_OPERATION_SESSION_LENGTH = 256
 
+function containsControlCharacter(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint <= 0x1f || codePoint === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
 /** Validate an optional client session hint before stamping it on operations. */
 function operationSessionId(value: unknown): string | undefined {
   if (typeof value !== "string") {
@@ -313,7 +323,7 @@ function operationSessionId(value: unknown): string | undefined {
   if (
     trimmed === undefined ||
     trimmed.length > MAX_OPERATION_SESSION_LENGTH ||
-    /[\u0000-\u001f\u007f]/.test(trimmed)
+    containsControlCharacter(trimmed)
   ) {
     return undefined
   }
@@ -437,6 +447,7 @@ async function sendWebResponse(
       response.setHeader("content-encoding", encoding)
       const vary = web.headers.get("vary")
       response.setHeader("vary", vary === null ? "accept-encoding" : `${vary}, accept-encoding`)
+      response.flushHeaders()
       const abort = new AbortController()
       const onClose = (): void => abort.abort()
       response.once("close", onClose)
@@ -504,6 +515,7 @@ async function sendWebResponse(
     response.end()
     return
   }
+  response.flushHeaders()
   const reader = web.body.getReader()
   let writable = true
   const onClose = (): void => {
@@ -735,6 +747,7 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
 
   /** Re-read the configuration file and apply the reloadable, non-bind policy. */
   const reload = (): ReloadReport => {
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: reload reapplies auth, limits, origins and legacy sessions
     return runtime.reload((nextEnv) => {
       const nextAuth = options.auth ?? loadAuthConfig(nextEnv)
       const nextEnvBehindProxy = parseFlag(
@@ -787,11 +800,11 @@ export async function startHttpServer(options: HttpServerOptions = {}): Promise<
     })
   }
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: maps HTTP write headers onto one or many JSON-RPC tool calls
   const applyWriteHeaders = async (
     web: Request,
     request: IncomingMessage,
     response: ServerResponse,
+    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: maps HTTP write headers onto one or many JSON-RPC tool calls
   ): Promise<Request | undefined> => {
     if (web.method !== "POST") {
       return web

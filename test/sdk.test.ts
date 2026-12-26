@@ -62,8 +62,7 @@ describe("F38 typed client SDK", () => {
     const manifest = JSON.parse(
       await readFile(new URL("../packages/client/package.json", import.meta.url), "utf8"),
     ) as { version: string }
-    let captured: { params?: { clientInfo?: { name: string; version: string } } } | undefined =
-      undefined
+    let captured: { params?: { clientInfo?: { name: string; version: string } } } | undefined
     const fakeFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
       captured = JSON.parse(String(init?.body)) as typeof captured
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), {
@@ -121,7 +120,7 @@ describe("F38 typed client SDK", () => {
     }
     const first = await startHttpServer({ env, host: "127.0.0.1", port: 0 })
     const port = first.port
-    const client = new NoonienHttpClient({ url: first.url })
+    const client = new NoonienHttpClient({ url: first.url, headers: { connection: "close" } })
     await client.initialize()
     await first.close()
     const second = await startHttpServer({ env, host: "127.0.0.1", port })

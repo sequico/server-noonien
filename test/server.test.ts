@@ -216,9 +216,10 @@ describe("memory MCP server", () => {
   })
 
   it("returns idempotency conflicts from read_conflicts", async () => {
-    const backend = new MemoryBackend()
-    const one = new MemoryGraph(new ShardLog(backend, "n1"))
-    const two = new MemoryGraph(new ShardLog(backend, "n2"))
+    const shared = new MemoryBackend()
+    const one = new MemoryGraph(new ShardLog(shared, "n1"))
+    const twoBackend = new MemoryBackend()
+    const two = new MemoryGraph(new ShardLog(twoBackend, "n2"))
     await one.createEntities([{ name: "Ada", entityType: "person", observations: [] }], {
       idempotencyKey: "shared",
       request: { node: "n1" },
@@ -227,6 +228,11 @@ describe("memory MCP server", () => {
       idempotencyKey: "shared",
       request: { node: "n2" },
     })
+    const peerShard = await twoBackend.read("n2.jsonl")
+    if (peerShard === undefined) {
+      throw new Error("expected the peer shard")
+    }
+    await shared.append("n2.jsonl", peerShard)
     const client = connect(one)
     clients.push(client)
     await client.initialize()

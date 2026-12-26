@@ -1751,14 +1751,19 @@ export function createMemoryServer(
       | undefined
     const rawName = params?.name
     const tool = typeof rawName === "string" ? rawName : "unknown"
-    const effectiveRequest = request
+    const rawArgumentsValue = params?.arguments
+    const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
+    const effectiveRequest =
+      params !== undefined && rawArgumentsValue !== undefined && !isRecord(rawArgumentsValue)
+        ? ({
+            ...request,
+            params: { ...params, arguments: {} },
+          } as typeof request)
+        : request
     const scope = options.scope ?? "default"
     const started = performance.now()
     let outcome = "ok"
     let release: (() => void) | undefined
-    const rawArgumentsValue = (effectiveRequest.params as { arguments?: unknown } | undefined)
-      ?.arguments
-    const rawWriteArguments = isRecord(rawArgumentsValue) ? rawArgumentsValue : undefined
     const requestedDryRun = isExtensionWriteTool(tool) && rawWriteArguments?.["dryRun"] === true
     let effectiveArguments: Record<string, unknown> | undefined
     try {

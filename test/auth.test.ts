@@ -445,16 +445,26 @@ describe("HTTP authentication modes", () => {
         if (remaining <= 0) {
           throw new Error(`timed out waiting for ${needle}`)
         }
-        const next = await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`timed out waiting for ${needle}`)), remaining),
-          ),
-        ])
-        if (next === undefined || next.done === true) {
-          throw new Error(`stream ended waiting for ${needle}`)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          const next = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`timed out waiting for ${needle}`)),
+                remaining,
+              )
+            }),
+          ])
+          if (next === undefined || next.done === true) {
+            throw new Error(`stream ended waiting for ${needle}`)
+          }
+          received += decoder.decode(next.value, { stream: true })
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer)
+          }
         }
-        received += decoder.decode(next.value, { stream: true })
       }
     }
     const create = (id: number, name: string, headers: Record<string, string>) =>
@@ -489,10 +499,16 @@ describe("HTTP authentication modes", () => {
       expect(handle.reload().auth).toBe("bearer")
       const second = await create(4, "Grace", secondSession)
       expect(second.status).toBe(200)
+      let quietTimer: ReturnType<typeof setTimeout> | undefined
       const next = await Promise.race([
         reader.read(),
-        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 200)),
+        new Promise<undefined>((resolve) => {
+          quietTimer = setTimeout(() => resolve(undefined), 200)
+        }),
       ])
+      if (quietTimer !== undefined) {
+        clearTimeout(quietTimer)
+      }
       if (next !== undefined) {
         received += decoder.decode(next.value, { stream: true })
       }

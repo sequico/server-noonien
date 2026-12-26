@@ -8,6 +8,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
+    setupFiles: ["./test/setup-env.ts"],
     isolate: false,
     clearMocks: true,
     mockReset: true,

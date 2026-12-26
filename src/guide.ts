@@ -274,14 +274,14 @@ confirm?, version? }] }.
 Writes 'key: value', replacing every observation owned by key (exactly key or
 starting 'key: '); key may not contain ': '. A missing entity fails the call.
 action is added, replaced or unchanged. Source/expiresAt (TTL) attach
-provenance; confirm: true records freshness for an unchanged value without
-rewriting. Expired facts are flagged, not hidden, unless retention
-enforcement is enabled. Unchanged with neither confirm nor metadata writes
-nothing; unchanged with metadata reports metadataUpdated: true; confirmed reports
-confirmed: true. Returns { results:
+provenance; confirm: true only records freshness for an unchanged value without
+rewriting (it has no effect on added or replaced). Expired facts are flagged, not
+hidden, unless retention enforcement is enabled. Unchanged with neither confirm
+nor metadata writes nothing; unchanged with metadata reports metadataUpdated: true;
+confirmed reports confirmed: true (both may be true). Returns { results:
 [{ entityName, key, content, action, confirmed?, metadataUpdated? }] }.
 ~~~json
-{ "name": "noonien_edit", "arguments": { "action": "set_observations", "entries": [ { "entityName": "Ada", "key": "role", "value": "lead", "source": "team notes", "confirm": true } ] } }
+{ "name": "noonien_edit", "arguments": { "action": "set_observations", "entries": [ { "entityName": "Ada", "key": "role", "value": "lead", "source": "team notes" } ] } }
 ~~~
 ### merge_entities
 Input: { merges: [{ from, into, fromVersion?, intoVersion? }], dryRun?: boolean }.

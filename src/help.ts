@@ -218,9 +218,10 @@ checkpoint status.
 Options:
   --json  emit one JSON object with every report and warnings
 Exit status: 1 on parse errors, torn lines, orphan relations, incomplete
-transactions or idempotency conflicts; 0 otherwise. Never rewrites store data or
-configuration during the check; on the first v2 invocation with legacy settings,
-automatic v1 settings migration still writes the config file once.
+transactions or idempotency conflicts; 0 otherwise. Does not modify authored shards
+or configuration during the check (it may refresh the derived checkpoint); on the
+first v2 invocation with legacy settings, automatic v1 settings migration still
+writes the config file once.
 
 Example:
   noonien doctor --json

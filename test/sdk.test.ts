@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import { readdir, rm, writeFile } from "node:fs/promises"
+import { readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { inProcessClient, NoonienHttpClient } from "../packages/client/src/index.js"
@@ -56,6 +56,27 @@ describe("F38 typed client SDK", () => {
     expect(asOf.entities.map((entity) => entity.name)).toEqual(["Ada"])
     const diff = await client.diff(new Date(0).toISOString())
     expect(diff.entities.added.map((entity) => entity.name)).toContain("Ada")
+  })
+
+  it("announces the client package version by default", async () => {
+    const manifest = JSON.parse(
+      await readFile(new URL("../packages/client/package.json", import.meta.url), "utf8"),
+    ) as { version: string }
+    let captured: { params?: { clientInfo?: { name: string; version: string } } } | undefined =
+      undefined
+    const fakeFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body)) as typeof captured
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }) as typeof fetch
+    const client = new NoonienHttpClient({ url: "http://127.0.0.1:1", fetch: fakeFetch })
+    await client.initialize()
+    expect(captured?.params?.clientInfo).toEqual({
+      name: "@sequico/noonien-htclient",
+      version: manifest.version,
+    })
   })
 
   it("pages entity versions through the typed client", async () => {

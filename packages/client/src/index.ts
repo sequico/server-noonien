@@ -87,6 +87,26 @@ export interface NoonienClientOptions {
   readonly fetch?: typeof fetch | undefined
 }
 
+interface ClientInfo {
+  readonly name: string
+  readonly version: string
+}
+
+let packageVersion: Promise<string> | undefined
+
+function clientPackageVersion(): Promise<string> {
+  packageVersion ??= import("node:fs/promises").then(async ({ readFile }) => {
+    const raw = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as {
+      version?: unknown
+    }
+    if (typeof raw.version !== "string" || raw.version === "") {
+      throw new Error("packages/client/package.json must carry a non-empty version")
+    }
+    return raw.version
+  })
+  return packageVersion
+}
+
 interface JsonRpcResponse<T> {
   readonly jsonrpc: "2.0"
   readonly id: number | string
@@ -166,13 +186,15 @@ export class NoonienHttpClient {
   }
 
   /** Perform MCP initialize with the given client info. */
-  async initialize(
-    client = { name: "@sequico/noonien-htclient", version: "2.0.0" },
-  ): Promise<unknown> {
+  async initialize(client?: ClientInfo): Promise<unknown> {
+    const clientInfo = client ?? {
+      name: "@sequico/noonien-htclient",
+      version: await clientPackageVersion(),
+    }
     return this.request("initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
-      clientInfo: client,
+      clientInfo,
     })
   }
 

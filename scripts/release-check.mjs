@@ -163,6 +163,13 @@ for (const [where, value] of artifacts) {
   }
 }
 
+const clientSdkSource = readFileSync(join(root, "packages", "client", "src", "index.ts"), "utf8")
+if (!clientSdkSource.includes('new URL("../package.json", import.meta.url)')) {
+  fail(
+    "the client SDK default clientInfo must derive its version from packages/client/package.json",
+  )
+}
+
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8")
 const heading = /^## (.+)$/m.exec(changelog)?.[1] ?? ""
 const headingPrefix = `${version} (`

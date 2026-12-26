@@ -204,7 +204,7 @@ export async function healthFor(
   const quota = await quotaUsage(graph, { view })
   warnings.push(...quota.warnings, ...quota.overQuota.map((entry) => `over quota: ${entry}`))
   if (keyFile !== undefined && keyFile !== "") {
-    if (await hasPeerKnowledge(scopeDirectory)) {
+    if (hasDaemon || (await hasPeerKnowledge(scopeDirectory))) {
       try {
         const knowledge = await loadPeerKnowledgeForScope(scopeDirectory, keyFile, graph.env)
         for (const node of knowledge.nodes()) {

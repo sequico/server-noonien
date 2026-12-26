@@ -8,7 +8,7 @@ import {
   closeTornTailText,
   decodeOperations,
   decodeShard,
-  encodeOperation,
+  encodeOperations,
 } from "../graph/codec.js"
 import type { Operation } from "../graph/operations.js"
 import { compareOperations, generationOf, maxGeneration } from "../graph/operations.js"
@@ -293,15 +293,10 @@ export class ReplicaStore {
     if (!(await this.accepts(node))) {
       throw this.refusal(node)
     }
-    for (const op of ops) {
-      if (op.node !== node) {
-        throw new Error(`operation ${op.id} belongs to node "${op.node}", not "${node}"`)
-      }
-    }
+    assertBelongsTo(node, ops)
     const name = shardName(node)
     const expected = await this.backend.read(name)
-    const body = ops.length === 0 ? "" : `${ops.map(encodeOperation).join("\n")}\n`
-    await this.backend.replace(name, body, expected)
+    await this.backend.replace(name, encodeOperations(ops), expected)
     const path = shardFile(this.directory, node)
     const info = await this.backend.stat(name)
     this.cacheShard(path, indexOf(info, [...ops]))
@@ -346,7 +341,7 @@ export class ReplicaStore {
         }
       }
     }
-    const text = `${fresh.map(encodeOperation).join("\n")}\n`
+    const text = encodeOperations(fresh)
     // Write through the file backend so the daemon takes the same per-shard
     // lock the MCP server uses: the own shard has one writer at a time.
     await this.backend.append(name, text)

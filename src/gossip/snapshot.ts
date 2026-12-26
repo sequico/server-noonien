@@ -5,6 +5,7 @@
 import { promisify } from "node:util"
 import { gzip as gzipCallback } from "node:zlib"
 import { sha256Hex } from "../canonical.js"
+import { encodeOperations } from "../graph/codec.js"
 import type { Operation } from "../graph/operations.js"
 
 const gzipAsync = promisify(gzipCallback)
@@ -54,10 +55,7 @@ export interface ShardSnapshotSource {
 export async function buildShardSnapshot(
   source: ShardSnapshotSource,
 ): Promise<ShardSnapshotArtifact> {
-  const body = Buffer.from(
-    source.ops.map((operation) => `${JSON.stringify(operation)}\n`).join(""),
-    "utf8",
-  )
+  const body = Buffer.from(encodeOperations(source.ops), "utf8")
   const compressed = await gzipAsync(body)
   const digest = sha256Hex(body)
   const compressedDigest = sha256Hex(compressed)
@@ -160,7 +158,7 @@ export function snapshotManifestFromHeaders(
   if (address === undefined || address !== expected.compressedSha256) {
     throw new Error("snapshot content address does not match its compressed body")
   }
-  const manifest: ShardSnapshotManifest = {
+  return {
     format: SNAPSHOT_FORMAT,
     version: SNAPSHOT_FORMAT_VERSION,
     scope: expected.scope,
@@ -174,8 +172,4 @@ export function snapshotManifestFromHeaders(
     compressedSha256: expected.compressedSha256,
     address,
   }
-  if (manifest.compressedSha256 !== manifest.address) {
-    throw new Error("snapshot address is not its compressed content digest")
-  }
-  return manifest
 }

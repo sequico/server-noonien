@@ -9,6 +9,7 @@ import {
   decodeOperations,
   decodeShard,
   encodeOperation,
+  encodeOperations,
 } from "../graph/codec.js"
 import {
   findIdempotencyConflicts,
@@ -903,7 +904,7 @@ export class ShardLog implements OperationLog {
       }),
     )
     await this.ensureNewShardAck(finalOps)
-    const text = `${finalOps.map(encodeOperation).join("\n")}\n`
+    const text = encodeOperations(finalOps)
     try {
       await this.backend.append(this.shardName, text, staged.beforeToken)
     } catch (error) {
@@ -1071,21 +1072,18 @@ export class ShardLog implements OperationLog {
             `shard ${this.shardName} has ${corruptedLines.length} corrupt line(s); refusing to scrub over them`,
           )
         }
-        const removed = all.filter((op) => op.node === this.nodeId && drop(op))
-        if (removed.length === 0) {
+        const dropped = new Set(all.filter((op) => op.node === this.nodeId && drop(op)))
+        if (dropped.size === 0) {
           return 0
         }
-        const kept = reconcileTransactionTags(
-          all.filter((op) => !(op.node === this.nodeId && drop(op))),
-        )
+        const kept = reconcileTransactionTags(all.filter((op) => !dropped.has(op)))
         const seq = this.nextSequenceFor(all)
         const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(all) + 1 }, seq)
         const rewritten = [...kept, meta]
         rewritten.sort(compareOperations)
-        const body = `${rewritten.map(encodeOperation).join("\n")}\n`
-        await this.backend.replace(this.shardName, body, text)
+        await this.backend.replace(this.shardName, encodeOperations(rewritten), text)
         this.invalidateReadCache(true)
-        return removed.length
+        return dropped.size
       } catch (error) {
         if (!(error instanceof ShardChangedError)) {
           throw error
@@ -1165,8 +1163,7 @@ export class ShardLog implements OperationLog {
         const seq = this.nextSequenceFor(valid)
         const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(kept) + 1 }, seq)
         const rewritten = [...kept, meta].sort(compareOperations)
-        const body = `${rewritten.map(encodeOperation).join("\n")}\n`
-        await this.backend.replace(this.shardName, body, text)
+        await this.backend.replace(this.shardName, encodeOperations(rewritten), text)
         this.invalidateReadCache(true)
         return {
           rewritten: true,
@@ -1288,8 +1285,7 @@ export class ShardLog implements OperationLog {
     const meta = this.stamp({ type: "shard.compact", generation: maxGeneration(all) + 1 }, seq)
     const rewritten = [...kept, meta]
     rewritten.sort(compareOperations)
-    const body = rewritten.map(encodeOperation).join("\n")
-    await this.backend.replace(this.shardName, `${body}\n`, text)
+    await this.backend.replace(this.shardName, encodeOperations(rewritten), text)
     this.metrics?.counter("noonien_mcp_compacted_total", "Shard compactions")
     this.invalidateReadCache(true)
     return {

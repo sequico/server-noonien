@@ -104,17 +104,21 @@ export class Membership {
     }
   }
 
-  private mergeOne(entry: PeerEntry, trusted: boolean): void {
+  /** Shared admission checks for one candidate peer entry. */
+  private admissible(entry: PeerEntry, current: PeerEntry | undefined): boolean {
     // A node id becomes a shard-file stem and a metric label, so only a path-safe
     // id is ever adopted; an unsafe one is dropped like an unsafe address.
-    if (entry.node === this.selfEntry.node || !isSafeNodeId(entry.node)) {
-      return
-    }
-    if (!isPeerAddress(entry.address)) {
-      return
-    }
+    return (
+      entry.node !== this.selfEntry.node &&
+      isSafeNodeId(entry.node) &&
+      isPeerAddress(entry.address) &&
+      (current !== undefined || this.entries.size < MAX_PEERS)
+    )
+  }
+
+  private mergeOne(entry: PeerEntry, trusted: boolean): void {
     const current = this.entries.get(entry.node)
-    if (current === undefined && this.entries.size >= MAX_PEERS) {
+    if (!this.admissible(entry, current)) {
       return
     }
     if (!trusted && this.verified.has(entry.node)) {
@@ -206,14 +210,8 @@ export class Membership {
    */
   seed(entries: readonly PeerEntry[]): void {
     for (const entry of entries) {
-      if (entry.node === this.selfEntry.node || !isSafeNodeId(entry.node)) {
-        continue
-      }
-      if (!isPeerAddress(entry.address)) {
-        continue
-      }
       const current = this.entries.get(entry.node)
-      if (current === undefined && this.entries.size >= MAX_PEERS) {
+      if (!this.admissible(entry, current)) {
         continue
       }
       this.verified.add(entry.node)
@@ -298,7 +296,7 @@ export class Membership {
   }
 
   recordSuccess(node: string, now = Date.now()): void {
-    this.health.set(node, { failures: 0, health: "alive", nextAttemptAt: 0, lastSuccessAt: now })
+    this.health.set(node, freshHealth(now))
   }
 
   /**

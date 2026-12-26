@@ -13,6 +13,11 @@ export function encodeOperation(op: Operation): string {
   return JSON.stringify(op)
 }
 
+/** Serialize operations as one newline-terminated JSONL body (empty when there are none). */
+export function encodeOperations(ops: readonly Operation[]): string {
+  return ops.length === 0 ? "" : `${ops.map(encodeOperation).join("\n")}\n`
+}
+
 /** One rejected line with its location, excerpt and why it was rejected. */
 export interface CorruptLineDetail {
   readonly line: number
@@ -124,7 +129,8 @@ export function decodeShard(text: string, source = "a shard"): DecodedShard {
   // Only a file whose last line has no newline can end in a torn append: the split then
   // leaves no empty element after it. Every other unparsable line is finished corruption,
   // whatever its position, and a rewrite must refuse rather than erase it.
-  const tornLine = text.length > 0 && !text.endsWith("\n") ? lines.length : 0
+  const torn = text.length > 0 && !text.endsWith("\n")
+  const tornLine = torn ? lines.length : 0
   let tornMalformed = false
   for (const [index, raw] of lines.entries()) {
     const line = index + 1
@@ -149,7 +155,7 @@ export function decodeShard(text: string, source = "a shard"): DecodedShard {
     ops: state.ops,
     corruptedLines,
     corruptDetails,
-    torn: text.length > 0 && !text.endsWith("\n"),
+    torn,
   }
 }
 

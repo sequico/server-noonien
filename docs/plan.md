@@ -381,7 +381,7 @@ how things are, without history or before/after diffs, and are revised alongside
 changes per release; release
 highlights ([`whats-new-2.0.md`](whats-new-2.0.md)), upgrade guides
 ([`migration.md`](migration.md), [`configuration-env.md`](configuration-env.md)), frozen reports
-([`paper.md`](paper.md), [`evaluation.md`](evaluation.md)) and forward-looking plans
+([`paper.md`](paper.md), [`benchmark_v2.md`](benchmark_v2.md)) and forward-looking plans
 ([`wayforward/`](wayforward/)) are the deliberate exceptions.
 `README.md` is the user-facing overview: what server-noonien is, the three commands, sharing across
 machines, the configuration summary, how the CRDT and compaction work, drop-in compatibility and

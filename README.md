@@ -754,11 +754,12 @@ comfortable for an **island of ~10–100 nodes**; do not run 10,000 nodes in one
 project with `scopes` today, and see [`docs/wayforward/v3.md`](docs/wayforward/v3.md) for the
 forward plan beyond an island (partial replication, snapshot publication, federation).
 
-The full measured v2 report — cost-model benchmarks, two-host latency and throughput, storage and
-heap, mesh convergence, effectiveness evidence and comparative analysis with the official server
-and hosted memory services — is in [`docs/evaluation.md`](docs/evaluation.md). `npm run bench`
-reproduces the budgeted cost model on the `file` backend (Node 26, one node; timings vary with the
-page cache and budgets are enforced in CI).
+The full measured v2 report — cost-model benchmarks, single-host stress, four-node mesh latency,
+throughput, resilience, v2 feature-validation evidence, limitations and comparative analysis with
+the official server and hosted memory services — is in
+[`docs/benchmark_v2.md`](docs/benchmark_v2.md). `npm run bench` reproduces the budgeted cost model
+on the `file` backend (Node 26, one node; timings vary with the page cache and budgets are enforced
+in CI).
 
 The checkpoint bounds the current-state read by the operations not yet applied; a historical or
 as-of read, and a rebuilt or evicted checkpoint, still fold the retained log. Keep an island fast:
@@ -1052,9 +1053,10 @@ examples; the full map by audience and reading level is [`docs/README.md`](docs/
 - [`docs/plan.md`](docs/plan.md) — architecture and design decisions.
 - [`docs/protocol.md`](docs/protocol.md) — the `nooniend` wire protocol: transport, messages, limits
   and security.
-- [`docs/evaluation.md`](docs/evaluation.md) — the frozen release-2.0.0 performance and evaluation
-  report: measured efficiency and effectiveness, validation evidence, limitations and comparison
-  with the official server and hosted memory services.
+- [`docs/benchmark_v2.md`](docs/benchmark_v2.md) — the measured snapshot for `server-noonien 2.0.1`
+  across a four-host mesh: cost model, single-host stress, mesh throughput/convergence/resilience,
+  full v2 feature-validation results, limitations and comparison with the official server and hosted
+  memory services.
 - [`docs/wayforward/v3.md`](docs/wayforward/v3.md) — the forward-looking plan for the release after
   v2: crypto-shredding, legal hold and compliance pack, content enrichment, graph analytics,
   fine-grained authorisation, the observability pack and scaling beyond one island (partial

@@ -9,7 +9,7 @@ upgrade — while keeping every existing capability first-class.
 The highlights below cover the **2.0 additions** in priority order — not the canonical feature
 reference. Complete feature inventories remain in the [README](../README.md), [MCP tools and
 resources](mcp-tools.md), [Operations](operations.md), [Concepts](concepts.md), [Architecture
-plan](plan.md), [Evaluation report](evaluation.md) and [CHANGELOG](../CHANGELOG.md).
+plan](plan.md), [Benchmark and stress-test report](benchmark_v2.md) and [CHANGELOG](../CHANGELOG.md).
 
 ## 1. Scopes and quotas
 
@@ -58,7 +58,8 @@ tokenization, accent stripping and CJK segmentation, matched-observation results
 `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, **structured filters**,
 **graph proximity**, `sort: "recent"` with `updatedAt`/`changedBy` on results, and
 `relationTypes` filtering on `expand_nodes`, plus paging on reads and cached indexes. See
-[MCP tools and resources](mcp-tools.md) and [Evaluation report](evaluation.md).
+[MCP tools and resources](mcp-tools.md) and the
+[Benchmark and stress-test report](benchmark_v2.md).
 
 ## 6. Safe transactions and idempotency
 
@@ -147,6 +148,6 @@ leaner core with consolidated internals; plus other fixes and improvements.
 - [Getting started](getting-started.md) — install, connect a client and share one memory.
 - [MCP tools and resources](mcp-tools.md) — every tool, action, resource and example.
 - [Migration](migration.md) — the flat-to-grouped tool mapping and mixed-version compatibility.
-- [Evaluation report](evaluation.md) — measured efficiency, effectiveness, validation evidence and
-  limits.
+- [Benchmark and stress-test report](benchmark_v2.md) — measured efficiency, four-host mesh
+  behaviour, v2 feature-validation evidence and limits.
 - [Documentation index](README.md) — the full map of guides and references.

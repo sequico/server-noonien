@@ -11,6 +11,7 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 ## Unreleased
 
 - **Graceful server shutdown**: `server-noonien` handles `SIGINT`/`SIGTERM` for both Streamable HTTP and stdio — draining in-flight HTTP requests, stopping maintenance and releasing the store lock before exit, so an immediate exclusive maintenance command no longer waits on a stale shared lock.
+- **Benchmark report**: `docs/benchmark_v2.md` replaces the release-2.0.0 evaluation with the four-host cost-model, stress-test, mesh-resilience and v2 feature-validation snapshot.
 
 ## 2.0.1 (2026-12-26)
 

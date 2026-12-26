@@ -19,7 +19,8 @@ for agents that never open a file.
   [MCP tools and resources reference](mcp-tools.md).
 - Operating a server, daemon or backup? Read [Configuration](configuration.md)
   and [Operations](operations.md), with task walkthroughs in [Recipes](recipes.md).
-- Evaluating performance, security or fit? Read the [Evaluation report](evaluation.md) and the
+- Evaluating performance, security or fit? Read the
+  [Benchmark and stress-test report](benchmark_v2.md) and the
   [Comparison](../README.md#comparison).
 - Changing or reviewing the code? Read [How it works](concepts.md),
   [Architecture plan](plan.md), [`../AGENTS.md`](../AGENTS.md) and
@@ -37,7 +38,7 @@ for agents that never open a file.
 | Use the typed SDK                           | [Extensions and SDK](extensions.md)                                                                                          |
 | Upgrade from 1.x or the official server     | [Migration](migration.md) -> [What's new in 2.0](whats-new-2.0.md) -> [Recipes](recipes.md)                                  |
 | Understand the CRDT and collection gate     | [Concepts](concepts.md) -> [Plan](plan.md) -> [Technical report](paper.md)                                                   |
-| Evaluate performance and compare tools      | [Evaluation report](evaluation.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                       |
+| Evaluate performance and compare tools      | [Benchmark report](benchmark_v2.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                       |
 
 ## Documentation set
 
@@ -62,7 +63,7 @@ for agents that never open a file.
 | [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                             |
 | [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                      |
 | [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                              |
-| [Evaluation report](evaluation.md)                    | Frozen release-2.0.0 report: measured efficiency and effectiveness, two-host validation evidence, limitations and comparison with the official server and hosted tools   |
+| [Benchmark and stress-test report](benchmark_v2.md)   | Measured 2.0.1 snapshot on four hosts: cost model, single-host stress, mesh throughput and resilience, v2 feature validation, limitations and comparison with other tools   |
 | [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior           |
 
 ## In-binary documentation

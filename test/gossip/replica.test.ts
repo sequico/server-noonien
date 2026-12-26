@@ -299,6 +299,21 @@ describe("ReplicaStore", () => {
     expect(await store.list()).toEqual([{ node: "me", count: 3, maxSeq: 3, generation: 1 }])
   })
 
+  it("refuses to replace a corrupt own shard with a compacted generation", async () => {
+    const stale = op(
+      { type: "entity.create", name: "Ada", entityType: "t" },
+      { ts: T1, node: "me", seq: 0 },
+    )
+    await writeFile(join(directory, "me.jsonl"), `${encodeOperation(stale)}\nnot-json\n`, "utf8")
+    const compacted = [
+      op({ type: "entity.create", name: "Ada", entityType: "t" }, { ts: T1, node: "me", seq: 0 }),
+      op({ type: "shard.compact", generation: 1 }, { ts: T2, node: "me", seq: 1 }),
+    ]
+    const store = new ReplicaStore(directory, "me")
+    await expect(store.recoverCompacted(compacted)).rejects.toThrow(/corrupt line/)
+    expect(await readFile(join(directory, "me.jsonl"), "utf8")).toContain("not-json")
+  })
+
   it("keeps the per-shard index in step across merges", async () => {
     const store = new ReplicaStore(directory, "me")
     expect(await store.list()).toEqual([])

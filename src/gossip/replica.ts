@@ -416,7 +416,16 @@ export class ReplicaStore {
     const path = shardFile(this.directory, node)
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const raw = await this.backend.read(name)
-      const localOps = raw === undefined ? [] : decodeOperations(raw)
+      const decoded = raw === undefined ? undefined : decodeShard(raw, name)
+      if (decoded !== undefined && decoded.corruptedLines.length > 0) {
+        const where = decoded.corruptedLines.join(", ")
+        throw new Error(
+          `shard ${name} has ${decoded.corruptedLines.length} corrupt line(s) ` +
+            `(${decoded.corruptedLines.length === 1 ? "line" : "lines"} ${where}); ` +
+            "refusing to replace a compacted replica over them",
+        )
+      }
+      const localOps = decoded?.ops ?? []
       if (maxGeneration(ops) <= maxGeneration(localOps)) {
         this.cache.delete(path)
         return this.apply(node, ops, true)

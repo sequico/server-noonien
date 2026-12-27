@@ -230,6 +230,30 @@ CRUD tools and the grouped action selectors, followed by the naming shift of the
    naming documentation changes, with a target of at least 4/5 disambiguation without adding or
    renaming tools, and re-check whenever the tool list or descriptions change.
 
+## MCP context surface efficiency
+
+An agent pays for the server's published guidance in context on every session: the 12 tool
+definitions and their descriptions, `initialize.instructions` and `memory://guide` are read before
+the first memory call. Measure and reduce that prompt footprint without weakening tool selection.
+
+- **Baseline and budget.** Add a deterministic measurement (bytes and estimated tokens) for the
+  published tool catalog, `initialize.instructions` and `memory://guide`, wired into the existing
+  tests/benchmarks. Use it as a regression guardrail and set a reduction target for duplicated
+  routing prose, without adding a new runtime dependency for token counting.
+- **One routing text, referenced concisely.** Keep the intent-to-tool/action routing matrix from the
+  Glama TDQS work in its canonical place and have the affected descriptions, `initialize.instructions`
+  and `memory://guide` point to the short rule they need locally instead of repeating the full
+  explanation in every surface. Preserve any tool-local warning that a client needs when a tool
+  description is read without the guide.
+- **Keep the compatibility contract exact.** The nine official tools keep their exact names,
+  descriptions, input/output schemas, annotations and result messages; trim only extension guidance
+  and duplicated routing prose where the contract allows. Tighten the `noonien_find`, `noonien_edit`
+  and `noonien_decide` action summaries and resource descriptions while keeping every action
+  contract, parameter and example discoverable in `memory://guide` and `docs/mcp-tools.md`.
+- **Acceptance.** After the edits, the token/size measurement and Glama TDQS scoring are re-run;
+  disambiguation stays at least 4/5, no documented action or resource contract loses coverage, and
+  the official-tool conformance tests remain unchanged and green.
+
 ## Delivery order and milestones
 
 | Milestone | Content                                                                       | Acceptance evidence                                                                                             |

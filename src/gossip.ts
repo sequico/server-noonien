@@ -9,6 +9,7 @@ import { startGossip } from "./gossip/daemon.js"
 import { DAEMON_HELP } from "./help.js"
 import { PACKAGE } from "./package.js"
 import { migrateLegacySettings } from "./settings.js"
+import { installShutdownSignals } from "./signals.js"
 
 setPrefix(DAEMON_PREFIX)
 
@@ -30,17 +31,7 @@ try {
     migrateLegacySettings(process.env, { allowDefaultPath: true })
     void startGossip()
       .then((handle) => {
-        const shutdown = (): void => {
-          void handle.close().then(
-            () => process.exit(0),
-            (error: unknown) => {
-              fatal(error)
-              process.exit()
-            },
-          )
-        }
-        process.once("SIGINT", shutdown)
-        process.once("SIGTERM", shutdown)
+        installShutdownSignals({ close: () => handle.close(), onError: fatal })
       })
       .catch((error: unknown) => fatal(error))
   }

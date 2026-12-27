@@ -24,12 +24,14 @@ external document.
 - Every write is an append-only operation on this node's shard; the merged graph is
   a conflict-free LWW fold ordered by (HLC, node, seq), replicated across machines.
   Deletes are durable tombstones; a rename, edit or merge is a tombstone plus an add.
-- **12 listed tools**: the 9 official @modelcontextprotocol/server-memory tools
+- **15 listed tools**: the 9 official @modelcontextprotocol/server-memory tools
   (create_entities, create_relations, add_observations, delete_entities,
-  delete_observations, delete_relations, read_graph, search_nodes, open_nodes) and
-  3 grouped extension tools with a required 'action' field: **noonien_find**,
-  **noonien_edit**, **noonien_decide**. Deprecated flat pre-grouping names (1.x
-  names and attach_blob) stay callable as unlisted aliases.
+  delete_observations, delete_relations, read_graph, search_nodes, open_nodes), the
+  two grouped extension tools **find_memory** and **edit_memory** (required 'action'
+  field), the standalone conflict tool **decide_memory**, and the graph tools
+  **import_graph**, **export_graph** and **validate_memory**. Deprecated grouped
+  names (noonien_find, noonien_edit, noonien_decide) and flat pre-grouping names
+  (1.x names and attach_blob) stay callable as unlisted aliases.
 - Grouped tool results echo the action alongside the action's own result shape.
   Failed calls set isError: true. Limits and stale precondition writes return a
   structured refusal (refused: 'limit' | 'precondition') and write nothing; a
@@ -38,13 +40,14 @@ external document.
   operations is one closed transaction on the author shard (additive tx tags,
   all-or-nothing on v2 peers; v1 operations stay untagged and degrade to ordinary
   CRDT operations). A single operation stays a single operation. Every extension
-  write action accepts optional dryRun (preview, write nothing), idempotencyKey
+  write (edit_memory actions, decide_memory, import_graph and legacy write aliases)
+  accepts optional dryRun (preview, write nothing) and idempotencyKey
   (actor/scope scoped: same payload retry returns the stored result, a different
   payload is refused, concurrent cross-node duplicates flag the loser in
-  read_conflicts/doctor for revert) and batch (ordered write actions committed
-  as one transaction). HTTP extension write calls also accept Idempotency-Key or
-  X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine
-  official tools are unchanged.
+  read_conflicts/doctor for revert); edit_memory actions and legacy grouped writes
+  also accept batch (ordered write actions committed as one transaction). HTTP
+  extension write calls also accept Idempotency-Key or X-Idempotency-Key and
+  X-Dry-Run headers; official tools ignore them. The nine official tools are unchanged.
 - Live facts: **memory://health** (counts/warnings), **memory://quota**,
   **memory://guide**.
 - Capabilities: as-of reads, versions and graph diffs; BM25 with matched-observation
@@ -59,20 +62,21 @@ external document.
 | Read the whole graph, a page, or only chosen types | read_graph |
 | Literal case-insensitive substring search | search_nodes |
 | Open entities whose names are known | open_nodes |
-| Ranked natural-language search, matched observations/snippets, filters, recent sort, proximity, aliases, includeExpired, historical/as-of views | noonien_find action find_nodes |
-| Walk the neighbourhood around named entities (relationTypes narrows the walk) | noonien_find action expand_nodes |
-| List contested elements (multiple authors) | noonien_find action read_conflicts |
-| Operations that touched entities (content/key, since/until and session filters; entries carry actor) | noonien_find action read_history |
-| What moved in a time window, incl. deletions | noonien_find action read_changes |
+| Ranked natural-language search, matched observations/snippets, filters, recent sort, proximity, aliases, includeExpired, historical/as-of views | find_memory action find_nodes |
+| Walk the neighbourhood around named entities (relationTypes narrows the walk) | find_memory action expand_nodes |
+| List contested elements (multiple authors) | find_memory action read_conflicts |
+| Operations that touched entities (content/key, since/until and session filters; entries carry actor) | find_memory action read_history |
+| What moved in a time window, incl. deletions | find_memory action read_changes |
 | Create entities / relations / add observations | create_entities, create_relations, add_observations |
 | Delete entities / observations / relations | delete_entities, delete_observations, delete_relations |
-| Rename or change the type of an entity | noonien_edit action update_entities |
-| Replace observation text in place | noonien_edit action update_observations |
-| Change a relation type or endpoints | noonien_edit action update_relations |
-| Keep a 'key: value' fact current (metadata, TTL, confirm) | noonien_edit action set_observations |
-| Merge one entity into another (optionally dryRun) | noonien_edit action merge_entities |
-| Attach a content-addressed blob to an observation | noonien_edit action attach_blob |
-| Settle a contested observation or relation | noonien_decide action resolve_conflict |
+| Rename or change the type of an entity | edit_memory action update_entities |
+| Keep a 'key: value' fact current (metadata, TTL, confirm) | edit_memory action set_observations |
+| Merge one entity into another (optionally dryRun) | edit_memory action merge_entities |
+| Attach a content-addressed blob to an observation | edit_memory action attach_blob |
+| Settle a contested observation or relation | decide_memory |
+| Export the whole graph and metadata as a snapshot | export_graph |
+| Import a plain graph or exported snapshot | import_graph |
+| Check structural issues and allowed entity/relation types | validate_memory |
 
 ## 3. Conventions shared by every tool
 
@@ -80,7 +84,7 @@ external document.
   sorted by (from, to, relationType), observations in operation order. find_nodes
   returns ranked order; relations touching returned entities are included, even to
   entities outside the result set.
-- **Paging**: read_graph, search_nodes, noonien_find actions find_nodes,
+- **Paging**: read_graph, search_nodes, find_memory actions find_nodes,
   read_history and read_changes accept limit/offset. read_graph accepts
   entityTypes; search_nodes and find_nodes accept an exact entityType. The three
   official reads (read_graph, search_nodes, open_nodes) accept observationLimit
@@ -100,18 +104,18 @@ external document.
   unknown names are reported, not errors. delete_observations is content-level
   (all occurrences of that content); unknown entities are reported. delete_relations
   matches the exact triple; unmatched entries are ignored and counted.
-- **Edits**: update_*, set_observations and merge_entities are tombstone + add;
+- **Edits**: update_entities, set_observations and merge_entities are tombstone + add;
   entries in one batch apply in order, so later entries see earlier changes.
-  Metadata (annotations, confirmations, attachments) is copied on rename,
-  merge and update_observations replace; set_observations writes the metadata given on
-  the entry and does not inherit metadata from the replaced content.
+  Metadata (annotations, confirmations, attachments) is copied on rename, merge and
+  observation replace; set_observations writes the metadata given on the entry and
+  does not inherit metadata from the replaced content.
 - **Version preconditions (optimistic concurrency)** on extension writes:
-  update_entities accepts version; update_observations version; update_relations
-  version; merge_entities fromVersion/intoVersion; set_observations version;
-  resolve_conflict version. Read the current version from
-  memory://knowledge-graph?meta=1 (versions.entities / observations / relations),
-  from find_nodes entity.version, or from expand_nodes entity.version. A stale
-  precondition returns isError: true with structuredContent
+  update_entities accepts version; merge_entities fromVersion/intoVersion;
+  set_observations version; decide_memory elements version. Deprecated legacy
+  actions update_observations and update_relations also accept version. Read the
+  current version from memory://knowledge-graph?meta=1 (versions.entities /
+  observations / relations), from find_nodes entity.version, or from expand_nodes
+  entity.version. A stale precondition returns isError: true with structuredContent
   { refused: 'precondition', expected, actual, current? } and writes nothing;
   current is present for entity, observation and key targets, and attach_blob
   has no version precondition.
@@ -169,7 +173,7 @@ Input: { names: string[], observationLimit? }. Missing names are omitted; every
 relation touching the returned entities is included, even when the other endpoint
 is outside the result.
 
-## 5. noonien_find (read actions)
+## 5. find_memory (read actions)
 
 Envelope: { action: <name>, ...action inputs }. Result carries action plus the
 action's own shape. The tool is read-only.
@@ -199,7 +203,7 @@ updatedAt, changedBy; matched observations; optional observationCount/snippets; 
 ghosts carry state/version/node/ts/actor), relations, count, scores: { name: { bm25|fuzzy,
 proximity? } }, scoring: { bm25, fuzzy?, proximity }, truncated?, historicalLimit? }.
 ~~~json
-{ "name": "noonien_find", "arguments": { "action": "find_nodes", "query": "port redis", "entityType": "service", "depth": 1, "limit": 10 } }
+{ "name": "find_memory", "arguments": { "action": "find_nodes", "query": "port redis", "entityType": "service", "depth": 1, "limit": 10 } }
 ~~~
 ### expand_nodes
 Input: { names: string[], depth?: 1..5 (default 1), limit?: number (default 200),
@@ -208,16 +212,16 @@ walk and the relations returned to those types. Undirected breadth-first walk, s
 on cycles, skips unknown names, returns { entities, relations, truncated } with
 relations touching the result.
 ~~~json
-{ "name": "noonien_find", "arguments": { "action": "expand_nodes", "names": ["Ada"], "depth": 2 } }
+{ "name": "find_memory", "arguments": { "action": "expand_nodes", "names": ["Ada"], "depth": 2 } }
 ~~~
 ### read_conflicts
 No inputs. Returns { conflicts: [{ element, authors: [{ node, ts, value }], operations }],
 idempotencyConflicts?: [{ key, actor, scope, canonical: { node, txId, requestHash, opId },
 losing: [{ node, txId, requestHash, opIds }] }] }.
 Each author contributes its latest operation; an element settled by a newer
-resolve_conflict is excluded. idempotencyConflicts lists concurrent same-key writes
+decide_memory call is excluded. idempotencyConflicts lists concurrent same-key writes
 from different nodes, with the canonical winner and the losers for revert. Use
-noonien_decide action resolve_conflict to settle.
+decide_memory to settle.
 ### read_history
 Input: { entityNames?: string[], content?: string, key?: string, since?: ISO, until?: ISO,
 limit?: 1..500 (default 50), offset?: number, session?: string }. At least entityNames,
@@ -228,7 +232,7 @@ HLC-physical time basis (inclusive). Returns { entries: [{ entityName, ts, node,
 detail, actor?, session? }] } newest first; a relation matches under both endpoints;
 shard.compact is omitted.
 ~~~json
-{ "name": "noonien_find", "arguments": { "action": "read_history", "entityNames": ["Ada"], "limit": 20 } }
+{ "name": "find_memory", "arguments": { "action": "read_history", "entityNames": ["Ada"], "limit": 20 } }
 ~~~
 ### read_changes
 Input: { since?: ISO, until?: ISO, limit?, offset? }.
@@ -239,10 +243,10 @@ five minutes before until. With both since and until, the window is the HLC-phys
 half-open (since, until] basis with no overlap and exact normalized cursors; pass the
 previous until as since with a fresh explicit until to continue.
 
-## 6. noonien_edit (write actions)
+## 6. edit_memory (write actions)
 
 Envelope: { action: <name>, ...action inputs }; result echoes
-action. update_entities, update_observations, update_relations and set_observations
+action. update_entities and set_observations
 accept an optional version precondition; merge_entities accepts fromVersion/intoVersion;
 attach_blob has no version precondition. A stale refusal carries current when the
 target is an entity, observation or key (see section 3). The tool is destructive
@@ -255,19 +259,8 @@ records a canonical alias from old to new. Refuses a newName that already exists
 unknown names are reported in result.reason without failing the batch. Returns
 { results: [{ name, renamedTo?, entityType?, updated, reason? }] }.
 ~~~json
-{ "name": "noonien_edit", "arguments": { "action": "update_entities", "entities": [ { "name": "Ada", "newName": "Ada Lovelace", "entityType": "mathematician" } ] } }
+{ "name": "edit_memory", "arguments": { "action": "update_entities", "entities": [ { "name": "Ada", "newName": "Ada Lovelace", "entityType": "mathematician" } ] } }
 ~~~
-### update_observations
-Input: { updates: [{ entityName, oldContent, newContent, version? }] }.
-Content-level replacement: every occurrence of oldContent goes and newContent is
-added once; replacing with content already present only removes the old. Missing
-entity/content gives updated: false with reason. Returns { results:
-[{ entityName, oldContent, newContent, updated, reason? }] }.
-### update_relations
-Input: { relations: [{ from, to, relationType, newFrom?, newTo?, newRelationType?, version? }] }.
-Matched by the current triple; endpoints of the target must exist. Missing match
-or endpoint is reported with updated: false. Returns { results: [{ from, to,
-relationType, updated, reason? }] }.
 ### set_observations
 Input: { entries: [{ entityName, key, value, source?, expiresAt?,
 confirm?, version? }] }.
@@ -281,7 +274,7 @@ nor metadata writes nothing; unchanged with metadata reports metadataUpdated: tr
 confirmed reports confirmed: true (both may be true). Returns { results:
 [{ entityName, key, content, action, confirmed?, metadataUpdated? }] }.
 ~~~json
-{ "name": "noonien_edit", "arguments": { "action": "set_observations", "entries": [ { "entityName": "Ada", "key": "role", "value": "lead", "source": "team notes" } ] } }
+{ "name": "edit_memory", "arguments": { "action": "set_observations", "entries": [ { "entityName": "Ada", "key": "role", "value": "lead", "source": "team notes" } ] } }
 ~~~
 ### merge_entities
 Input: { merges: [{ from, into, fromVersion?, intoVersion? }], dryRun?: boolean }.
@@ -296,15 +289,14 @@ Supply base64 data plus mime, or the hash of an existing blob. Bytes are
 deduplicated by SHA-256 and subject to blob size/MIME limits. Links the blob to an
 existing observation (text untouched). Returns { hash, mime, size, name? }.
 ~~~json
-{ "name": "noonien_edit", "arguments": { "action": "attach_blob", "entityName": "Ada", "content": "role: lead", "data": "iVBORw0KGgo=", "mime": "image/png", "name": "badge.png" } }
+{ "name": "edit_memory", "arguments": { "action": "attach_blob", "entityName": "Ada", "content": "role: lead", "data": "iVBORw0KGgo=", "mime": "image/png", "name": "badge.png" } }
 ~~~
 
-## 7. noonien_decide (settle conflicts)
+## 7. decide_memory (settle conflicts)
 
-Envelope: { action: <name>, ...inputs }; result echoes action.
-
-### resolve_conflict
-Input: { elements: [{ entityName?, content?, from?, to?, relationType?, keep: boolean, version? }] }.
+Standalone write tool with no action selector. Input:
+{ elements: [{ entityName?, content?, from?, to?, relationType?, keep: boolean, version? }],
+dryRun?: boolean, idempotencyKey?: string }.
 Each entry names exactly one observation (entityName + content) or one relation
 (from + to + relationType). keep:true makes it stand; keep:false makes it go; a
 fresh stamp after everything seen wins as it propagates (clamped to the
@@ -313,9 +305,10 @@ already tombstoned one changes nothing, so use this instead. A non-contested
 element already standing as asked writes nothing and reports changed: false; a
 contested element already standing still writes the conflict.settle marker and
 reports changed: true. Observation needs the entity; a kept relation needs both
-endpoints. Returns { results: [{ element, keep, changed }] }.
+endpoints. Returns { results: [{ element, keep, changed }] } (structuredContent)
+with the JSON results array as content.
 ~~~json
-{ "name": "noonien_decide", "arguments": { "action": "resolve_conflict", "elements": [ { "entityName": "Ada", "content": "role: analyst", "keep": true } ] } }
+{ "name": "decide_memory", "arguments": { "elements": [ { "entityName": "Ada", "content": "role: analyst", "keep": true } ] } }
 ~~~
 
 ## 8. Resources (read-only views; all reject unknown/duplicate/malformed params)
@@ -424,34 +417,66 @@ erase with noonien forget (purge markers and acks propagate across the mesh). Th
 
 ### Remember a fact and keep it current
 1. create_entities [{ name: 'Ada', entityType: 'person', observations: [] }]
-2. noonien_edit { action: 'set_observations', entries: [{ entityName: 'Ada', key: 'role', value: 'analyst', source: 'team notes' }] }
-3. Later: noonien_edit { action: 'set_observations', entries: [{ entityName: 'Ada', key: 'role', value: 'lead' }] }
+2. edit_memory { action: 'set_observations', entries: [{ entityName: 'Ada', key: 'role', value: 'analyst', source: 'team notes' }] }
+3. Later: edit_memory { action: 'set_observations', entries: [{ entityName: 'Ada', key: 'role', value: 'lead' }] }
    (replaces the old role without needing its previous text).
 
 ### Find, cite and verify
-1. noonien_find { action: 'find_nodes', query: 'role Ada', includeExpired: false }
+1. find_memory { action: 'find_nodes', query: 'role Ada', includeExpired: false }
 2. open_nodes { names: ['Ada'] }
-3. noonien_find { action: 'read_history', entityNames: ['Ada'] }
+3. find_memory { action: 'read_history', entityNames: ['Ada'] }
 4. Read memory://knowledge-graph?meta=1 for metadata/versions, or
    memory://entity/Ada/versions for point-in-time history.
 
 ### Resolve a cross-machine conflict
-1. noonien_find { action: 'read_conflicts' }
-2. Decide; noonien_decide { action: 'resolve_conflict', elements: [{ entityName: 'Ada', content: 'role: lead', keep: true }] }
-3. Verify with noonien_find { action: 'read_conflicts' } (empty) and
-   noonien_find { action: 'read_history', entityNames: ['Ada'] }.
+1. find_memory { action: 'read_conflicts' }
+2. Decide; decide_memory { elements: [{ entityName: 'Ada', content: 'role: lead', keep: true }] }
+3. Verify with find_memory { action: 'read_conflicts' } (empty) and
+   find_memory { action: 'read_history', entityNames: ['Ada'] }.
 
 ### Merge duplicates safely
 1. open_nodes { names: [a, b] } to inspect both.
-2. noonien_edit { action: 'merge_entities', merges: [{ from: a, into: b }], dryRun: true }
+2. edit_memory { action: 'merge_entities', merges: [{ from: a, into: b }], dryRun: true }
 3. Repeat without dryRun; the source becomes a canonical alias of the target.
 
 ### Watch changes
 Subscribe to memory://changes?entity=Ada (legacy resources/subscribe or modern
-subscriptions/listen); on notification call read_changes with the previous until
-as since and a fresh explicit until to fetch the exact half-open delta. Also
-available: noonien export --verify --with-blobs, noonien verify-backup and
+subscriptions/listen); on notification call find_memory action read_changes with the
+previous until as since and a fresh explicit until to fetch the exact half-open delta.
+Also available: noonien export --verify --with-blobs, noonien verify-backup and
 noonien restore for verified backups, and noonien forget for purge markers/acks.
+
+## 13. Graph transfer, validation and legacy aliases
+
+### export_graph
+No inputs. Builds a portable versioned snapshot (format, formatVersion, exportedAt,
+node, scope, graph, metadata, blobHashes, foldDigest) from the folded graph and
+replicated metadata. Use read_graph for live graph content only; use the CLI
+noonien export for files, verification and optional blob bodies.
+
+### import_graph
+Input: { source: { entities, relations } | snapshot, dryRun?, idempotencyKey? }.
+A plain graph adds missing entities/relations (deduplicating observations and
+skipping existing or endpoint-less relations). A versioned snapshot merges the graph
+and replays replicated metadata, preserving existing elements. Returns mode, counts,
+and snapshot metadataReplayed or graph skippedRelations. One atomic append; dryRun
+previews counts without writing.
+
+### validate_memory
+Input: { allowedEntityTypes?: string[], allowedRelationTypes?: string[] }.
+Read-only structural check. Reports missing relation endpoints, duplicate
+observations, dangling aliases, contested elements and missing attachment blobs, plus
+vocabulary violations when allowlists are supplied. Returns { valid, issues, counts }.
+
+### Deprecated aliases
+The deprecated grouped names noonien_find, noonien_edit and noonien_decide and the flat
+1.x/2.0 names (find_nodes, expand_nodes, read_conflicts, read_history, read_changes,
+update_entities, update_observations, update_relations, set_observations,
+merge_entities, attach_blob, resolve_conflict) stay callable but are never listed.
+update_observations and update_relations are available only through those legacy
+aliases; for new calls use delete_observations + add_observations, delete_relations
++ create_relations, or edit_memory structural actions. Legacy resolve_conflict is the
+2.0 flat alias of decide_memory.
 
 Use the CLI (noonien help, noonien help <command>) or the daemon (nooniend --help)
 for administrative operations outside the MCP surface.

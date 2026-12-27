@@ -11,8 +11,9 @@ description: How to work on the server-noonien repository — layout, commands, 
 - `AGENTS.md` is the project law (compatibility contract, CRDT semantics, engineering rules,
   commands, git and release rules).
 - `README.md` and `docs/README.md` index the current-state documentation (snapshot mode: present
-  state only, no history/diff); `CHANGELOG.md` is the one historical artifact.
-- `docs/wayforward/v3.md` is the forward-looking plan for the release after the shipped v2.
+  state only, no history/diff); `docs/whatsnew_v2.md` is the v2-line snapshot highlights, not a
+  changelog; `CHANGELOG.md` is the one historical artifact.
+- `docs/wayforward/v3.md` is the forward-looking plan for the release after the shipped v2 line.
 - `README.md`/`docs/*.md` describe current behavior; when a config, command, tool or behavior
   changes, update them in the same change.
 
@@ -23,6 +24,7 @@ src/index.ts        bin `server-noonien`: the MCP server (no args, or `serve`)
 src/noonien.ts      bin `noonien`: the maintenance CLI
 src/gossip.ts       bin `nooniend`: the peer-to-peer replication daemon
 src/server.ts       tools, graph resources, subscriptions and agent-facing instructions
+src/tool-surface.ts listed extension actions, canonical names and deprecated alias routing
 src/tool-schemas.ts tool input/output schemas built once and reused
 src/serve.ts        stdio server bootstrap, reload and scheduler integration
 src/http.ts         Streamable HTTP server, admin endpoints and reload
@@ -50,8 +52,6 @@ test/               Vitest: unit, integration, mixed-version and CRDT property t
 docs/               current-state reference set; docs/wayforward/ holds the v3 plan
 ```
 
-`packages/client` is the standalone `@sequico/noonien-htclient` typed HTTP and in-process SDK package.
-
 The package ships **three commands**: `server-noonien` (MCP server), `noonien` (CLI) and `nooniend`
 (replication daemon). Convergence needs a path between nodes: a shared area for `file`/`s3`, or
 peer-to-peer replication for `nooniend` inside the trusted network path.
@@ -75,12 +75,16 @@ Gates run **only** when the owner asks, when the commit procedure requires them,
 push/release on the exact tree being shipped. Never run a gate after every change and never wrap or
 route around the permission prompt. A passing gate is 0/0/0.
 
-## Current contract (shipped v2)
+## Current contract (v2 line, 2.1 surface)
 
 - **Wire compatibility**: protocol revision `1`; the nine official tools keep exact names, inputs,
-  outputs and messages; extension actions are grouped under `noonien_find`, `noonien_edit` and
-  `noonien_decide` with surviving deprecated 1.x aliases and the pre-grouping 2.0 `attach_blob`
-  alias callable but unlisted.
+  outputs and messages; the listed extension surface is grouped `find_memory` and `edit_memory`
+  (structural actions `update_entities`, `set_observations`, `merge_entities`, `attach_blob`), plus
+  standalone `decide_memory` (no action selector), `import_graph`, `export_graph` and
+  `validate_memory`. Deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and
+  flat 1.x/2.0 aliases stay callable and unlisted; `update_observations`/`update_relations` exist
+  only on the legacy alias surface. There is no separate client SDK package: clients use stdio or
+  Streamable HTTP directly.
 - **CRDT**: append-only operation log; LWW-Element-Set fold ordered by `(HLC, node, seq)`;
   tombstones for deletes; `shard.compact` metadata is ignored by the fold. A v2 write producing two
   or more operations is one closed transaction with additive `tx`/idempotency metadata (v1 codecs
@@ -115,14 +119,14 @@ route around the permission prompt. A passing gate is 0/0/0.
 
 ## Adding or changing a tool or command
 
-1. Keep the nine official tool names, inputs and outputs exact. Extensions beside them are grouped
-   `noonien_find`, `noonien_edit` (including `attach_blob`) and `noonien_decide`; surviving
-   deprecated 1.x flat names and the pre-grouping 2.0 `attach_blob` alias stay unlisted aliases,
-   not new surface.
+1. Keep the nine official tool names, inputs and outputs exact. The extension surface is grouped
+   `find_memory` and `edit_memory`, plus standalone `decide_memory`, `import_graph`, `export_graph`
+   and `validate_memory`; declared actions and deprecated aliases live in `src/tool-surface.ts` and
+   stay unlisted when deprecated. Hidden legacy grouped tools are filtered from `tools/list`.
 2. Model graph changes as additive/tombstone operations in `src/graph/`; never mutate shareable state
    in place.
 3. Register names/settings/commands/resources in their single catalogs, then update in-binary
-   help/guide and current-state docs.
+   help/guide and current-state docs (including `docs/whatsnew_v2.md` when a v2 highlight changes).
 4. If merge/serialization/ordering changes, extend property tests for idempotence, commutativity,
    associativity and convergence.
 5. Read the code and review the diff; do not run gates on your own.

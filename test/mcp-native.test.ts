@@ -24,24 +24,24 @@ afterEach(async () => {
 })
 
 describe("F10 MCP-native surface", () => {
-  it("advertises logging and the twelve tools without prompts", async () => {
+  it("advertises logging and the fifteen tools without prompts", async () => {
     const client = start()
     const init = result<{ capabilities: Record<string, unknown> }>(await client.initialize())
     expect(init.capabilities["prompts"]).toBeUndefined()
     expect(init.capabilities["logging"]).toBeDefined()
     const tools = result<{ tools: { name: string }[] }>(await client.request("tools/list"))
-    expect(tools.tools).toHaveLength(12)
-    expect(tools.tools.map((tool) => tool.name)).toContain("noonien_find")
+    expect(tools.tools).toHaveLength(15)
+    expect(tools.tools.map((tool) => tool.name)).toContain("find_memory")
   })
 
   it("emits ordered progress only when the call carries a progress token", async () => {
     const client = start()
     await client.initialize()
-    const quiet = await client.callTool("noonien_find", { action: "find_nodes", query: "Ada" })
+    const quiet = await client.callTool("find_memory", { action: "find_nodes", query: "Ada" })
     expect(quiet.isError).toBeUndefined()
     expect(client.notificationCount("notifications/progress")).toBe(0)
     const response = await client.request("tools/call", {
-      name: "noonien_find",
+      name: "find_memory",
       arguments: { action: "find_nodes", query: "Ada" },
       _meta: { progressToken: "token-1" },
     })

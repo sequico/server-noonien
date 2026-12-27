@@ -161,13 +161,6 @@ jobs:
       # without rerunning lifecycle scripts. Access and provenance come from
       # `publishConfig`, so no flag can drift here.
       - run: npm publish --ignore-scripts
-      # The standalone client package publishes after the core package because
-      # `@sequico/noonien-htclient` peers on `server-noonien >=2.0.0`; its access and
-      # provenance also come from its own `publishConfig`. The package must have its
-      # Trusted Publisher bound to this workflow and the `npm` environment on npm.
-      - name: Publish the standalone client package
-        run: |
-          npm publish ./packages/client --ignore-scripts
 
   mcpb:
     name: attach the MCPB bundle

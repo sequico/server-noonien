@@ -76,17 +76,17 @@ everything in `~/.noonien` and the node id is the hostname.
 
 1. Read the in-band guide once: `memory://guide`.
 2. Search with ranked retrieval:
-   `noonien_find { action: "find_nodes", query: "redis port", includeExpired: false }`.
+   `find_memory { action: "find_nodes", query: "redis port", includeExpired: false }`.
 3. Open exact entities: `open_nodes { names: ["Redis"] }`.
 4. Keep a fact current without knowing its old text:
-   `noonien_edit { action: "set_observations", entries: [{ entityName: "Redis", key: "port", value: "6380", source: "ops runbook" }] }`.
+   `edit_memory { action: "set_observations", entries: [{ entityName: "Redis", key: "port", value: "6380", source: "ops runbook" }] }`.
 5. Confirm an unchanged fact without rewriting it:
-   `noonien_edit { action: "set_observations", entries: [{ entityName: "Redis", key: "port", value: "6380", confirm: true }] }`.
-6. Cite provenance: `noonien_find { action: "read_history", entityNames: ["Redis"] }`
+   `edit_memory { action: "set_observations", entries: [{ entityName: "Redis", key: "port", value: "6380", confirm: true }] }`.
+6. Cite provenance: `find_memory { action: "read_history", entityNames: ["Redis"] }`
    shows node, time, actor and session; `memory://knowledge-graph?meta=1`
    shows metadata and versions.
 7. Watch for changes: subscribe to `memory://changes?entity=Redis`. Before the
-   first notification, call `noonien_find { action: "read_changes" }` (no
+   first notification, call `find_memory { action: "read_changes" }` (no
    arguments reads the inclusive last five minutes) or an initial explicit
    lookback and save the returned `until`. On each notification call
    `read_changes` with that saved `until` as `since` and a fresh explicit
@@ -302,11 +302,11 @@ noonien doctor
 The import writes `<node>-import` (online and idempotent), skips malformed lines
 with a stderr report, skips relations with a missing endpoint, and prunes the
 import shard. Conflicts left by import are visible in
-`noonien_find { action: "read_conflicts" }` and clear when the shadowed
+`find_memory { action: "read_conflicts" }` and clear when the shadowed
 operations are pruned by `noonien compact`, which prunes every `*-import` shard
 and drops shadowed operations on the local shard where collection is allowed; a
 conflict whose losing operation is not dropped remains visible and is settled
-explicitly with `resolve_conflict`.
+explicitly with `decide_memory`.
 
 ## Merging entities
 
@@ -314,7 +314,7 @@ explicitly with `resolve_conflict`.
 
 1. `open_nodes { names: ["nooniend", "noonien daemon"] }` — inspect both.
 2. Preview:
-   `noonien_edit { action: "merge_entities", merges: [{ from: "noonien daemon", into: "nooniend" }], dryRun: true }`.
+   `edit_memory { action: "merge_entities", merges: [{ from: "noonien daemon", into: "nooniend" }], dryRun: true }`.
 3. Apply without `dryRun`. Observations union, relations repoint, metadata copies,
    the source is tombstoned and its old name resolves through an alias.
 4. `memory://alias/noonien%20daemon` shows the canonical target.
@@ -323,15 +323,15 @@ explicitly with `resolve_conflict`.
 
 **Goal**: decide what stands when two authors wrote the same element.
 
-1. `noonien_find { action: "read_conflicts" }` (the deprecated flat
+1. `find_memory { action: "read_conflicts" }` (the deprecated flat
    `read_conflicts` alias is also callable) — lists element, authors, values
    and timestamps.
 2. Decide:
-   `noonien_decide { action: "resolve_conflict", elements: [{ entityName: "Ada", content: "role: lead", keep: true }] }`.
+   `decide_memory { elements: [{ entityName: "Ada", content: "role: lead", keep: true }] }`.
    The `conflict.settle` marker hides the conflict while it is newer than the
    competing operations and the fold still matches the settled presence; a
    later competing operation reopens it, so resolve it again with a fresh
-   `resolve_conflict`.
+   `decide_memory` (the legacy `resolve_conflict` alias remains callable).
 
 ## Reviewing stale facts
 
@@ -342,9 +342,9 @@ noonien doctor --json              # does not modify authored shards, checkpoint
 ```
 
 With MCP: `memory://health` and
-`noonien_find { action: "find_nodes", includeExpired: false }` to hide expired
+`find_memory { action: "find_nodes", includeExpired: false }` to hide expired
 TTL facts. Confirm good unchanged facts with
-`noonien_edit { action: "set_observations", ..., confirm: true }`; delete wrong
+`edit_memory { action: "set_observations", ..., confirm: true }`; delete wrong
 ones with the official delete tools.
 
 ## Backup, verify and restore
@@ -533,7 +533,7 @@ token scopes and profiles.
 
 ## Watch changes
 
-First obtain a cursor: call `noonien_find { action: "read_changes" }` with no
+First obtain a cursor: call `find_memory { action: "read_changes" }` with no
 arguments (or an initial lookback) and save the returned `until`. Subscribe to
 `memory://changes?entity=Redis` (legacy `resources/subscribe` or a modern
 `subscriptions/listen` stream); on each notification call `read_changes` with
@@ -575,7 +575,7 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "attach_blob",
     "entityName": "Ada",

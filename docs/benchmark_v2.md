@@ -29,8 +29,6 @@
   SDK.
 - **Reproduce**: in-repo checks are `npm run bench`, `npm run test` and `npm run test:mesh`; see
   [Reproducing the report](#reproducing-the-report) and the [Operations guide](operations.md).
-- **Optimization plan**: the v2 work derived from these findings is in the
-  [v2 optimization plan](wayforward/v2_optimization.md).
 
 ## Hosts and methodology
 
@@ -242,10 +240,10 @@ binaries, each in an isolated temporary store and port set. Total suite time was
 - **Configuration and scopes (2)** — `noonien upgrade --check` without side effects, idempotent
   upgrade creating the configured non-default scope layout, isolated `default` vs `team` stores.
 - **MCP core and grouped tools (9)** — the nine official tools (names, descriptions, annotations,
-  schemas, outputs, paging, hidden extension-argument handling and errors); `noonien_find`
+  schemas, outputs, paging, hidden extension-argument handling and errors); `find_memory`
   (`find_nodes` BM25, accent stripping, CJK tokenization, snippets, filters, proximity, paging,
   recent sort, `updatedAt`/`changedBy`, as-of, historical `includeDeleted`, aliases; `expand_nodes`;
-  `read_history` content/key/paging; `read_changes` paging and windows); `noonien_edit` (rename/retype
+  `read_history` content/key/paging; `read_changes` paging and windows); `edit_memory` (rename/retype
   and aliases, observation and relation updates, `set_observations` source/expiry/confirm, merge
   dry-run/apply, blob attach by data/hash, ordered batch, dry-run rollback, idempotent retry and
   conflict refusal, structured preconditions); deprecated flat aliases listed nowhere yet callable;

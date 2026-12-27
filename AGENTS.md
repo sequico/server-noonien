@@ -27,10 +27,11 @@ All repository content — code, identifiers, comments, docs and commit messages
 - Expose the same nine tools as `@modelcontextprotocol/server-memory`, with the same names, inputs
   and outputs. Agents must be able to swap the server name without changing anything else.
 - Extensions beyond the nine are allowed as long as the nine stay exact — same names, inputs,
-  outputs and messages — and never depend on them. The grouped extension tools `noonien_find`,
-  `noonien_edit` (including `attach_blob`) and `noonien_decide` are the current surface; the
-  surviving flat 1.x names and the pre-grouping 2.0 `attach_blob` alias stay callable as
-  deprecated unlisted aliases.
+  outputs and messages — and never depend on them. The listed extension surface is grouped
+  `find_memory` and `edit_memory` (including `attach_blob`), standalone `decide_memory`,
+  `import_graph`, `export_graph` and `validate_memory`; the deprecated grouped names
+  (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 names (including legacy-only
+  `update_observations` and `update_relations`) stay callable as unlisted aliases.
 - Any behaviour change must be reflected in tests and in the README.
 
 ## CRDT semantics
@@ -107,9 +108,8 @@ runs CI only.
   `## X.Y.Z (YYYY-MM-DD)` for the version release-please will compute; release-please does not edit
   `CHANGELOG.md` and `npm run release:check` rejects `## Unreleased`.
 - release-please bumps every versioned artifact — `package.json`, `.release-please-manifest.json`,
-  `server.json` (both version fields), `mcpb/manifest.json` and `packages/client/package.json` — from
-  Conventional Commits (`fix` → patch, `feat` → minor, breaking → major now that the project is past
-  1.0).
+  `server.json` (both version fields) and `mcpb/manifest.json` — from Conventional Commits
+  (`fix` → patch, `feat` → minor, breaking → major now that the project is past 1.0).
 - Changes to `.github/workflows/` and the release configuration need the owner's approval.
 
 See the `server-noonien releases` skill for the step-by-step procedure.

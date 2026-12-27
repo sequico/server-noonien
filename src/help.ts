@@ -364,7 +364,7 @@ Example:
 Alias: noonien blobs ...
 
 Manage content-addressed binary blobs (SHA-256); attachments are created by
-the noonien_edit action attach_blob. get writes bytes to --out or prints
+the edit_memory action attach_blob. get writes bytes to --out or prints
 base64; list prints metadata; gc collects unreferenced blobs older than the
 grace window (blobs.graceMs). On a file store, gc refuses unless gc: true in
 the settings file declares this node the sole writer of a daemon-less directory
@@ -406,17 +406,20 @@ The MCP client spawns the server over stdio (default). With
 profiles, /metrics and /admin/reload.
 Protocol eras: legacy initialize handshake and modern 2026-07-28 server/discover.
 
-Available MCP tools (12 listed):
+Available MCP tools (15 listed):
   Official drop-in nine: create_entities, create_relations, add_observations,
   delete_entities, delete_observations, delete_relations, read_graph,
   search_nodes, open_nodes.
   Grouped extensions (required action; result echoes action):
-    noonien_find: find_nodes, expand_nodes, read_conflicts, read_history,
-                  read_changes
-    noonien_edit: update_entities, update_observations, update_relations,
-                  set_observations, merge_entities, attach_blob
-    noonien_decide: resolve_conflict
-  Deprecated flat names (1.x names and attach_blob) remain callable as unlisted aliases.
+    find_memory: find_nodes, expand_nodes, read_conflicts, read_history,
+                 read_changes
+    edit_memory: update_entities, set_observations, merge_entities, attach_blob
+  Standalone extensions: decide_memory, import_graph, export_graph,
+  validate_memory.
+  Deprecated unlisted aliases: noonien_find, noonien_edit, noonien_decide and
+  flat names find_nodes, expand_nodes, read_conflicts, read_history, read_changes,
+  update_entities, update_observations, update_relations, set_observations,
+  merge_entities, attach_blob, resolve_conflict.
 Resources include memory://guide (self-contained in-band field guide with
 workflows and examples), memory://knowledge-graph (asOf, meta=1, attachments=1),
 memory://changes, memory://changes{?since,until,entity,entityType,relation,node,limit,offset},

@@ -394,18 +394,14 @@ function checkEntityObservations(
   }
 }
 
-function checkCreatedEntities(
-  tool: string,
-  args: Record<string, unknown>,
+function checkCreatedEntityRecords(
+  entities: readonly unknown[],
   limits: ServerLimits,
   usage: LimitUsage | undefined,
   counts: LimitCounts,
 ): void {
-  if (tool !== "create_entities" || !Array.isArray(args["entities"])) {
-    return
-  }
   const seenEntities = new Set<string>()
-  for (const [index, entity] of (args["entities"] as unknown[]).entries()) {
+  for (const [index, entity] of entities.entries()) {
     if (!isRecord(entity)) {
       continue
     }
@@ -426,9 +422,64 @@ function checkCreatedEntities(
   }
 }
 
+function checkCreatedEntities(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (tool !== "create_entities" || !Array.isArray(args["entities"])) {
+    return
+  }
+  checkCreatedEntityRecords(args["entities"], limits, usage, counts)
+}
+
+function importedGraphFromSource(
+  args: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const source = args["source"]
+  if (!isRecord(source)) {
+    return undefined
+  }
+  return isRecord(source["graph"]) ? source["graph"] : source
+}
+
+function checkImportGraph(
+  tool: string,
+  args: Record<string, unknown>,
+  limits: ServerLimits,
+  usage: LimitUsage | undefined,
+  counts: LimitCounts,
+): void {
+  if (tool !== "import_graph") {
+    return
+  }
+  const graph = importedGraphFromSource(args)
+  if (graph === undefined) {
+    return
+  }
+  const entities = Array.isArray(graph["entities"]) ? graph["entities"] : []
+  const relations = Array.isArray(graph["relations"]) ? graph["relations"] : []
+  if (entities.length > limits.maxBatchEntries) {
+    throw new LimitError(
+      "batch",
+      `import source has ${entities.length} entities, over the ${limits.maxBatchEntries}-entry batch limit`,
+    )
+  }
+  if (relations.length > limits.maxBatchEntries) {
+    throw new LimitError(
+      "batch",
+      `import source has ${relations.length} relations, over the ${limits.maxBatchEntries}-entry batch limit`,
+    )
+  }
+  checkCreatedEntityRecords(entities, limits, usage, counts)
+}
+
 function updatesEntitiesRequest(tool: string, args: Record<string, unknown>): boolean {
   return (
-    tool === "update_entities" || (tool === "noonien_edit" && args["action"] === "update_entities")
+    tool === "update_entities" ||
+    ((tool === "noonien_edit" || tool === "edit_memory") && args["action"] === "update_entities")
   )
 }
 
@@ -543,6 +594,7 @@ function checkUpdateBatches(args: Record<string, unknown>, limits: ServerLimits)
 function resolvesConflictsRequest(tool: string, args: Record<string, unknown>): boolean {
   return (
     tool === "resolve_conflict" ||
+    tool === "decide_memory" ||
     (tool === "noonien_decide" && args["action"] === "resolve_conflict")
   )
 }
@@ -585,7 +637,7 @@ function checkConflictResolutions(
 function setsObservationsRequest(tool: string, args: Record<string, unknown>): boolean {
   return (
     tool === "set_observations" ||
-    (tool === "noonien_edit" && args["action"] === "set_observations")
+    ((tool === "noonien_edit" || tool === "edit_memory") && args["action"] === "set_observations")
   )
 }
 
@@ -696,6 +748,7 @@ function checkToolLimits(
   checkArrayBatchBounds(tool, args, limits)
   checkNestedBatchEntries(tool, args, limits, usage, counts)
   checkCreatedEntities(tool, args, limits, usage, counts)
+  checkImportGraph(tool, args, limits, usage, counts)
   checkEntityRenames(tool, args, counts)
   checkObservationBatches(args, limits, usage, counts)
   checkDeletionBatches(args, limits)

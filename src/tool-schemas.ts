@@ -76,6 +76,54 @@ const IsoTimestampSchema = z.string().refine(isIsoTimestamp, {
   message: "must be an ISO-8601 timestamp",
 })
 
+const ResolveElementSchema = z.object({
+  entityName: z
+    .string()
+    .optional()
+    .describe("The entity that holds an observation; give it with content"),
+  content: z.string().optional().describe("The observation content; give it with entityName"),
+  from: z
+    .string()
+    .optional()
+    .describe("The name where a relation starts; give it with to and relationType"),
+  to: z
+    .string()
+    .optional()
+    .describe("The name where a relation ends; give it with from and relationType"),
+  relationType: z.string().optional().describe("The relation type; give it with from and to"),
+  keep: z.boolean().describe("True to make the element stand, false to make it go"),
+  version: z.string().optional().describe("Graph-version precondition: the element's version"),
+})
+
+const ResolveElementsSchema = z
+  .array(ResolveElementSchema)
+  .describe("One entry per element: an observation or a relation, and whether it stands")
+
+const ResolveResultSchema = z.object({
+  element: z.string().describe("Label of the settled observation or relation"),
+  keep: z.boolean().describe("The requested final presence"),
+  changed: z
+    .boolean()
+    .describe(
+      "True when an operation was written (including the settle marker on a contested element that already stands as asked); false only when a non-contested element already stood as asked",
+    ),
+})
+
+const ResolveResultsSchema = z
+  .array(ResolveResultSchema)
+  .describe("One entry per requested element, in request order")
+
+/** Structural and vocabulary issue codes reported by validate_memory. */
+export const VALIDATION_ISSUE_CODES = [
+  "invalid_entity_type",
+  "invalid_relation_type",
+  "missing_relation_endpoint",
+  "duplicate_observation",
+  "dangling_alias",
+  "conflict",
+  "missing_blob",
+] as const
+
 export const TOOL_SCHEMAS = {
   create_entities: {
     inputSchema: z.object({
@@ -696,55 +744,128 @@ export const TOOL_SCHEMAS = {
   },
   resolve_conflict: {
     inputSchema: z.object({
-      elements: z
-        .array(
-          z.object({
-            entityName: z
-              .string()
-              .optional()
-              .describe("The entity that holds an observation; give it with content"),
-            content: z
-              .string()
-              .optional()
-              .describe("The observation content; give it with entityName"),
-            from: z
-              .string()
-              .optional()
-              .describe("The name where a relation starts; give it with to and relationType"),
-            to: z
-              .string()
-              .optional()
-              .describe("The name where a relation ends; give it with from and relationType"),
-            relationType: z
-              .string()
-              .optional()
-              .describe("The relation type; give it with from and to"),
-            keep: z.boolean().describe("True to make the element stand, false to make it go"),
-            version: z
-              .string()
-              .optional()
-              .describe("Graph-version precondition: the element's version"),
-          }),
-        )
-        .describe("One entry per element: an observation or a relation, and whether it stands"),
+      elements: ResolveElementsSchema,
       dryRun: WriteDryRunSchema,
       idempotencyKey: IdempotencyKeySchema,
       batch: BatchSchema,
     }),
     outputSchema: z.object({
-      results: z
+      results: ResolveResultsSchema,
+    }),
+  },
+  decide_memory: {
+    inputSchema: z.object({
+      elements: ResolveElementsSchema,
+      dryRun: WriteDryRunSchema,
+      idempotencyKey: IdempotencyKeySchema,
+    }),
+    outputSchema: z.object({
+      results: ResolveResultsSchema,
+      dryRun: z.boolean().optional().describe("Present and true for a dry run"),
+    }),
+  },
+  import_graph: {
+    inputSchema: z.object({
+      source: z
+        .union([KnowledgeGraphSchema, z.record(z.string(), z.unknown())])
+        .describe(
+          "A plain knowledge graph ({ entities, relations }) or a versioned snapshot produced by export_graph",
+        ),
+      dryRun: WriteDryRunSchema,
+      idempotencyKey: IdempotencyKeySchema,
+    }),
+    outputSchema: z.object({
+      mode: z
+        .enum(["graph", "snapshot"])
+        .describe("Whether the source was a plain graph or a versioned snapshot"),
+      entitiesCreated: z.number().int().min(0).describe("New entities added to the graph"),
+      observationsAdded: z.number().int().min(0).describe("New observations added to entities"),
+      relationsCreated: z.number().int().min(0).describe("New relations added to the graph"),
+      metadataReplayed: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Snapshot mode only: metadata records replayed"),
+      skippedRelations: z
+        .object({
+          missingEndpoint: z
+            .number()
+            .int()
+            .min(0)
+            .describe("Relations skipped because an endpoint was not present"),
+          existing: z
+            .number()
+            .int()
+            .min(0)
+            .describe("Relations skipped because they were already present or repeated"),
+        })
+        .optional()
+        .describe("Graph mode only: relations that were not added, by reason"),
+      missingBlobs: z
+        .array(z.string())
+        .optional()
+        .describe("Snapshot mode only: attachment blob hashes missing from this store"),
+      skipped: z
+        .array(z.string())
+        .optional()
+        .describe("Snapshot mode only: entries skipped while replaying the snapshot"),
+    }),
+  },
+  export_graph: {
+    inputSchema: z.object({}),
+    outputSchema: z.object({
+      format: z.string().describe("Snapshot format identifier, noonien-snapshot"),
+      formatVersion: z.number().int().min(1).describe("Snapshot format version"),
+      exportedAt: z.string().describe("ISO-8601 instant the snapshot was built"),
+      node: z.string().optional().describe("Node that produced the snapshot, when known"),
+      scope: z.string().optional().describe("Scope the snapshot was built from"),
+      graph: KnowledgeGraphSchema.describe("The folded graph at export time"),
+      metadata: z
+        .record(z.string(), z.unknown())
+        .describe("Replicated metadata side maps included in the snapshot"),
+      blobHashes: z
+        .array(z.string())
+        .optional()
+        .describe("Attachment blob hashes referenced by the graph"),
+      foldDigest: z.string().optional().describe("Normalized logical fold digest"),
+    }),
+  },
+  validate_memory: {
+    inputSchema: z.object({
+      allowedEntityTypes: z
+        .array(z.string())
+        .min(1)
+        .optional()
+        .describe(
+          "Optional allowlist: entities whose entityType is not listed are reported as invalid_entity_type",
+        ),
+      allowedRelationTypes: z
+        .array(z.string())
+        .min(1)
+        .optional()
+        .describe(
+          "Optional allowlist: relations whose relationType is not listed are reported as invalid_relation_type",
+        ),
+    }),
+    outputSchema: z.object({
+      valid: z.boolean().describe("True when no issues were found"),
+      issues: z
         .array(
           z.object({
-            element: z.string().describe("Label of the settled observation or relation"),
-            keep: z.boolean().describe("The requested final presence"),
-            changed: z
-              .boolean()
-              .describe(
-                "True when an operation was written (including the settle marker on a contested element that already stands as asked); false only when a non-contested element already stood as asked",
-              ),
+            code: z.enum(VALIDATION_ISSUE_CODES).describe("Issue category"),
+            element: z.string().describe("Entity, relation, alias or blob hash the issue is about"),
+            message: z.string().describe("What is wrong with the element"),
           }),
         )
-        .describe("One entry per requested element, in request order"),
+        .describe("All detected issues, in check order"),
+      counts: z
+        .object({
+          entities: z.number().int().min(0).describe("Entities in the folded graph"),
+          observations: z.number().int().min(0).describe("Observations across all entities"),
+          relations: z.number().int().min(0).describe("Relations in the folded graph"),
+        })
+        .describe("Folded graph counts used for validation"),
     }),
   },
   read_history: {

@@ -11,7 +11,7 @@ client already runs the process under the local user account.
 | One operator token              | `auth.mode: "bearer"`, `auth.token: "<token>"`                            |
 | Multiple tokens, scopes, expiry | `auth.mode: "bearer"`, `auth.tokensFile: "~/.config/noonien/tokens.json"` |
 | Read-only deployment            | `profile: "read-only"`                                                    |
-| Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "noonien_find"]`              |
+| Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "find_memory"]`               |
 | Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                      |
 
 These are fields of the single v2 settings file (config.json); see
@@ -137,13 +137,14 @@ above).
 - `custom`: the names in the `tools` setting (array).
 
 ```json
-{ "profile": "custom", "tools": ["read_graph", "search_nodes", "noonien_find"] }
+{ "profile": "custom", "tools": ["read_graph", "search_nodes", "find_memory"] }
 ```
 
 The `profile` and `tools` settings choose the deployment profile; `--profile` and `--tools`
 override them on `server-noonien`, and the v1 environment variables with the same meaning are
 migration inputs only. A reload emits `notifications/tools/list_changed` to open sessions as
-described in [`configuration.md`](configuration.md). A surviving deprecated flat extension name (a
-1.x name or the pre-grouping 2.0 `attach_blob` alias) in a custom profile resolves to its grouped
-tool (`find_nodes` → `noonien_find`, `update_entities` → `noonien_edit`). Deprecated alias calls
-are never listed and obey the same read/write classification as their group.
+described in [`configuration.md`](configuration.md). A deprecated extension name (a grouped
+`noonien_*` name or a flat 1.x/2.0 alias) in a custom profile resolves to its listed tool
+(`noonien_find`/`find_nodes` → `find_memory`, `noonien_edit`/`update_observations` → `edit_memory`,
+`noonien_decide`/`resolve_conflict` → `decide_memory`). Deprecated alias calls are never listed and
+obey the same read/write classification as their canonical tool.

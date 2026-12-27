@@ -22,24 +22,24 @@ require the owner's approval.
    its head (`npm run gate`) and runs the **release preflight** (`npm run release:check`: every
    versioned artifact and packed tarball agrees, every `bin` is in the tarball, the changelog's top
    heading is exactly the version going out with its date), then merges it, then release-please tags
-   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien` and
-   `@sequico/noonien-htclient` to npm with provenance. Ordinary pushes to `main` run CI only and
-   never release.
+   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien` to npm
+   with provenance. Ordinary pushes to `main` run CI only and never release. The former standalone
+   client package `@sequico/noonien-htclient` is retired in 2.1, removed from the release workflow
+   and deprecated on npm.
 4. Nothing else to do: the `npm` environment has no required reviewers, so the publish runs
-   automatically. The standalone client package's Trusted Publisher must be bound to this workflow
-   and the `npm` environment before the first release; npm only allows that after its one-time
-   bootstrap publish (see `CONTRIBUTING.md`, "One-time npm setup for the standalone client
-   package").
+   automatically; no standalone client package is published.
 5. After the npm publish has succeeded, **deprecate only older minor and patch versions within the
    same major line** as the release just published, never an older major line: releasing `2.3.0`
    deprecates older `2.x`, while every `1.x` stays installable and undeprecated (its last patch
    remains available); releasing `3.0.0` likewise leaves `2.x` undeprecated. Use an upgrade message
    pointing at the release just published:
    `npm deprecate 'server-noonien@<version>' "Upgrade to X.Y.Z: this version is superseded by the
-   current release."`. `npm deprecate` needs a logged-in npm user token with 2FA (the headless
-   web-auth flow); Trusted Publishing's OIDC token only publishes and cannot deprecate. Verify in
-   `https://registry.npmjs.org/server-noonien` that only the older versions of the new major line
-   (when any exist) are deprecated and `X.Y.Z` is not.
+   current release."`. Also deprecate the retired package once 2.1 is published:
+   `npm deprecate '@sequico/noonien-htclient' "Retired in server-noonien 2.1; use any MCP client
+   over stdio or Streamable HTTP."`. `npm deprecate` needs a logged-in npm user token with 2FA (the
+   headless web-auth flow); Trusted Publishing's OIDC token only publishes and cannot deprecate.
+   Verify in `https://registry.npmjs.org/server-noonien` that only the older versions of the new
+   major line (when any exist) are deprecated and `X.Y.Z` is not.
 
 ## Versioning
 
@@ -48,10 +48,9 @@ require the owner's approval.
 - Tags are `vX.Y.Z` (`include-component-in-tag: false`).
 - The Release PR bumps **every versioned artifact**: `package.json` and
   `.release-please-manifest.json` by the strategy, plus `server.json` (both version fields),
-  `mcpb/manifest.json` and `packages/client/package.json` through `extra-files`. Those files join
-  `package.json` in being excluded from Biome's formatter, because release-please owns their
-  formatting — a hand-edit must match what its JSON updater writes (arrays expanded, two-space
-  indent).
+  `mcpb/manifest.json` through `extra-files`. Those files join `package.json` in being excluded
+  from Biome's formatter, because release-please owns their formatting — a hand-edit must match
+  what its JSON updater writes (arrays expanded, two-space indent).
 - `skip-changelog: true`: release-please does not write `CHANGELOG.md`. That file is the one
   historical artifact, kept concise by hand — grouped bullets of user-visible changes per release,
   never a per-commit dump or internal review log, pending changes under `Unreleased` between
@@ -65,17 +64,13 @@ require the owner's approval.
 - `.release-please-manifest.json` — the last released version; release-please maintains it.
 - `CHANGELOG.md` — the release history, concise hand-written grouped bullets per release.
 - `.github/workflows/release.yml` — release-please and npm publish.
-- `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including standalone
-  package metadata and tarballs.
+- `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including bin
+  targets, packed files and changelog heading.
 - `docs/wayforward/v3.md` — the forward-looking plan after shipped v2.
-- `packages/client` — the `@sequico/noonien-htclient` package, published in lockstep with the root
-  release.
 
 ## Rules
 
 - **Never** run `npm publish` by hand, and never create a version tag or a GitHub Release manually.
-  The single exception is the owner's one-time bootstrap publish of the standalone client package
-  before its Trusted Publisher exists, documented in `CONTRIBUTING.md`.
 - **Always deprecate the older minor/patch versions of the same major line after a successful
   publish** (the release step above); never deprecate an older major line — prior majors stay
   available and undeprecated. A release is finished only when the registry metadata shows the new
@@ -92,9 +87,10 @@ require the owner's approval.
 
 ## Verification
 
-- After a release: `gh release view vX.Y.Z`, `npm view server-noonien@X.Y.Z` and
-  `npm view @sequico/noonien-htclient@X.Y.Z` (with their Provenance badges), plus the `.mcpb` asset
-  on the GitHub Release.
+- After a release: `gh release view vX.Y.Z`, `npm view server-noonien@X.Y.Z` (with its Provenance
+  badge), plus the `.mcpb` asset on the GitHub Release. Deprecate the retired
+  `@sequico/noonien-htclient` package on npm (`npm deprecate '@sequico/noonien-htclient' "Retired in
+  server-noonien 2.1; use any MCP client over stdio or Streamable HTTP."`) once 2.1 is published.
 - Deprecations: `curl -s https://registry.npmjs.org/server-noonien | jq '[.versions|to_entries[]|select(.value.deprecated)|.key]'`
   — every older version of the same major as `X.Y.Z` (when any exist) must be listed, while `X.Y.Z`
   and every older major line must not.

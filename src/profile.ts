@@ -6,7 +6,7 @@ import { nonEmptyTrimmed, parseCommaList } from "./env.js"
 import { effectiveEnv } from "./settings.js"
 import { canonicalToolName } from "./tool-surface.js"
 
-/** The fixed read/write classification of every registered tool (F17). */
+/** The fixed read/write classification of every listed tool (F17). */
 export const TOOL_CLASSIFICATION = {
   ["create_entities"]: "write",
   ["create_relations"]: "write",
@@ -14,9 +14,12 @@ export const TOOL_CLASSIFICATION = {
   ["delete_entities"]: "write",
   ["delete_observations"]: "write",
   ["delete_relations"]: "write",
-  ["noonien_find"]: "read",
-  ["noonien_edit"]: "write",
-  ["noonien_decide"]: "write",
+  ["find_memory"]: "read",
+  ["edit_memory"]: "write",
+  ["decide_memory"]: "write",
+  ["import_graph"]: "write",
+  ["export_graph"]: "read",
+  ["validate_memory"]: "read",
   ["read_graph"]: "read",
   ["search_nodes"]: "read",
   ["open_nodes"]: "read",
@@ -26,7 +29,7 @@ export type ToolName = keyof typeof TOOL_CLASSIFICATION
 export type ToolClassification = (typeof TOOL_CLASSIFICATION)[ToolName]
 export type ProfileName = "full" | "read-only" | "custom"
 
-/** Every tool name known to this build, in registration order. */
+/** Every listed tool name known to this build, in registration order. */
 export const ALL_TOOLS: readonly ToolName[] = Object.keys(TOOL_CLASSIFICATION) as ToolName[]
 
 /** Refuse any tool name outside the registered classification table. */

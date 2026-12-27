@@ -1,21 +1,21 @@
 # MCP tools and resources reference
 
-Complete reference for the MCP surface of `server-noonien` 2.x: the nine
-drop-in tools, the three grouped extension tools with every action, the
-resources, protocol features and the Streamable HTTP surface. Examples show
-request arguments and the shape of the structured result.
+Complete reference for the MCP surface of `server-noonien` 2.1: the nine
+drop-in tools, the extension tools with every action, the resources, protocol
+features and the Streamable HTTP surface. Examples show request arguments and
+the shape of the structured result.
 
 ## At a glance
 
-| Family                                          | Tools                                                                                                                                                                                                                 |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Official drop-in (exact names, inputs, outputs) | `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, `delete_relations`, `read_graph`, `search_nodes`, `open_nodes`                                                   |
-| Grouped read actions (`noonien_find`)           | `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`                                                                                                                                        |
-| Grouped write actions (`noonien_edit`)          | `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `attach_blob`                                                                                                     |
-| Grouped conflict action (`noonien_decide`)      | `resolve_conflict`                                                                                                                                                                                                    |
-| Deprecated aliases (callable, never listed)     | `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`, `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `resolve_conflict`, `attach_blob` |
-| MCP resources (see [Resources](#resources))     | `memory://guide`, `memory://knowledge-graph`, `memory://changes`, `memory://diff`, `memory://health`, `memory://entity/{name}/versions`, `memory://alias/{name}`, `memory://quota`, `memory://blobs/{hash}`           |
-| Transports                                      | stdio (default), Streamable HTTP (`/mcp`), both protocol eras (`initialize`, 2026-07-28 `server/discover`)                                                                                                            |
+| Family                                          | Tools                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Official drop-in (exact names, inputs, outputs) | `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, `delete_relations`, `read_graph`, `search_nodes`, `open_nodes`                                                                                                                  |
+| Grouped read actions (`find_memory`)            | `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`                                                                                                                                                                                                       |
+| Grouped write actions (`edit_memory`)           | `update_entities`, `set_observations`, `merge_entities`, `attach_blob`                                                                                                                                                                                                               |
+| Standalone extension tools                      | `decide_memory` (write), `import_graph` (write), `export_graph` (read), `validate_memory` (read)                                                                                                                                                                                     |
+| Deprecated aliases (callable, never listed)     | grouped `noonien_find`, `noonien_edit`, `noonien_decide`; flat `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`, `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `resolve_conflict`, `attach_blob` |
+| MCP resources (see [Resources](#resources))     | `memory://guide`, `memory://knowledge-graph`, `memory://changes`, `memory://diff`, `memory://health`, `memory://entity/{name}/versions`, `memory://alias/{name}`, `memory://quota`, `memory://blobs/{hash}`                                                                          |
+| Transports                                      | stdio (default), Streamable HTTP (`/mcp`), both protocol eras (`initialize`, 2026-07-28 `server/discover`)                                                                                                                                                                           |
 
 Shared rules in one paragraph:
 
@@ -32,15 +32,17 @@ Shared rules in one paragraph:
   is one closed transaction on the author shard (additive `tx` tags; v2 peers
   apply it all-or-nothing; a partial tail is unapplied and reported by
   `doctor`/`status`; v1 operations stay untagged and degrade to ordinary CRDT
-  operations). A single-operation write stays plain. Extension write actions
-  accept optional `dryRun` (preview, write nothing), `idempotencyKey`
-  (actor/scope scoped: same-payload retry returns the stored result, different
-  payload is refused with `refused: "idempotency"`, concurrent cross-node
-  duplicates flag the loser in `read_conflicts`/`doctor` for revert) and `batch`
-  (ordered write entries committed together; see [Batch writes](#batch-writes)).
+  operations). A single-operation write stays plain. Extension writes
+  (`edit_memory` actions, `decide_memory`, `import_graph` and their deprecated
+  aliases) accept optional `dryRun` (preview, write nothing) and
+  `idempotencyKey` (actor/scope scoped: same-payload retry returns the stored
+  result, different payload is refused with `refused: "idempotency"`, concurrent
+  cross-node duplicates flag the loser in `read_conflicts`/`doctor` for revert);
+  `edit_memory` actions and legacy write actions also accept `batch` (ordered
+  write entries committed together; see [Batch writes](#batch-writes)).
   `dryRun` also skips blob writes and resource notifications.
 - **Write controls are extension-only**: HTTP extension write calls
-  (`noonien_edit`/`noonien_decide` and their deprecated aliases) also read
+  (`edit_memory`/`decide_memory`/`import_graph` and their deprecated aliases) also read
   `Idempotency-Key` or `X-Idempotency-Key`, and `Dry-Run` or `X-Dry-Run`
   headers; explicit arguments override the headers. **The nine official tools
   ignore these headers and ignore `dryRun`/`idempotencyKey`/`batch` arguments
@@ -62,8 +64,10 @@ Shared rules in one paragraph:
   runs; grouped batch calls return a JSON array of per-entry
   `{ action, ...result }` in `content[0].text` and
   `structuredContent: { action, results: [{ action, ...result }], dryRun? }`.
-  Deprecated flat aliases strip the echoed `action` and return the legacy
-  shape.
+  Standalone `decide_memory` returns `{ results }` (plus `dryRun: true` on a dry
+  run) without an `action` field; `import_graph`, `export_graph` and
+  `validate_memory` return their result object directly. Deprecated flat aliases
+  strip the echoed `action` and return the legacy shape.
 - **Errors and refusals**: every failure sets `isError: true`. Structured
   refusals (`refused: "limit" | "precondition" | "idempotency"`) write nothing
   and appear in `structuredContent`; other failures (missing entity or
@@ -84,8 +88,8 @@ Shared rules in one paragraph:
 
 These nine tools keep their exact official schemas. `dryRun`, `idempotencyKey`,
 `batch` and the HTTP write-control headers do not apply to them: they are
-ignored, not refused, so a controlled write must use `noonien_edit` or
-`noonien_decide`.
+ignored, not refused, so a controlled write must use `edit_memory`,
+`decide_memory` or `import_graph`.
 
 ### `create_entities`
 
@@ -191,8 +195,9 @@ occurrence of a listed content goes. A batch is not all-or-nothing; missing
 entities are named in the message (`Entities not found: ...`). A missing
 observation on an existing entity is counted as not deleted but is not reported
 as a missing entity. Counts cover distinct requested `(entityName, content)`
-pairs, so duplicates count once. Prefer `noonien_edit` action
-`update_observations` to replace a content in place.
+pairs, so duplicates count once. To replace content in place use `add_observations`
+after `delete_observations`; the legacy `update_observations` alias remains callable
+but unlisted.
 
 **Input:** `{ deletions: [{ entityName, observations: string[] }] }`  
 **Result:** `{ success: true, message }`
@@ -242,7 +247,7 @@ Literal case-insensitive substring search over entity names, types and
 observation contents; matches are returned in name order with their incident
 relations. `entityType` narrows to one exact type; `observationLimit`,
 `limit` and `offset` apply as above. `query` is at most 2048 characters. For
-ranked natural-language search use `noonien_find` action `find_nodes`.
+ranked natural-language search use `find_memory` action `find_nodes`.
 
 ```json
 {
@@ -261,31 +266,32 @@ result. `observationLimit` applies.
 { "name": "open_nodes", "arguments": { "names": ["Ada", "London"] } }
 ```
 
-## Tools: grouped extensions
+## Tools: extensions
 
-The extension surface is grouped into three multi-action tools. `action` is
-required; every other field is the action's own input. A single-action call
+The extension surface has two grouped multi-action tools (`find_memory` and
+`edit_memory`) and four standalone tools (`decide_memory`, `import_graph`,
+`export_graph`, `validate_memory`). For the grouped tools `action` is required;
+every other field is the action's own input. A single-action grouped call
 returns the action's payload in `content[0].text` and
 `structuredContent: { action, ...result }`, with `dryRun: true` added for a dry
-run; the payload text itself does not echo `action` or `dryRun`. The surviving
-1.x flat names and the pre-grouping 2.0 `attach_blob` name remain callable as
-deprecated, unlisted aliases that return the legacy result shape (without the
-echoed action); see [Migration](migration.md) for removed 1.x additions such as
-`find_duplicates`.
+run; the payload text itself does not echo `action` or `dryRun`. Deprecated
+grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat
+1.x/2.0 names remain callable as unlisted aliases that return the legacy result
+shape (without the echoed action); see [Migration](migration.md) for the mapping
+and removed 1.x additions such as `find_duplicates`.
 
 ### Batch writes
 
-Both write tools (`noonien_edit` and `noonien_decide`) accept `batch` alongside
-their required top-level `action` (the top-level `action` is required and
-echoed in the result even when every entry has its own action):
+`edit_memory` and the legacy write aliases accept `batch` alongside their
+required top-level `action` (the top-level `action` is required and echoed in
+the result even when every entry has its own action):
 
 - `batch` is a non-empty array of write entries. Each entry has its own
   `action`, which must be a write action of the same tool
-  (`update_entities`, `update_observations`, `update_relations`,
-  `set_observations`, `merge_entities`, `attach_blob` for `noonien_edit`;
-  `resolve_conflict` for `noonien_decide`), plus that action's fields. Entries
-  are validated against their action schema and apply in request order, so
-  later entries see earlier entries' changes.
+  (`update_entities`, `set_observations`, `merge_entities`, `attach_blob` for
+  `edit_memory`; `resolve_conflict` for legacy `noonien_decide`), plus that
+  action's fields. Entries are validated against their action schema and apply
+  in request order, so later entries see earlier entries' changes.
 - Root `dryRun` and `idempotencyKey` apply to the whole batch: `dryRun` previews
   every entry and writes nothing, and the idempotency key is scoped to
   `{ action, batch }`. Entry-level `dryRun`, `idempotencyKey` and `batch` are
@@ -301,7 +307,7 @@ echoed in the result even when every entry has its own action):
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "update_entities",
     "batch": [
@@ -340,7 +346,7 @@ echoed in the result even when every entry has its own action):
 }
 ```
 
-### `noonien_find` — read actions
+### `find_memory` — read actions
 
 Read-only. The tool accepts `limit`/`offset` across its paged actions and
 **rejects write requests**. Its deprecated flat read names are callable but
@@ -389,7 +395,7 @@ and `historicalLimit: "retained-log"`; `asOf` alone does not add those ghost fie
 
 ```json
 {
-  "name": "noonien_find",
+  "name": "find_memory",
   "arguments": {
     "action": "find_nodes",
     "query": "port redis",
@@ -437,7 +443,7 @@ names skipped, relation direction ignored).
 **Result:** `{ entities (with version), relations, truncated }`
 
 ```json
-{ "name": "noonien_find", "arguments": { "action": "expand_nodes", "names": ["Ada"], "depth": 2 } }
+{ "name": "find_memory", "arguments": { "action": "expand_nodes", "names": ["Ada"], "depth": 2 } }
 ```
 
 #### `read_conflicts`
@@ -445,7 +451,7 @@ names skipped, relation direction ignored).
 No inputs. Lists elements more than one author has written, each author's latest
 value and timestamp, and the operation count. Authors are shards; an import
 writes `<node>-import`, so an import and a later local deletion appear as two
-authors. An element settled by `resolve_conflict` is excluded only while its
+authors. An element settled by `decide_memory` is excluded only while its
 `conflict.settle` marker is newer than every author's latest operation and the
 folded state still matches the settle outcome; a later competing operation or a
 fold state that disagrees reopens the conflict.
@@ -457,7 +463,7 @@ lists concurrent same-key writes from different nodes, with the canonical record
 and the losing records to inspect or revert.
 
 ```json
-{ "name": "noonien_find", "arguments": { "action": "read_conflicts" } }
+{ "name": "find_memory", "arguments": { "action": "read_conflicts" } }
 ```
 
 ```json
@@ -502,7 +508,7 @@ advisory? }` when stamped; `shard.compact` is omitted.
 
 ```json
 {
-  "name": "noonien_find",
+  "name": "find_memory",
   "arguments": { "action": "read_history", "entityNames": ["Ada"], "limit": 10 }
 }
 ```
@@ -553,7 +559,7 @@ and `node` only.
 
 ```json
 {
-  "name": "noonien_find",
+  "name": "find_memory",
   "arguments": {
     "action": "read_changes",
     "since": "2026-01-01T00:00:00.000Z",
@@ -573,16 +579,19 @@ and `node` only.
 }
 ```
 
-### `noonien_edit` — write actions
+### `edit_memory` — write actions
 
 A write tool: absent from and refused by a read-only profile; `destructiveHint`
 is true because some edits tombstone what they replace (a type-only update,
 metadata-only `set_observations` and no-op entries write no tombstone or nothing
-at all). `update_entities`, `update_observations`, `update_relations`,
-`set_observations` and `merge_entities` accept optional per-target version
-preconditions (see [Preconditions and refusals](#preconditions-and-refusals));
-`attach_blob` takes none. Each entry in a batch applies in order (see
-[Batch writes](#batch-writes)). `action` is required and echoed.
+at all). `update_entities`, `set_observations` and `merge_entities` accept
+optional per-target version preconditions (see
+[Preconditions and refusals](#preconditions-and-refusals)); `attach_blob` takes
+none. Each entry in a batch applies in order (see
+[Batch writes](#batch-writes)). `action` is required and echoed. The legacy
+`update_observations` and `update_relations` actions are not listed here; they
+remain callable through the deprecated aliases only (see
+[Deprecated legacy actions](#deprecated-legacy-actions)).
 
 #### `update_entities`
 
@@ -605,75 +614,11 @@ existing target name, and the batch keeps its other entries.
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "update_entities",
     "entities": [{ "name": "Ada", "newName": "Ada Lovelace", "entityType": "mathematician" }]
   }
-}
-```
-
-#### `update_observations`
-
-Replaces observation content in place. Content-level: every occurrence of
-`oldContent` goes and `newContent` is added once; replacing with content the
-entity already holds only removes the old. `updated: true` means the replacement
-was accepted/applicable, even when `oldContent === newContent` on a present
-observation (a no-op writes nothing). Unknown entity or content returns
-`updated: false` with a reason.
-
-| Field                  | Meaning                           |
-| ---------------------- | --------------------------------- |
-| `updates[].entityName` | Entity holding the observation    |
-| `updates[].oldContent` | Content to replace                |
-| `updates[].newContent` | Replacement content               |
-| `updates[].version`    | Precondition: observation version |
-
-**Result:** `{ results: [{ entityName, oldContent, newContent, updated, reason? }] }`
-
-```json
-{
-  "name": "noonien_edit",
-  "arguments": {
-    "action": "update_observations",
-    "updates": [{ "entityName": "Ada", "oldContent": "math", "newContent": "mathematics" }]
-  }
-}
-```
-
-#### `update_relations`
-
-Changes the type of existing relations and/or repoints endpoints. Matched by
-current `(from, to, relationType)`; target endpoints must exist. Missing
-relation or endpoint is reported with `updated: false`, not thrown. `updated: true`
-means accepted/applicable, even when the new triple equals the current one (a
-no-op writes nothing). The result echoes the requested/current original triple,
-not the new values.
-
-| Field                                                  | Meaning                          |
-| ------------------------------------------------------ | -------------------------------- |
-| `relations[].from`, `.to`, `.relationType`             | Current triple                   |
-| `relations[].newFrom?`, `.newTo?`, `.newRelationType?` | Replacement values; omit to keep |
-| `relations[].version`                                  | Precondition: relation version   |
-
-**Result:** `{ results: [{ from, to, relationType, updated, reason? }] }`
-
-```json
-{
-  "name": "noonien_edit",
-  "arguments": {
-    "action": "update_relations",
-    "relations": [
-      { "from": "Ada", "to": "Bob", "relationType": "knows", "newRelationType": "mentors" }
-    ]
-  }
-}
-```
-
-```json
-{
-  "action": "update_relations",
-  "results": [{ "from": "Ada", "to": "Bob", "relationType": "knows", "updated": true }]
 }
 ```
 
@@ -704,7 +649,7 @@ write observation metadata without an extra flag, while `confirm` has no effect
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "set_observations",
     "entries": [
@@ -755,7 +700,7 @@ relationsRepointed?, removedName?, applied? }] }`
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "merge_entities",
     "merges": [{ "from": "Ada", "into": "Ada Lovelace" }],
@@ -782,7 +727,7 @@ blob nor the attachment.
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "attach_blob",
     "entityName": "Ada",
@@ -794,18 +739,16 @@ blob nor the attachment.
 }
 ```
 
-### `noonien_decide` — conflict action
+### `decide_memory` — settle conflicts
 
-A write tool (absent from and refused by a read-only profile); the result echoes
-`action`.
+A standalone write tool (absent from and refused by a read-only profile) with no
+action selector. Input: `{ elements, dryRun?, idempotencyKey? }`.
 
-#### `resolve_conflict`
-
-Settles a contested observation or relation after `noonien_find` action
-`read_conflicts`: `keep: true` makes it stand, `keep: false` makes it go. A fresh
-add or delete is written only when the folded state disagrees with `keep`, with a
-stamp ordering after everything this node has seen (clamped to the clock-skew
-bound); when the fold already agrees, no graph operation is written. A
+Settles disputed observations or relations after `find_memory` action
+`read_conflicts`: `keep: true` makes an element stand, `keep: false` makes it go.
+A fresh add or delete is written only when the folded state disagrees with `keep`,
+with a stamp ordering after everything this node has seen (clamped to the
+clock-skew bound); when the fold already agrees, no graph operation is written. A
 non-contested element already standing as asked writes nothing and reports
 `changed: false`. A contested element (one listed by `read_conflicts`) writes the
 `conflict.settle` marker even when the fold already agrees, reports
@@ -817,13 +760,13 @@ observation (`entityName` + `content`) or one relation
 optional `version` precondition. An observation requires the entity to exist; a
 kept relation requires both endpoints.
 
-**Result:** `{ results: [{ element, keep, changed }] }`
+**Result:** `{ results: [{ element, keep, changed }], dryRun? }` (JSON results
+array in `content[0].text`).
 
 ```json
 {
-  "name": "noonien_decide",
+  "name": "decide_memory",
   "arguments": {
-    "action": "resolve_conflict",
     "elements": [{ "entityName": "Ada", "content": "role: analyst", "keep": true }]
   }
 }
@@ -831,26 +774,82 @@ kept relation requires both endpoints.
 
 ```json
 {
-  "name": "noonien_decide",
+  "name": "decide_memory",
   "arguments": {
-    "action": "resolve_conflict",
     "elements": [{ "from": "Bob", "to": "Rome", "relationType": "lives in", "keep": false }]
   }
 }
 ```
 
+### `import_graph`
+
+Bulk imports a plain knowledge graph (`{ entities, relations }`) or a versioned
+snapshot produced by `export_graph` as one atomic append. A plain graph adds
+missing entities and relations, deduplicating observations, and skips existing or
+endpoint-less relations. A snapshot merges the graph and replays replicated
+metadata while preserving existing elements. Accepts `dryRun` and
+`idempotencyKey`. Returns `{ mode, entitiesCreated, observationsAdded,
+relationsCreated, metadataReplayed?, skippedRelations?, missingBlobs?, skipped? }`.
+The CLI `noonien import`/`restore` covers file-based operations and blob bodies.
+
+### `export_graph`
+
+Builds a portable versioned snapshot of the folded graph, replicated metadata
+(aliases, annotations, confirmations, attachments, clears, conflict settlements
+and purge bookkeeping), referenced blob hashes and the logical fold digest. It
+takes no inputs and returns `{ format, formatVersion, exportedAt, node?, scope?,
+graph, metadata, blobHashes?, foldDigest? }`. Use `read_graph` for live entities
+and relations only; use the CLI `noonien export` for files, verification and
+optional blob bodies.
+
+### `validate_memory`
+
+Read-only validation of the folded graph. Optional `allowedEntityTypes` and
+`allowedRelationTypes` supply exact allowlists. Reports missing relation
+endpoints, duplicate observations, dangling aliases, contested elements and
+missing attachment blobs, plus allowlist violations. Returns `{ valid, issues:
+[{ code, element, message }], counts: { entities, observations, relations } }`.
+
+### Deprecated legacy actions
+
+The deprecated grouped names `noonien_find`, `noonien_edit` and `noonien_decide`
+remain callable but unlisted. Their flat aliases map as in
+[Migration](migration.md). Two actions exist only on the legacy surface:
+
+- **`update_observations`** (legacy `noonien_edit` action / flat alias): replaces
+  observation content in place. Content-level: every occurrence of `oldContent`
+  goes and `newContent` is added once; replacing with content the entity already
+  holds only removes the old. `updated: true` means the replacement was
+  accepted/applicable, even when `oldContent === newContent` on a present
+  observation (a no-op writes nothing). Unknown entity or content returns
+  `updated: false` with a reason. Input: `{ updates: [{ entityName, oldContent,
+  newContent, version? }] }`; returns `{ results: [{ entityName, oldContent,
+  newContent, updated, reason? }] }`.
+- **`update_relations`** (legacy `noonien_edit` action / flat alias): changes the
+  type of existing relations and/or repoints endpoints. Matched by current
+  `(from, to, relationType)`; target endpoints must exist. Missing relation or
+  endpoint is reported with `updated: false`, not thrown. `updated: true` means
+  accepted/applicable, even when the new triple equals the current one (a no-op
+  writes nothing). The result echoes the current original triple. Input:
+  `{ relations: [{ from, to, relationType, newFrom?, newTo?, newRelationType?,
+  version? }] }`; returns `{ results: [{ from, to, relationType, updated,
+  reason? }] }`.
+
+Legacy `resolve_conflict` is the flat 2.0 alias of `decide_memory`; it accepts
+`elements` directly and returns the legacy shape without `action`.
+
 ## Preconditions and refusals
 
 Extension writes accept optimistic-concurrency preconditions:
 
-| Action                | Precondition field           | Compared with             |
-| --------------------- | ---------------------------- | ------------------------- |
-| `update_entities`     | `version`                    | entity version            |
-| `update_observations` | `version`                    | observation version       |
-| `update_relations`    | `version`                    | relation version          |
-| `merge_entities`      | `fromVersion`, `intoVersion` | both entities' versions   |
-| `set_observations`    | `version`                    | newest version of `key`   |
-| `resolve_conflict`    | `version`                    | contested element version |
+| Action / tool                                       | Precondition field           | Compared with             |
+| --------------------------------------------------- | ---------------------------- | ------------------------- |
+| `update_entities`                                   | `version`                    | entity version            |
+| `update_observations` (legacy alias only)           | `version`                    | observation version       |
+| `update_relations` (legacy alias only)              | `version`                    | relation version          |
+| `merge_entities`                                    | `fromVersion`, `intoVersion` | both entities' versions   |
+| `set_observations`                                  | `version`                    | newest version of `key`   |
+| `decide_memory` element (`resolve_conflict` legacy) | `version`                    | contested element version |
 
 Read a version from `memory://knowledge-graph?meta=1`: the canonical observation
 version is `metadata[entity][content].version`, entity versions are under

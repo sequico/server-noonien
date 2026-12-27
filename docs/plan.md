@@ -8,7 +8,7 @@
   `(HLC, node, seq)`; metadata side maps stay additive and ignorable by v1 peers.
 - **Transports**: `file`, `s3` and `memory` shared areas, plus the peer-to-peer `nooniend` daemon
   with mTLS, discovery, verified snapshots, blob replication and knowledge-gated collection.
-- **Surface**: the nine official tools unchanged, three grouped extension tools, MCP resources,
+- **Surface**: the nine official tools unchanged, extension tools (grouped and standalone), MCP resources,
   HTTP auth/profiles, encryption at rest and the `noonien` maintenance CLI.
 - **Quality**: property-tested CRDT laws, conformance and mesh tests, the documentation accuracy
   gate, and current-state docs under `docs/` indexed by [`docs/README.md`](README.md).
@@ -287,33 +287,36 @@ on a specific provider.
 | `read_graph`          | read            |
 | `search_nodes`        | read            |
 | `open_nodes`          | read            |
-| `noonien_find`        | read (actions)  |
-| `noonien_edit`        | write (actions) |
-| `noonien_decide`      | write (actions) |
+| `find_memory`         | read (actions)  |
+| `edit_memory`         | write (actions) |
+| `decide_memory`       | write           |
+| `import_graph`        | write           |
+| `export_graph`        | read            |
+| `validate_memory`     | read            |
 
-The nine official tools are drop-in. Three extension tools carry the rest by a required `action`:
-`noonien_find` (`find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`),
-`noonien_edit` (`update_entities`, `update_observations`, `update_relations`, `set_observations`,
-`merge_entities`, `attach_blob`) and `noonien_decide` (`resolve_conflict`). An
-edit, a merge, a settle or a `key: value` write is a tombstone of what it replaces
-plus an add of what it becomes, so they introduce no operation type and leave the nine unchanged.
-The surviving 1.x flat extension names and the pre-grouping `attach_blob` alias stay callable as
-deprecated aliases (never listed in `tools/list`) and resolve to the grouped action with the
-legacy result shape. `read_graph` and
-`search_nodes` take optional paging (and a single-type filter) beside the official server's own
-`entityTypes` and `observationLimit`, all of which default to the official behaviour.
+The nine official tools are drop-in. Two grouped extension tools carry read and structural-write
+actions by a required `action`: `find_memory` (`find_nodes`, `expand_nodes`, `read_conflicts`,
+`read_history`, `read_changes`) and `edit_memory` (`update_entities`, `set_observations`,
+`merge_entities`, `attach_blob`). `decide_memory` settles conflicts standalone; `import_graph` and
+`export_graph` transfer plain graphs or versioned snapshots and `validate_memory` checks structure
+and optional type allowlists. An edit, merge, settle or `key: value` write is a tombstone of what
+it replaces plus an add of what it becomes, so they introduce no operation type and leave the nine
+unchanged. Deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat
+1.x/2.0 aliases stay callable (never listed in `tools/list`), including legacy-only
+`update_observations` and `update_relations`. `read_graph` and `search_nodes` take optional paging
+(and a single-type filter) beside the official server's own `entityTypes` and `observationLimit`,
+all of which default to the official behaviour.
 
 Two decisions shape this surface:
 
-- **A better search is an action beside the nine, never a change to them.** `noonien_find` action
+- **A better search is an action beside the nine, never a change to them.** `find_memory` action
   `find_nodes` ranks BM25 matches over analyzed words and word prefixes (Unicode tokenization,
   accent stripping and CJK segmentation) with a bounded language-neutral trigram fallback when BM25
   finds no eligible entity; `search_nodes` stays the literal substring, and neither contains the
   other.
 - **A conflict is settled by a fresh stamp, not by re-creating.** A create of what already exists is
-  skipped and a delete already in the log changes nothing, so `noonien_decide` action
-  `resolve_conflict` writes the operation drafts directly and reports `changed: false` where the
-  fold already agreed.
+  skipped and a delete already in the log changes nothing, so `decide_memory` writes the operation
+  drafts directly and reports `changed: false` where the fold already agreed.
 
 The full graph is served at the `memory://knowledge-graph` resource and the changes window at
 `memory://changes` — with `since`, `until` and attribute filters — through a query-aware
@@ -345,8 +348,6 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
   `server-noonien` (the MCP server), `noonien` (the CLI) and `nooniend` (the replication daemon).
   Node.js 24 or later is supported (`engines.node >= 24`); development, the type toolchain and the
   CI baseline use Node 26 (`.nvmrc`) and CI also checks Node 24.
-- The standalone `@sequico/noonien-htclient` (`packages/client`, typed HTTP/in-process SDK) is a
-  separate package directory built by an explicit `tsc` invocation in the root `build` script.
 - S3 support is the only optional dependency (`@aws-sdk/client-s3`), loaded lazily.
 - License: MPL 2.0.
 
@@ -358,8 +359,8 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
   checkpointed reads, HLC ordering, scopes and layout, search/BM25, blobs, sealing, export/restore
   and the maintenance commands.
 - Integration tests over the real serving entry (stdio and Streamable HTTP, both protocol eras)
-  asserting the nine-tool drop-in contract, the grouped extension tools and surviving deprecated
-  aliases (1.x names and the pre-grouping 2.0 `attach_blob` alias), resources, progress and logging.
+  asserting the nine-tool drop-in contract, the listed extension tools and deprecated grouped and
+  flat aliases, resources, progress and logging.
 - Conformance against pinned `@modelcontextprotocol/server-memory`; migration round-trips from an
   official `memory.jsonl`; the mixed v1/v2 mesh matrix, snapshot bootstrap, blob replication and
   fault injection; parser/route fuzzing, benchmark thresholds and the multi-process mesh smoke/soak.
@@ -381,7 +382,7 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
 how things are, without history or before/after diffs, and are revised alongside the code.
 `CHANGELOG.md` is the one historical log, kept concise by hand with grouped bullets of user-visible
 changes per release; release
-highlights ([`whats-new-2.0.md`](whats-new-2.0.md)), upgrade guides
+highlights ([`whatsnew_v2.md`](whatsnew_v2.md)), upgrade guides
 ([`migration.md`](migration.md), [`configuration-env.md`](configuration-env.md)), frozen reports
 ([`paper.md`](paper.md), [`benchmark_v2.md`](benchmark_v2.md)) and forward-looking plans
 ([`wayforward/`](wayforward/)) are the deliberate exceptions.
@@ -392,8 +393,8 @@ and examples: [Getting started](getting-started.md), [MCP tools and resources](m
 [CLI reference](cli.md), [Recipes](recipes.md), [Concepts](concepts.md),
 [Configuration](configuration.md), [Authentication](authentication.md),
 [Scopes and deployment](scopes.md), [Operations](operations.md), [Client setup](clients.md),
-[Export format](export-format.md), [Migration](migration.md),
-[Extensions and SDK](extensions.md) and the [legacy environment reference](configuration-env.md).
+[Export format](export-format.md), [Migration](migration.md) and the
+[legacy environment reference](configuration-env.md).
 This document is the architecture and the design decisions behind it, the tool surface, the CLI,
 distribution, testing and the current state; the [wire protocol](protocol.md) and the frozen
 [technical report](paper.md) complete it, and work that is explicitly forward-looking lives under
@@ -404,10 +405,10 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
 ## Current state
 
 - **Core CRDT and storage** — an append-only operation log, the fold and its metadata side maps,
-  checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, and three
-  grouped extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`, with `attach_blob` as a
-  `noonien_edit` action) plus surviving deprecated 1.x extension aliases and the pre-grouping 2.0
-  `attach_blob` alias accepted but unlisted; optional paging on the reads.
+  checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, grouped
+  `find_memory`/`edit_memory`, standalone `decide_memory`, `import_graph`, `export_graph` and
+  `validate_memory`, plus deprecated grouped and flat aliases (including legacy-only
+  `update_observations`/`update_relations`) accepted but unlisted; optional paging on the reads.
 - **Retrieval and provenance** — as-of views, entity versions, graph diffs, filtered watch, BM25
   ranking with language-neutral Unicode analysis and CJK segmentation, matched-observation results
   with `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, structured
@@ -426,8 +427,8 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   profiles with admin reload, Brotli/gzip compression for large JSON and SSE responses, graceful
   drain, per-peer limits and byte budgets, structured audit trail, actor/session envelopes,
   `memory://diff`, `memory://health`, `memory://quota`, mesh `/sync` health and `noonien status`.
-- **MCP-native surface and SDK** — progress notifications, logging notifications and the standalone
-  `@sequico/noonien-htclient` typed SDK.
+- **MCP-native surface** — progress notifications, logging notifications and the extension tools
+  beside the official nine.
 - **Distributed operation** — verified compressed peer snapshots with byte-range resume and tail
   catch-up, blob replication by hash, optional AES-256-GCM sealing bound to key, location and
   scope (`keyFile`, file or `keyring:<name>`) with resumable `noonien reseal`, TLS minimum/cipher
@@ -463,11 +464,9 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   forward plan beyond one island (partial replication, snapshot publication, federation) is in
   [`wayforward/v3.md`](wayforward/v3.md#g8--scaling-beyond-one-island-100010000-nodes).
 - **Packaging** — npm metadata and three commands (`server-noonien`, `noonien`, `nooniend`) on the
-  public npm registry, plus the standalone `@sequico/noonien-htclient` package built by an explicit
-  `tsc` invocation in the root `build` script. CI runs the gate on Node 26 and Node 24
-  (`engines >= 24`), runs the guarantees job (fuzz, benchmarks, mesh smoke) on the Node 26
-  baseline, and verifies the packed tarball; releases are automated with **release-please** and
-  **Trusted Publishing** — a single manual trigger opens and merges the Release PR, tags the
-  version, publishes `server-noonien` and `@sequico/noonien-htclient` to npm and the server to the
-  MCP Registry, and builds and attaches the MCPB bundle for Claude Desktop to the GitHub Release;
-  ordinary pushes run CI only.
+  public npm registry. CI runs the gate on Node 26 and Node 24 (`engines >= 24`), runs the
+  guarantees job (fuzz, benchmarks, mesh smoke) on the Node 26 baseline, and verifies the packed
+  tarball; releases are automated with **release-please** and **Trusted Publishing** — a single
+  manual trigger opens and merges the Release PR, tags the version, publishes `server-noonien` to
+  npm and the server to the MCP Registry, and builds and attaches the MCPB bundle for Claude
+  Desktop to the GitHub Release; ordinary pushes run CI only.

@@ -40,8 +40,15 @@ const OFFICIAL_TOOLS = [
   "open_nodes",
 ]
 
-/** Additions the official server does not have: three grouped tools. */
-const EXTENSION_TOOLS = ["noonien_find", "noonien_edit", "noonien_decide"]
+/** Additions the official server does not have. */
+const EXTENSION_TOOLS = [
+  "find_memory",
+  "edit_memory",
+  "decide_memory",
+  "import_graph",
+  "export_graph",
+  "validate_memory",
+]
 
 /** The tool names the README's Tools table lists, so the two cannot drift apart. */
 async function readmeToolNames(): Promise<string[]> {
@@ -151,7 +158,7 @@ describe("memory MCP server", () => {
     expect(read.contents[0]?.mimeType).toBe("text/markdown")
     const text = read.contents[0]?.text ?? ""
     expect(text).toContain("# server-noonien field guide")
-    expect(text).toContain("noonien_find")
+    expect(text).toContain("find_memory")
     expect(text).toContain("action")
   })
 
@@ -236,14 +243,14 @@ describe("memory MCP server", () => {
     const client = connect(one)
     clients.push(client)
     await client.initialize()
-    const response = await client.callTool("noonien_find", { action: "read_conflicts" })
+    const response = await client.callTool("find_memory", { action: "read_conflicts" })
     expect(response.isError).toBeUndefined()
     expect(
       (response.structuredContent as { idempotencyConflicts?: unknown[] }).idempotencyConflicts,
     ).toHaveLength(1)
   })
 
-  it("notifies changes but not the knowledge graph for a metadata-only resolve_conflict", async () => {
+  it("notifies changes but not the knowledge graph for a metadata-only decide_memory", async () => {
     const backend = new MemoryBackend()
     const one = new MemoryGraph(new ShardLog(backend, "n1"))
     const two = new MemoryGraph(new ShardLog(backend, "n2"))
@@ -257,8 +264,7 @@ describe("memory MCP server", () => {
     await client.initialize()
     await client.request("resources/subscribe", { uri: GRAPH_RESOURCE_URI })
     await client.request("resources/subscribe", { uri: "memory://changes" })
-    const resolved = await client.callTool("noonien_decide", {
-      action: "resolve_conflict",
+    const resolved = await client.callTool("decide_memory", {
       elements: [{ entityName: "Ada", content: "math", keep: true }],
     })
     expect(resolved.isError).toBeUndefined()
@@ -415,7 +421,14 @@ describe("memory MCP server", () => {
       string,
       { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint?: boolean }
     > = {}
-    for (const name of ["read_graph", "search_nodes", "open_nodes", "noonien_find"]) {
+    for (const name of [
+      "read_graph",
+      "search_nodes",
+      "open_nodes",
+      "find_memory",
+      "export_graph",
+      "validate_memory",
+    ]) {
       expected[name] = { readOnlyHint: true, destructiveHint: false }
     }
     for (const name of ["create_entities", "create_relations", "add_observations"]) {
@@ -427,8 +440,9 @@ describe("memory MCP server", () => {
       "delete_entities",
       "delete_observations",
       "delete_relations",
-      "noonien_edit",
-      "noonien_decide",
+      "edit_memory",
+      "decide_memory",
+      "import_graph",
     ]) {
       expected[name] = { readOnlyHint: false, destructiveHint: true }
     }
@@ -561,6 +575,12 @@ describe("memory MCP server", () => {
     const client = start()
     const response = result<{ instructions?: string }>(await client.initialize())
     for (const name of [
+      "find_memory",
+      "edit_memory",
+      "decide_memory",
+      "import_graph",
+      "export_graph",
+      "validate_memory",
       "noonien_find",
       "noonien_edit",
       "noonien_decide",
@@ -589,6 +609,9 @@ describe("memory MCP server", () => {
     const listed = result<{ tools: { name: string }[] }>(await client.request("tools/list")).tools
     const listedNames = new Set(listed.map((tool) => tool.name))
     for (const legacy of [
+      "noonien_find",
+      "noonien_edit",
+      "noonien_decide",
       "update_entities",
       "find_nodes",
       "set_observations",
@@ -596,6 +619,9 @@ describe("memory MCP server", () => {
       "attach_blob",
     ]) {
       expect(listedNames.has(legacy)).toBe(false)
+    }
+    for (const listedName of ["find_memory", "edit_memory", "decide_memory"]) {
+      expect(listedNames.has(listedName)).toBe(true)
     }
     await client.callTool("create_entities", {
       entities: [{ name: "Ada", entityType: "person", observations: ["doc: report"] }],
@@ -618,7 +644,7 @@ describe("memory MCP server", () => {
       "Ada Lovelace",
     ])
     expect(emitted.structuredContent.action).toBeUndefined()
-    const grouped = await client.callTool("noonien_find", { action: "find_nodes", query: "Ada" })
+    const grouped = await client.callTool("find_memory", { action: "find_nodes", query: "Ada" })
     expect(grouped.structuredContent).toMatchObject({ action: "find_nodes" })
     const legacyBlob = await client.callTool("attach_blob", {
       entityName: "Ada Lovelace",
@@ -667,7 +693,7 @@ describe("memory MCP server", () => {
     })
     expect(
       (
-        await client.callTool("noonien_edit", {
+        await client.callTool("edit_memory", {
           action: "merge_entities",
           merges: [{ from: "Ada", into: "Ada Lovelace" }],
         })
@@ -709,7 +735,7 @@ describe("memory MCP server", () => {
       (await client.callTool("search_nodes", { query: "", offset: 1 })).structuredContent,
     ).toMatchObject({ entities: [{ name: "B" }] })
     expect(
-      (await client.callTool("noonien_find", { action: "read_conflicts" })).structuredContent,
+      (await client.callTool("find_memory", { action: "read_conflicts" })).structuredContent,
     ).toEqual({ action: "read_conflicts", conflicts: [] })
   })
 

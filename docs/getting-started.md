@@ -3,7 +3,7 @@
 Connect an MCP client to one shared, conflict-free knowledge graph in minutes,
 then share it across machines when you need to.
 
-New to 2.0? Read [What's new in 2.0](whats-new-2.0.md) for the highlights, then
+New to `server-noonien` v2? Read [What's new in v2](whatsnew_v2.md) for the highlights, then
 [Migration](migration.md) if you are upgrading from 1.x.
 
 ## At a glance
@@ -14,7 +14,7 @@ New to 2.0? Read [What's new in 2.0](whats-new-2.0.md) for the highlights, then
    [Client setup](clients.md).
 3. **Use the tools**: create entities/relations, add observations, query with
    `read_graph` / `search_nodes` / `open_nodes` or the grouped
-   `noonien_find`, and edit with `noonien_edit`.
+   `find_memory`, and edit with `edit_memory`.
 4. **Share across machines**: run `nooniend` on each machine with one discovery
    source (recommended), or point nodes at a shared folder (`file`) or bucket
    (`s3`). `nooniend` requires the `file` backend.
@@ -94,12 +94,12 @@ no effect — edit `config.json` instead.
 After `noonien setup` or a manual configuration edit, restart or reload the MCP
 client so it respawns the server, then confirm:
 
-1. The `noonien` server appears connected and the tool list shows the 12 listed
+1. The `noonien` server appears connected and the tool list shows the 15 listed
    tools: `create_entities`, `create_relations`, `add_observations`,
    `delete_entities`, `delete_observations`, `delete_relations`, `read_graph`,
-   `search_nodes`, `open_nodes`, `noonien_find`, `noonien_edit` and
-   `noonien_decide`. Deprecated 1.x flat aliases remain callable but are not
-   listed.
+   `search_nodes`, `open_nodes`, `find_memory`, `edit_memory`, `decide_memory`,
+   `import_graph`, `export_graph` and `validate_memory`. Deprecated aliases
+   remain callable but are not listed.
 2. Reading the resource `memory://guide` returns the markdown field guide.
 3. Calling `read_graph` with `{}` returns `{"entities":[],"relations":[]}` on a
    new memory, or the seeded graph after an import or migration. The tool result
@@ -171,7 +171,7 @@ Expected response:
 
 ```json
 {
-  "name": "noonien_edit",
+  "name": "edit_memory",
   "arguments": {
     "action": "set_observations",
     "entries": [
@@ -209,16 +209,20 @@ Read and search:
 - `search_nodes` — literal case-insensitive substring match over names, types
   and observations.
 - `open_nodes` — known names; includes every relation touching them.
-- `noonien_find` action `find_nodes` — BM25-ranked natural-language search with
+- `find_memory` action `find_nodes` — BM25-ranked natural-language search with
   matched-observation results, `observationLimit`/`snippets`, bounded fuzzy
   fallback, structured filters (`entityType`, `key`, `value`, `relatedTo`,
   `relationType`, `updatedSince`), `sort` recent, proximity `depth`,
   `includeExpired` and historical/as-of views; each entity carries `updatedAt`
   and `changedBy`.
-- `noonien_find` action `expand_nodes` — graph neighbourhood around names,
+- `find_memory` action `expand_nodes` — graph neighbourhood around names,
   optionally limited by `relationTypes`.
-- `noonien_find` action `read_history` — operations for entities, or by
+- `find_memory` action `read_history` — operations for entities, or by
   `content`/`key`, optionally restricted by `since`/`until`.
+- `find_memory` action `read_conflicts` and `decide_memory` — inspect and settle
+  contested elements.
+- `export_graph`, `import_graph` and `validate_memory` — bulk snapshot export,
+  atomic import and structural/vocabulary validation.
 - `memory://guide` — self-contained markdown field guide.
 - `memory://knowledge-graph` — folded graph; `asOf=<ISO>`, `meta=1`,
   `attachments=1`.

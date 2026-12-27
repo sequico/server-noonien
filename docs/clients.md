@@ -187,11 +187,11 @@ or add this snippet:
 
 Restart or reload the client after editing its configuration, then verify the connection:
 
-- The `noonien` server appears connected, and its tool list contains the 12 listed tools:
+- The `noonien` server appears connected, and its tool list contains the 15 listed tools:
   `create_entities`, `create_relations`, `add_observations`, `delete_entities`,
   `delete_observations`, `delete_relations`, `read_graph`, `search_nodes`, `open_nodes`,
-  `noonien_find`, `noonien_edit` and `noonien_decide` (deprecated flat aliases remain callable but
-  unlisted).
+  `find_memory`, `edit_memory`, `decide_memory`, `import_graph`, `export_graph` and
+  `validate_memory` (deprecated aliases remain callable but unlisted).
 - Reading the resource `memory://guide` returns the markdown field guide.
 - Calling the tool `read_graph` with `{}` returns `{"entities":[],"relations":[]}` on a new memory
   (or the seeded graph after an import/migration), as JSON text in `content` and as

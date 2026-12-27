@@ -91,7 +91,7 @@ describe("structured configuration file", () => {
     expect(serverLimitsFromEnv(env).maxBatchEntries).toBe(99)
     expect(profileFromEnv(env)).toEqual({
       profile: "custom",
-      customTools: ["read_graph", "noonien_find"],
+      customTools: ["read_graph", "find_memory"],
     })
     expect(loadGossipConfig(env)).toMatchObject({
       listenPort: 50000,

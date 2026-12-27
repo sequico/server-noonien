@@ -91,10 +91,10 @@ optional read inputs above do not change that contract.
 
 **Editing** uses only those six graph operations plus metadata operations:
 rename/retype tombstones the old entity and observations, creates the new entity
-and repoints relations; `update_observations` deletes the old content and adds
+and repoints relations; the legacy `update_observations` alias deletes the old content and adds
 the new; `merge_entities` unions observations, repoints relations, copies
 metadata, tombstones the source and records an alias; `set_observations` deletes
-every observation owned by the key and adds the new `key: value`. `resolve_conflict`
+every observation owned by the key and adds the new `key: value`. `decide_memory`
 is conditional: when the folded state must change it writes a fresh add or
 delete; a contested element also writes a `conflict.settle` marker even when the
 state already agrees; an uncontested element already standing as requested

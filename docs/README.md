@@ -13,8 +13,8 @@ for agents that never open a file.
 - New to the project? Read the [README](../README.md) introduction, then
   [Getting started](getting-started.md).
 - Upgrading from 1.x or the official server? Read [Migration](migration.md)
-  for the ordered upgrade and mixed-version compatibility; [What's new in 2.0](whats-new-2.0.md)
-  summarizes the capability additions.
+  for the ordered upgrade and mixed-version compatibility; [What's new in v2](whatsnew_v2.md)
+  summarizes the v2 capabilities.
 - Connecting an agent? Use [Client setup](clients.md), then the complete
   [MCP tools and resources reference](mcp-tools.md).
 - Operating a server, daemon or backup? Read [Configuration](configuration.md)
@@ -35,37 +35,34 @@ for agents that never open a file.
 | Run the CLI in scripts or maintenance jobs  | [CLI reference](cli.md) -> [Operations](operations.md) -> [Export format](export-format.md)                                  |
 | Replicate across machines or scopes         | [Getting started](getting-started.md) -> [Configuration](configuration.md) -> [Scopes](scopes.md) -> [Protocol](protocol.md) |
 | Expose the server over HTTP with auth       | [Authentication](authentication.md) -> [Configuration](configuration.md) -> [Operations](operations.md)                      |
-| Use the typed SDK                           | [Extensions and SDK](extensions.md)                                                                                          |
-| Upgrade from 1.x or the official server     | [Migration](migration.md) -> [What's new in 2.0](whats-new-2.0.md) -> [Recipes](recipes.md)                                  |
+| Upgrade from 1.x or the official server     | [Migration](migration.md) -> [What's new in v2](whatsnew_v2.md) -> [Recipes](recipes.md)                                     |
 | Understand the CRDT and collection gate     | [Concepts](concepts.md) -> [Plan](plan.md) -> [Technical report](paper.md)                                                   |
 | Evaluate performance and compare tools      | [Benchmark report](benchmark_v2.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                      |
 
 ## Documentation set
 
-| Document                                              | What it covers                                                                                                                                                                |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [README](../README.md)                                | Project overview, quick start, high-level capabilities, sharing models, comparison, compatibility and security summary; canonical details are linked to this set              |
-| [What's new in 2.0](whats-new-2.0.md)                 | Highlights of the 2.0 additions in priority order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption      |
-| [Getting started](getting-started.md)                 | Install, connect a client, first tool calls, choosing a transport, upgrading and where to go next                                                                             |
-| [MCP tools and resources](mcp-tools.md)               | Every listed tool and grouped action (inputs, outputs, semantics, examples), resources, protocol features and HTTP surface                                                    |
-| [CLI reference](cli.md)                               | `server-noonien`, `noonien` and `nooniend`: every command, option, output, exit status and example                                                                            |
-| [Recipes](recipes.md)                                 | End-to-end examples: agent memory, sharing, migration, conflicts, review, backup, retention, scopes, auth, blobs, audit and monitoring                                        |
-| [Concepts](concepts.md)                               | Data model, CRDT operations and metadata, HLC ordering, checkpoints, search, provenance, scopes, sealing, collection and snapshot semantics                                   |
-| [Configuration reference](configuration.md)           | V2 JSON settings file (single runtime source), automatic v1 migration, precedence, field reference and reload behavior                                                        |
-| [Legacy environment reference](configuration-env.md)  | Every v1 `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` variable accepted as a migration input and its default                                                              |
-| [Authentication and tool profiles](authentication.md) | Transport auth modes, bearer tokens and token files, scopes, profiles and admin reload                                                                                        |
-| [Scopes and deployment](scopes.md)                    | Scope layout, store directories, certificate grants, upgrade and encryption at rest                                                                                           |
-| [Operations guide](operations.md)                     | Health, metrics, mesh view, backup/restore/verify, retention, verified deletion, quotas, maintenance, revert/audit, snapshots and limits                                      |
-| [Client setup](clients.md)                            | The single copy of client snippets and `noonien setup` usage                                                                                                                  |
-| [Export format](export-format.md)                     | Versioned snapshot JSON, metadata side maps, blobs, fold digest, Markdown view and export markers                                                                             |
-| [Migration](migration.md)                             | Upgrading from 1.x to 2.x, flat-to-grouped extension mapping and mixed-version compatibility                                                                                  |
-| [Extensions and SDK](extensions.md)                   | The typed client SDK package                                                                                                                                                  |
-| [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                                  |
-| [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                           |
-| [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                                   |
-| [Benchmark and stress-test report](benchmark_v2.md)   | Measured 2.0.1 snapshot on four hosts: cost model, single-host stress, mesh throughput and resilience, v2 feature validation, limitations and comparison with other tools     |
-| [v2 optimization plan](wayforward/v2_optimization.md) | Remaining 2.x work: write-path instrumentation and regression guard, conditional follow-ups pending measurements, Glama TDQS tool feedback and MCP context surface efficiency |
-| [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior                |
+| Document                                              | What it covers                                                                                                                                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [README](../README.md)                                | Project overview, quick start, high-level capabilities, sharing models, comparison, compatibility and security summary; canonical details are linked to this set          |
+| [What's new in v2](whatsnew_v2.md)                    | Highlights of the v2 line in priority order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption        |
+| [Getting started](getting-started.md)                 | Install, connect a client, first tool calls, choosing a transport, upgrading and where to go next                                                                         |
+| [MCP tools and resources](mcp-tools.md)               | Every listed tool and grouped action (inputs, outputs, semantics, examples), resources, protocol features and HTTP surface                                                |
+| [CLI reference](cli.md)                               | `server-noonien`, `noonien` and `nooniend`: every command, option, output, exit status and example                                                                        |
+| [Recipes](recipes.md)                                 | End-to-end examples: agent memory, sharing, migration, conflicts, review, backup, retention, scopes, auth, blobs, audit and monitoring                                    |
+| [Concepts](concepts.md)                               | Data model, CRDT operations and metadata, HLC ordering, checkpoints, search, provenance, scopes, sealing, collection and snapshot semantics                               |
+| [Configuration reference](configuration.md)           | V2 JSON settings file (single runtime source), automatic v1 migration, precedence, field reference and reload behavior                                                    |
+| [Legacy environment reference](configuration-env.md)  | Every v1 `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` variable accepted as a migration input and its default                                                          |
+| [Authentication and tool profiles](authentication.md) | Transport auth modes, bearer tokens and token files, scopes, profiles and admin reload                                                                                    |
+| [Scopes and deployment](scopes.md)                    | Scope layout, store directories, certificate grants, upgrade and encryption at rest                                                                                       |
+| [Operations guide](operations.md)                     | Health, metrics, mesh view, backup/restore/verify, retention, verified deletion, quotas, maintenance, revert/audit, snapshots and limits                                  |
+| [Client setup](clients.md)                            | The single copy of client snippets and `noonien setup` usage                                                                                                              |
+| [Export format](export-format.md)                     | Versioned snapshot JSON, metadata side maps, blobs, fold digest, Markdown view and export markers                                                                         |
+| [Migration](migration.md)                             | Upgrading from 1.x to 2.x, flat-to-grouped extension mapping and mixed-version compatibility                                                                              |
+| [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                              |
+| [Architecture plan](plan.md)                          | Goals, design decisions, storage layout, tool surface, CLI, distribution, testing and current state                                                                       |
+| [Technical report](paper.md)                          | Frozen release-1.0.0 report on the CRDT model and tombstone collection, with [bibliography](references.bib)                                                               |
+| [Benchmark and stress-test report](benchmark_v2.md)   | Measured 2.0.1 snapshot on four hosts: cost model, single-host stress, mesh throughput and resilience, v2 feature validation, limitations and comparison with other tools |
+| [3.0 plan](wayforward/v3.md)                          | Forward-looking plan for 3.x: crypto-shredding, compliance, enrichment, analytics, fine-grained authorisation, observability and scaling; not current behavior            |
 
 ## In-binary documentation
 

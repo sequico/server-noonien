@@ -1,6 +1,6 @@
-# Migrating from 1.x to 2.0
+# Migrating from 1.x to v2
 
-For the 2.0 highlights first, read [What's new in 2.0](whats-new-2.0.md), then follow this
+For the v2 highlights first, read [What's new in v2](whatsnew_v2.md), then follow this
 migration guide.
 
 ## At a glance
@@ -25,7 +25,7 @@ migration guide.
    run `--check` while a server is live, remember that the first v2 invocation
    may still migrate and rewrite `config.json`.
 4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
-   extension tools (`noonien_find`, `noonien_edit`, `noonien_decide`); the
+   extension tools (`find_memory`, `edit_memory`, `decide_memory`); the
    surviving flat 1.x extension names and the pre-grouping 2.0 `attach_blob`
    alias remain callable as deprecated aliases (the removed 1.x additions are
    noted below).
@@ -84,14 +84,15 @@ noonien doctor
      (`retention: "enforce"`).
    - **Quotas** live per scope in `config/quotas.json` under the scope directory, not in
      `config.json` (see [Operations](operations.md#quotas)).
-   - **Client SDK** is the separate npm package `@sequico/noonien-htclient`, not a setting.
+   - **Client access** uses any MCP client over stdio or Streamable HTTP; the former
+     `@sequico/noonien-htclient` package is retired in 2.1 and deprecated on npm.
 
 The v1 environment names in this guide are migration inputs only before `config.json` exists.
 Nothing becomes mandatory for a basic drop-in setup; see
 [Configuration](configuration.md#configuration-file), [Legacy environment reference](configuration-env.md)
 and [Scopes](scopes.md).
 
-## Extension tools: flat 1.x names → grouped 2.0 tools
+## Extension tools: 1.x/2.0 aliases → 2.1 listed tools
 
 The nine drop-in tools are untouched. The extension surface is grouped into three tools with a
 required `action` field. The surviving 1.x flat names stay **callable** as deprecated aliases
@@ -99,37 +100,43 @@ required `action` field. The surviving 1.x flat names stay **callable** as depre
 calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also accepted as a
 deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the grouped form:
 
-| Old flat alias        | 2.0 tool and action                         |
-| --------------------- | ------------------------------------------- |
-| `find_nodes`          | `noonien_find` action `find_nodes`          |
-| `expand_nodes`        | `noonien_find` action `expand_nodes`        |
-| `read_conflicts`      | `noonien_find` action `read_conflicts`      |
-| `read_history`        | `noonien_find` action `read_history`        |
-| `read_changes`        | `noonien_find` action `read_changes`        |
-| `update_entities`     | `noonien_edit` action `update_entities`     |
-| `update_observations` | `noonien_edit` action `update_observations` |
-| `update_relations`    | `noonien_edit` action `update_relations`    |
-| `set_observations`    | `noonien_edit` action `set_observations`    |
-| `merge_entities`      | `noonien_edit` action `merge_entities`      |
-| `resolve_conflict`    | `noonien_decide` action `resolve_conflict`  |
-| `attach_blob` (2.0)   | `noonien_edit` action `attach_blob`         |
+| Old flat alias        | 2.1 listed tool (legacy route)                           |
+| --------------------- | -------------------------------------------------------- |
+| `find_nodes`          | `find_memory` action `find_nodes`                        |
+| `expand_nodes`        | `find_memory` action `expand_nodes`                      |
+| `read_conflicts`      | `find_memory` action `read_conflicts`                    |
+| `read_history`        | `find_memory` action `read_history`                      |
+| `read_changes`        | `find_memory` action `read_changes`                      |
+| `update_entities`     | `edit_memory` action `update_entities`                   |
+| `update_observations` | legacy-only: `noonien_edit` action `update_observations` |
+| `update_relations`    | legacy-only: `noonien_edit` action `update_relations`    |
+| `set_observations`    | `edit_memory` action `set_observations`                  |
+| `merge_entities`      | `edit_memory` action `merge_entities`                    |
+| `resolve_conflict`    | `decide_memory` direct (legacy route `noonien_decide`)   |
+| `attach_blob` (2.0)   | `edit_memory` action `attach_blob`                       |
 
-Profiles classify the grouped tools: `noonien_find` is read, while `noonien_edit` and
-`noonien_decide` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to
+The grouped names `noonien_find`, `noonien_edit` and `noonien_decide` remain callable as
+deprecated unlisted aliases; `decide_memory` is standalone and takes `elements` directly without an
+action selector. `update_observations` and `update_relations` stay available only through the
+deprecated legacy grouped/flat names; new code uses `delete_*` + `create_*`/`add_observations`, or
+`edit_memory` structural actions.
+
+Profiles classify the grouped tools: `find_memory` is read, while `edit_memory` and
+`decide_memory` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to
 its group.
 
 ## Removed from 1.x
 
 - **`find_duplicates`** is no longer an action or a deprecated alias. Use `find_nodes` or
-  `open_nodes` to inspect candidates and `noonien_edit` action `merge_entities` (with `dryRun`
+  `open_nodes` to inspect candidates and `edit_memory` action `merge_entities` (with `dryRun`
   first) to merge a pair. The duplicate-pair count is gone from `memory://health` and metrics.
 - **`noonien merge`** is removed. Use `noonien stats --json` for the merged counts and the MCP
   `read_graph` or `read_history` tools for the graph and operation view.
-- **`noonien query <text>`** is removed. Use the MCP `search_nodes` tool or `noonien_find` action
+- **`noonien query <text>`** is removed. Use the MCP `search_nodes` tool or `find_memory` action
   `find_nodes` (with `includeDeleted` for historical matches).
 - **`noonien consolidate`** is removed. Use `noonien compact` for shard maintenance and the
-  `noonien_find`/`noonien_edit` actions for graph or metadata changes.
-- **`noonien blob put`** is removed. Attachments are created through the MCP tool `noonien_edit`
+  `find_memory`/`edit_memory` actions for graph or metadata changes.
+- **`noonien blob put`** is removed. Attachments are created through the MCP tool `edit_memory`
   action `attach_blob` (base64 data or the hash of an existing blob); `noonien blob get|list|gc`
   remain.
 - The full list of focused-surface removals (non-core auth/plugins, OTel traces, local viewer,

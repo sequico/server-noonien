@@ -254,7 +254,7 @@ changes. A revert is itself visible in history with its own actor and session.
 `noonien audit [--since <ISO>] [--session <id>] [--json]` exports the audit trail newest first with
 purged operations omitted. Each entry has `id`, `ts`, `node`, `type`, `kind` (the target label),
 and optional `actor` and `session`; `--since` is inclusive (operations at or after the instant),
-`--session` matches the operation session, and `--json` emits `{ entries }`. `noonien_find` action
+`--session` matches the operation session, and `--json` emits `{ entries }`. `find_memory` action
 `read_history` accepts `session` as well.
 
 ## Snapshot bootstrap

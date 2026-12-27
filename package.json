@@ -43,7 +43,7 @@
     "nooniend": "dist/gossip.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && tsc -p packages/client/tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint .",
     "format": "biome format --write .",

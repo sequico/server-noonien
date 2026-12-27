@@ -17,12 +17,18 @@ import { isRecord } from "./canonical.js"
 import { logStructured, setNoticeSink, warn } from "./diagnostics.js"
 import { describe } from "./errors.js"
 import {
+  type GraphView,
   IdempotencyConflictError,
   type MemoryGraph,
   PreconditionFailedError,
 } from "./graph/graph.js"
 import { observationContentKey, relationKey } from "./graph/operations.js"
-import type { Entity, KnowledgeGraph } from "./graph/types.js"
+import {
+  type Entity,
+  type KnowledgeGraph,
+  KnowledgeGraphSchema,
+  type Relation,
+} from "./graph/types.js"
 import {
   CallRateLimiter,
   checkToolCallLimits,
@@ -40,13 +46,17 @@ import {
   installResourceDispatcher,
   type ResourceDispatcher,
 } from "./resources.js"
+import { parseSnapshot, type RestoreReport, type Snapshot } from "./snapshot.js"
 import { SubscriptionRegistry } from "./subscriptions.js"
-import { TOOL_SCHEMAS, toolSchemaFor } from "./tool-schemas.js"
+import { TOOL_SCHEMAS, toolSchemaFor, type VALIDATION_ISSUE_CODES } from "./tool-schemas.js"
 import {
   canonicalToolName,
   deprecatedAliasTarget,
   EXTENSION_GROUP_ACTIONS,
   isExtensionWriteTool,
+  isHiddenLegacyTool,
+  LEGACY_EDIT_ACTIONS,
+  LEGACY_EXTENSION_GROUP_ACTIONS,
 } from "./tool-surface.js"
 
 export { CHANGES_RESOURCE_URI, GRAPH_RESOURCE_URI, GUIDE_RESOURCE_URI }
@@ -144,10 +154,12 @@ export function applyToolProfile(server: McpServer, allowed: readonly string[] |
     }
   )._registeredTools
   for (const [name, handle] of Object.entries(registered ?? {})) {
-    if ((set === undefined || set.has(name)) === handle.enabled) {
+    const canonical = canonicalToolName(name)
+    const wanted = set === undefined || set.has(canonical)
+    if (wanted === handle.enabled) {
       continue
     }
-    if (set === undefined || set.has(name)) {
+    if (wanted) {
       handle.enable?.()
     } else {
       handle.disable?.()
@@ -273,7 +285,9 @@ function isReadTool(name: string): boolean {
     canonical === "read_graph" ||
     canonical === "search_nodes" ||
     canonical === "open_nodes" ||
-    canonical === "noonien_find"
+    canonical === "find_memory" ||
+    canonical === "export_graph" ||
+    canonical === "validate_memory"
   )
 }
 
@@ -453,11 +467,11 @@ async function resolveExistingBlob(
  * Register the nine drop-in memory tools, the extension tools beside them and the
  * knowledge-graph resource on a server, backed by the given graph. The nine
  * names, inputs, outputs, messages and annotations mirror
- * `@modelcontextprotocol/server-memory` exactly; the `update_*`, `merge_entities`
- * and `read_conflicts` additions never change them. The description text is ours and
- * the drop-in contract does not cover it: each states its contract and adds
- * what an agent needs to choose the tool and predict its effect. `onMutate`
- * runs after every successful mutation so the server can notify subscribers.
+ * `@modelcontextprotocol/server-memory` exactly; the extension actions and tools
+ * never change them. The description text is ours and the drop-in contract does
+ * not cover it: each states its contract and adds what an agent needs to choose
+ * the tool and predict its effect. `onMutate` runs after every successful
+ * mutation so the server can notify subscribers.
  */
 function registerMemoryToolDefinitions(
   server: McpServer,
@@ -1039,58 +1053,76 @@ interface ExtensionGroup {
 }
 
 /**
- * The extension surface is grouped into a few multi-action tools (the nine official tools
- * stay exact and untouched). Each action keeps its own fields and result shape; the
+ * The listed extension tools are grouped into multi-action selectors (the nine official
+ * tools stay exact and untouched). Each action keeps its own fields and result shape; the
  * multi-action tool adds a required `action` discriminator and echoes it in the result.
  */
 const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
   {
-    name: "noonien_find",
+    name: "find_memory",
     title: "Find Memory",
     description:
       "Read the knowledge graph through one required action selector; every action is read-only, leaves the graph unchanged, and returns only the selected action's fields plus an echoed action. " +
-      "Use find_nodes for BM25-ranked word search with optional bounded fuzzy fallback, matched-observation snippets/limit, ANDed filters (entityType, key, value, relatedTo plus relationType, updatedSince), recent sort, decaying graph-proximity depth, alias resolution, asOf or includeDeleted history; query may be omitted when filters select entities. " +
-      "Use expand_nodes to walk a neighbourhood from exact names out to depth 1–5, optionally restricted by relationTypes or resolving aliases; missing names are skipped and limit drops the farthest frontier with truncated:true. " +
-      "Use read_conflicts to inspect elements written by more than one author (and idempotency conflicts for same-key concurrent writes), read_history for operations touching entities newest first with content, key, since/until or session filters, and read_changes for changed entities and deleted names in a since/until window using the same half-open HLC cursors as memory://changes. " +
-      "An invalid action or malformed field fails validation; a search matching nothing returns an empty result. " +
-      "Use read_graph for the whole graph or paging, search_nodes for literal substring matching, and open_nodes for exact known names instead.",
-    actions: EXTENSION_GROUP_ACTIONS.noonien_find,
+      "Use it for capabilities the official reads do not provide: find_nodes (BM25-ranked word search with bounded fuzzy fallback, matched-observation snippets/limit, ANDed filters entityType/key/value/relatedTo/relationType/updatedSince, recent sort, graph-proximity depth, alias resolution, asOf and includeDeleted history; query may be omitted with filters), " +
+      "expand_nodes (multi-hop neighbourhood walk from exact names out to depth 1-5, optional relationTypes and alias resolution; missing names are skipped and limit drops the farthest frontier with truncated:true), " +
+      "read_conflicts (elements written by more than one author plus idempotency conflicts for same-key concurrent writes), " +
+      "read_history (operations touching entities newest first, with content, key, since/until or session filters), and " +
+      "read_changes (changed entities and deleted names in a since/until window using the same half-open HLC cursors as memory://changes). " +
+      "Use read_graph for whole-graph or paged enumeration, search_nodes for literal substring matching, and open_nodes for exact known names. " +
+      "An invalid action or malformed field fails validation; a search matching nothing returns an empty result.",
+    actions: EXTENSION_GROUP_ACTIONS.find_memory,
+    annotations: annotationsRead,
+  },
+  {
+    name: "edit_memory",
+    title: "Edit Memory",
+    description:
+      "Change existing knowledge graph elements structurally through one required action selector; do not compose delete + create. " +
+      "Use the official create_entities, create_relations and add_observations for new elements and delete_* for removal. " +
+      "action is required and picks the structural edit: update_entities (rename and/or change type keeping observations, relations and metadata; renames record a canonical alias and an existing target name is refused), " +
+      "set_observations (keep one key: value fact current, replacing every observation that key owns, with optional source, expiresAt and confirm metadata), " +
+      "merge_entities (union two entities, repoint relations and copy metadata; target keeps its name and source becomes a canonical alias; pass dryRun to report without writing), and " +
+      "attach_blob (attach a content-addressed binary file to an existing observation from base64 data + mime or an existing hash). " +
+      "update_entities and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition; a stale write returns a structured refusal and writes nothing. " +
+      "Every write action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction; each batch item is an object with an action field plus that action's own fields). " +
+      "A write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags), and a failed entry aborts the batch and rolls back its writes. " +
+      "Every other field and the result shape are the action's own; the result also echoes action.",
+    actions: EXTENSION_GROUP_ACTIONS.edit_memory,
+    annotations: annotationsUpdate,
+  },
+]
+
+/** Original 2.0 grouped names, registered unlisted so existing clients keep working. */
+const LEGACY_EXTENSION_GROUPS: readonly ExtensionGroup[] = [
+  {
+    name: "noonien_find",
+    title: "Find Memory (legacy)",
+    description:
+      "Deprecated unlisted alias of find_memory. Calls with action find_nodes, expand_nodes, read_conflicts, read_history or read_changes keep working.",
+    actions: LEGACY_EXTENSION_GROUP_ACTIONS.noonien_find,
     annotations: annotationsRead,
   },
   {
     name: "noonien_edit",
-    title: "Edit Memory",
+    title: "Edit Memory (legacy)",
     description:
-      "Change existing knowledge graph elements in place through one required action selector; do not compose delete + create. " +
-      "Use create_entities, create_relations and add_observations for new elements, the delete_* tools to remove them, and noonien_edit to update, merge, annotate or attach to what exists. " +
-      "action is required and picks the edit: update_entities (rename and/or change type keeping observations, relations and metadata; renames record a canonical alias), " +
-      "update_observations (replace contents in place), update_relations (change type and/or endpoints), set_observations (keep one key: value fact current, with source, expiresAt and confirm metadata), " +
-      "merge_entities (union two entities, repoint relations and copy metadata; target keeps its name and source becomes an alias; pass dryRun to report without writing), and " +
-      "attach_blob (attach a content-addressed binary file to an existing observation from base64 data + mime or an existing hash). " +
-      "update_entities, update_observations, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition; a stale write returns a structured refusal and writes nothing. " +
-      "Every write action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction; each batch item is an object with an action field plus that action's own fields). " +
-      "A write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags), and a failed entry aborts the batch and rolls back its writes. " +
-      "Every other field and the result shape are the action's own; the result also echoes action.",
-    actions: EXTENSION_GROUP_ACTIONS.noonien_edit,
+      "Deprecated unlisted alias of edit_memory. Calls with action update_entities, update_observations, update_relations, set_observations, merge_entities or attach_blob keep working.",
+    actions: LEGACY_EXTENSION_GROUP_ACTIONS.noonien_edit,
     annotations: annotationsUpdate,
   },
   {
     name: "noonien_decide",
-    title: "Decide Memory",
+    title: "Decide Memory (legacy)",
     description:
-      "Settle a conflict on an observation or relation so a keep or drop decision wins on every node; use it after noonien_find action read_conflicts names a contested element, or when a keep/drop must override concurrent authors. " +
-      "Use noonien_edit for ordinary content, type or endpoint edits, and the delete_* tools for uncontested deletion. " +
-      "action is required and must be resolve_conflict. " +
-      "Each element is either an observation (entityName + content) or a relation (from + to + relationType), not both; keep:true makes it stand and keep:false makes it go. " +
-      "The decision is written with a fresh stamp that orders after every operation this node has seen (clamped to the clock-skew bound) and propagates as the winning value. " +
-      "A missing entity — or a missing endpoint when keeping a relation — aborts the whole call and writes nothing; observations need their entity to exist. " +
-      "A non-contested element already standing as requested writes nothing and reports changed:false; a contested element always writes a conflict.settle marker and reports changed:true, even when the fold already agrees. " +
-      "Elements accept an optional version precondition; a stale version returns a structured refusal writing nothing. " +
-      "Every write accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered actions in one transaction; each item is an object with an action field plus that action's own fields); a write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags). " +
-      "The result echoes action and returns one {element, keep, changed} per entry.",
-    actions: EXTENSION_GROUP_ACTIONS.noonien_decide,
+      "Deprecated unlisted alias of decide_memory. Calls with action resolve_conflict keep working.",
+    actions: LEGACY_EXTENSION_GROUP_ACTIONS.noonien_decide,
     annotations: annotationsUpdate,
   },
+]
+
+const ALL_EXTENSION_GROUPS: readonly ExtensionGroup[] = [
+  ...EXTENSION_GROUPS,
+  ...LEGACY_EXTENSION_GROUPS,
 ]
 
 interface CollectedExtensionTool {
@@ -1133,12 +1165,12 @@ function limitRefusal(
 
 /** The structured refusal returned when an idempotency key was reused with another payload. */
 function idempotencyRefusal(error: IdempotencyConflictError): {
-  readonly isError: true
-  readonly content: readonly { readonly type: "text"; readonly text: string }[]
-  readonly structuredContent: {
-    readonly refused: "idempotency"
-    readonly key: string
-    readonly message: string
+  isError: true
+  content: { type: "text"; text: string }[]
+  structuredContent: {
+    refused: "idempotency"
+    key: string
+    message: string
   }
 } {
   return {
@@ -1172,8 +1204,8 @@ function preconditionRefusal(error: PreconditionFailedError): {
 }
 
 /**
- * Keep a thrown precondition refusal out of the SDK's generic tool error catch, so the
- * structured refusal reaches the client on grouped and deprecated extension tools too.
+ * Keep a thrown precondition or idempotency refusal out of the SDK's generic tool error
+ * catch, so the structured refusal reaches the client on extension tools too.
  */
 function wrapPreconditionRefusal(
   handler: unknown,
@@ -1189,6 +1221,9 @@ function wrapPreconditionRefusal(
       if (error instanceof PreconditionFailedError) {
         return preconditionRefusal(error)
       }
+      if (error instanceof IdempotencyConflictError) {
+        return idempotencyRefusal(error)
+      }
       throw error
     }
   }
@@ -1202,13 +1237,10 @@ function toolShape(schema: unknown, tool: string): z.ZodRawShape {
   return shape
 }
 
-const WRITE_ACTIONS = new Set<string>([
-  ...EXTENSION_GROUP_ACTIONS.noonien_edit,
-  ...EXTENSION_GROUP_ACTIONS.noonien_decide,
-])
+const WRITE_ACTIONS = new Set<string>([...LEGACY_EDIT_ACTIONS, "resolve_conflict"])
 
 function buildExtensionGroupSchemas() {
-  return EXTENSION_GROUPS.map((group) => {
+  return ALL_EXTENSION_GROUPS.map((group) => {
     const writeActions = group.actions.filter((action) => WRITE_ACTIONS.has(action))
     const actionInputVariants = group.actions.map((action) => {
       const spec = toolSchemaFor(action)
@@ -1465,12 +1497,295 @@ async function invokeGroupedAction(
   }
 }
 
+interface ImportGraphInput {
+  readonly source: unknown
+  readonly dryRun?: boolean | undefined
+  readonly idempotencyKey?: string | undefined
+}
+
+interface ValidateMemoryInput {
+  readonly allowedEntityTypes?: readonly string[] | undefined
+  readonly allowedRelationTypes?: readonly string[] | undefined
+}
+
+interface ValidationIssue {
+  readonly code: (typeof VALIDATION_ISSUE_CODES)[number]
+  readonly element: string
+  readonly message: string
+}
+
+function snapshotImportResult(report: {
+  readonly entitiesCreated: number
+  readonly observationsAdded: number
+  readonly relationsCreated: number
+  readonly metadataReplayed: number
+  readonly missingBlobs?: readonly string[]
+  readonly skipped?: readonly string[]
+}) {
+  return {
+    mode: "snapshot" as const,
+    entitiesCreated: report.entitiesCreated,
+    observationsAdded: report.observationsAdded,
+    relationsCreated: report.relationsCreated,
+    metadataReplayed: report.metadataReplayed,
+    ...(report.missingBlobs === undefined ? {} : { missingBlobs: [...report.missingBlobs] }),
+    ...(report.skipped === undefined ? {} : { skipped: [...report.skipped] }),
+  }
+}
+
+function graphImportResult(imported: {
+  readonly entities: readonly Entity[]
+  readonly relations: readonly {
+    readonly from: string
+    readonly to: string
+    readonly relationType: string
+  }[]
+  readonly skippedRelations: { readonly missingEndpoint: number; readonly existing: number }
+}) {
+  return {
+    mode: "graph" as const,
+    entitiesCreated: imported.entities.length,
+    observationsAdded: imported.entities.reduce(
+      (total, entity) => total + entity.observations.length,
+      0,
+    ),
+    relationsCreated: imported.relations.length,
+    skippedRelations: { ...imported.skippedRelations },
+  }
+}
+
+function entityValidationIssues(
+  entity: Entity,
+  allowedEntityTypes: ReadonlySet<string> | undefined,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  if (allowedEntityTypes !== undefined && !allowedEntityTypes.has(entity.entityType)) {
+    issues.push({
+      code: "invalid_entity_type",
+      element: entity.name,
+      message: `entityType ${JSON.stringify(entity.entityType)} is not in allowedEntityTypes`,
+    })
+  }
+  const seen = new Set<string>()
+  for (const content of entity.observations) {
+    if (seen.has(content)) {
+      issues.push({
+        code: "duplicate_observation",
+        element: entity.name,
+        message: `observation ${JSON.stringify(content)} appears more than once`,
+      })
+    }
+    seen.add(content)
+  }
+  return issues
+}
+
+function relationValidationIssues(
+  relation: Relation,
+  names: ReadonlySet<string>,
+  allowedRelationTypes: ReadonlySet<string> | undefined,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = []
+  const element = `${relation.from} -[${relation.relationType}]-> ${relation.to}`
+  if (!names.has(relation.from) || !names.has(relation.to)) {
+    issues.push({
+      code: "missing_relation_endpoint",
+      element,
+      message: "relation references an entity that is not present in the graph",
+    })
+  }
+  if (allowedRelationTypes !== undefined && !allowedRelationTypes.has(relation.relationType)) {
+    issues.push({
+      code: "invalid_relation_type",
+      element,
+      message: `relationType ${JSON.stringify(relation.relationType)} is not in allowedRelationTypes`,
+    })
+  }
+  return issues
+}
+
+async function metadataValidationIssues(
+  graph: MemoryGraph,
+  view: GraphView,
+): Promise<ValidationIssue[]> {
+  const issues: ValidationIssue[] = []
+  for (const alias of graph.aliasListOfView(view)) {
+    if (alias.dangling) {
+      issues.push({
+        code: "dangling_alias",
+        element: alias.alias,
+        message: "alias has no canonical target in the graph",
+      })
+    }
+  }
+  for (const conflict of graph.conflictsOfView(view).conflicts) {
+    issues.push({
+      code: "conflict",
+      element: conflict.element,
+      message: `element is contested by ${conflict.authors.length} authors`,
+    })
+  }
+  for (const hash of await graph.missingBlobsOfView(view)) {
+    issues.push({
+      code: "missing_blob",
+      element: hash,
+      message: "attached blob is not present in the store",
+    })
+  }
+  return issues
+}
+
+async function validateGraphValue(
+  graph: MemoryGraph,
+  input: ValidateMemoryInput,
+): Promise<{
+  readonly valid: boolean
+  readonly issues: readonly ValidationIssue[]
+  readonly counts: {
+    readonly entities: number
+    readonly observations: number
+    readonly relations: number
+  }
+}> {
+  const view = await graph.readView()
+  const graphValue = view.graph
+  const allowedEntityTypes =
+    input.allowedEntityTypes === undefined ? undefined : new Set(input.allowedEntityTypes)
+  const allowedRelationTypes =
+    input.allowedRelationTypes === undefined ? undefined : new Set(input.allowedRelationTypes)
+  const names = new Set(graphValue.entities.map((entity) => entity.name))
+  const issues = [
+    ...graphValue.entities.flatMap((entity) => entityValidationIssues(entity, allowedEntityTypes)),
+    ...graphValue.relations.flatMap((relation) =>
+      relationValidationIssues(relation, names, allowedRelationTypes),
+    ),
+    ...(await metadataValidationIssues(graph, view)),
+  ]
+  return {
+    valid: issues.length === 0,
+    issues,
+    counts: {
+      entities: graphValue.entities.length,
+      observations: graphValue.entities.reduce(
+        (total, entity) => total + entity.observations.length,
+        0,
+      ),
+      relations: graphValue.relations.length,
+    },
+  }
+}
+
+function snapshotImportHint(snapshot: Snapshot, report: RestoreReport): MutationHint | undefined {
+  const total =
+    report.entitiesCreated +
+    report.observationsAdded +
+    report.relationsCreated +
+    report.metadataReplayed
+  if (total === 0) {
+    return undefined
+  }
+  const graphChanged =
+    report.entitiesCreated + report.observationsAdded + report.relationsCreated > 0
+  return {
+    entities: [
+      ...new Set([
+        ...snapshot.graph.entities.map((entity) => entity.name),
+        ...snapshot.graph.relations.flatMap((relation) => [relation.from, relation.to]),
+      ]),
+    ],
+    relationTypes: [...new Set(snapshot.graph.relations.map((relation) => relation.relationType))],
+    ...(graphChanged ? {} : { metadataOnly: true }),
+  }
+}
+
+function graphImportHint(imported: {
+  readonly entities: readonly Entity[]
+  readonly relations: readonly Relation[]
+}): MutationHint | undefined {
+  if (imported.entities.length === 0 && imported.relations.length === 0) {
+    return undefined
+  }
+  return {
+    entities: [
+      ...new Set([
+        ...imported.entities.map((entity) => entity.name),
+        ...imported.relations.flatMap((relation) => [relation.from, relation.to]),
+      ]),
+    ],
+    relationTypes: [...new Set(imported.relations.map((relation) => relation.relationType))],
+  }
+}
+
+function importWriteOptions(
+  source: unknown,
+  dryRun: boolean | undefined,
+  idempotencyKey: string | undefined,
+): {
+  readonly dryRun?: true
+  readonly idempotencyKey?: string
+  readonly request: { readonly action: "import_graph"; readonly source: unknown }
+} {
+  return {
+    ...(dryRun === true ? { dryRun: true } : {}),
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    request: { action: "import_graph", source },
+  }
+}
+
+async function importSnapshotSource(
+  graph: MemoryGraph,
+  source: Record<string, unknown>,
+  dryRun: boolean | undefined,
+  idempotencyKey: string | undefined,
+  onMutate: Notifier,
+) {
+  const snapshot = parseSnapshot(source)
+  if (snapshot.blobs !== undefined && snapshot.blobs.length > 0) {
+    throw new Error(
+      "import_graph does not import embedded blob bodies; use noonien restore for snapshots with blobs",
+    )
+  }
+  const report = await graph.restoreSnapshot(
+    snapshot,
+    importWriteOptions(source, dryRun, idempotencyKey),
+  )
+  if (dryRun !== true) {
+    const hint = snapshotImportHint(snapshot, report)
+    if (hint !== undefined) {
+      onMutate(hint)
+    }
+  }
+  return snapshotImportResult(report)
+}
+
+async function importPlainSource(
+  graph: MemoryGraph,
+  source: unknown,
+  dryRun: boolean | undefined,
+  idempotencyKey: string | undefined,
+  onMutate: Notifier,
+) {
+  const parsed = KnowledgeGraphSchema.parse(source)
+  const imported = await graph.importGraph(
+    parsed,
+    importWriteOptions(source, dryRun, idempotencyKey),
+  )
+  if (dryRun !== true) {
+    const hint = graphImportHint(imported)
+    if (hint !== undefined) {
+      onMutate(hint)
+    }
+  }
+  return graphImportResult(imported)
+}
+
 /**
- * Register the official nine as themselves, and fold the extension definitions into the
- * multi-action noonien_find, noonien_edit and noonien_decide tools.
+ * Register the official nine as themselves, the listed extension tools (find_memory,
+ * edit_memory, decide_memory, import_graph, export_graph, validate_memory), and the
+ * deprecated unlisted aliases that keep 1.x and 2.0 clients working.
  */
 function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: Notifier): void {
-  const groupedActions = new Set(EXTENSION_GROUPS.flatMap((group) => [...group.actions]))
+  const groupedActions = new Set(ALL_EXTENSION_GROUPS.flatMap((group) => [...group.actions]))
   const collected = new Map<string, CollectedExtensionTool>()
   const proxy = new Proxy(server, {
     get(target, property, receiver) {
@@ -1498,7 +1813,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
   registerMemoryToolDefinitions(proxy, graph, onMutate)
 
   const schemas = extensionGroupSchemas()
-  for (const group of EXTENSION_GROUPS) {
+  for (const group of ALL_EXTENSION_GROUPS) {
     const schema = schemas.find((candidate) => candidate.name === group.name)
     if (schema === undefined) {
       throw new Error(`extension group ${group.name} has no cached schema`)
@@ -1553,10 +1868,139 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     )
   }
 
+  server.registerTool(
+    "decide_memory",
+    {
+      title: "Decide Memory",
+      description:
+        "Settle a conflict on an observation or relation so a keep or drop decision wins on every node. Use it after find_memory action read_conflicts names a contested element, or when a keep/drop must override concurrent authors; use edit_memory for ordinary edits and delete_* for uncontested deletion. Each element is either an observation (entityName + content) or a relation (from + to + relationType), not both; keep:true makes it stand and keep:false makes it go. The decision is written with a fresh stamp that orders after every operation this node has seen (clamped to the clock-skew bound) and propagates as the winning value. A missing entity, or a missing endpoint when keeping a relation, aborts the whole call and writes nothing. A non-contested element already standing as requested writes nothing and reports changed:false; a contested element always writes a conflict.settle marker and reports changed:true, even when the fold already agrees. Elements accept an optional version precondition; a stale version returns a structured refusal writing nothing. dryRun previews without writing and idempotencyKey makes an actor/scope retry return the stored result while a different payload is refused. The result returns one {element, keep, changed} per entry.",
+      ...TOOL_SCHEMAS.decide_memory,
+      annotations: annotationsUpdate,
+    },
+    async (input, ctx) => {
+      const record = input as {
+        elements: readonly unknown[]
+        dryRun?: boolean
+        idempotencyKey?: string
+      }
+      const spec = collected.get("resolve_conflict")
+      if (spec === undefined) {
+        throw new Error("resolve_conflict handler is not registered")
+      }
+      const dry = record.dryRun === true
+      const key = record.idempotencyKey
+      const context: GroupedCallContext = {
+        groupName: "decide_memory",
+        action: "resolve_conflict",
+        dry,
+        argumentsObject: { elements: record.elements },
+        batch: undefined,
+        spec,
+        allowedBatchActions: new Set(["resolve_conflict"]),
+        collected,
+        ctx,
+      }
+      const invocation = await invokeGroupedAction(graph, context, key)
+      if (invocation.direct) {
+        return invocation.value as never
+      }
+      const output = invocation.value as {
+        content?: unknown
+        structuredContent?: unknown
+        isError?: boolean
+      }
+      const payload = structuredPayload(output.structuredContent)
+      return {
+        ...output,
+        ...(dry
+          ? { structuredContent: { dryRun: true, ...payload } }
+          : { structuredContent: payload }),
+      } as never
+    },
+  )
+
+  server.registerTool(
+    "import_graph",
+    {
+      title: "Import Graph",
+      description:
+        "Bulk import a plain knowledge graph ({ entities, relations }) or a versioned snapshot produced by export_graph as one atomic append. Plain graph import adds missing entities and relations, deduplicates observations, and skips existing or endpoint-less relations; snapshot import merges the graph and replays replicated metadata while preserving existing elements. Repeating an import adds nothing already present. Accepts dryRun to preview counts without writing and idempotencyKey so an actor/scope retry returns the stored result while a different payload is refused. Use create_entities/create_relations/add_observations for individual elements; use the CLI noonien import/restore for file-based operations.",
+      ...TOOL_SCHEMAS.import_graph,
+      annotations: annotationsUpdate,
+    },
+    async (input) => {
+      const { source, dryRun, idempotencyKey } = input as ImportGraphInput
+      if (!isRecord(source)) {
+        throw new Error("source must be an object")
+      }
+      const isSnapshot = "format" in source || "formatVersion" in source
+      try {
+        const result = isSnapshot
+          ? await importSnapshotSource(graph, source, dryRun, idempotencyKey, onMutate)
+          : await importPlainSource(graph, source, dryRun, idempotencyKey, onMutate)
+        return jsonToolResult(result)
+      } catch (error) {
+        if (error instanceof IdempotencyConflictError) {
+          return idempotencyRefusal(error)
+        }
+        throw error
+      }
+    },
+  )
+
+  server.registerTool(
+    "export_graph",
+    {
+      title: "Export Graph",
+      description:
+        "Build a portable versioned snapshot of the whole folded graph plus replicated metadata (aliases, annotations, confirmations, attachments, clears, conflict settlements and purge bookkeeping) and its logical fold digest. Use it for bulk backup, diffing or moving a graph; use read_graph for live entities and relations only, and the CLI noonien export for file output, verification and blob bundling. Import the result back with import_graph.",
+      ...TOOL_SCHEMAS.export_graph,
+      annotations: annotationsRead,
+    },
+    async () => {
+      const snapshot = await graph.snapshot({
+        exportedAt: new Date().toISOString(),
+        scope: graph.scope,
+        blobHashes: await graph.referencedBlobs(),
+      })
+      return jsonToolResult(snapshot)
+    },
+  )
+
+  server.registerTool(
+    "validate_memory",
+    {
+      title: "Validate Memory",
+      description:
+        "Check the folded graph for structural problems and optional vocabulary constraints without writing anything. Without arguments it reports missing relation endpoints, duplicate observations, dangling aliases, contested elements and missing attachment blobs; allowedEntityTypes and allowedRelationTypes add exact allowlist checks for those vocabularies. Returns valid:true only when issues is empty, plus entity, observation and relation counts. Use it before bulk imports or schema clean-up; use memory://health for operational diagnostics and find_memory action read_conflicts to inspect contested elements.",
+      ...TOOL_SCHEMAS.validate_memory,
+      annotations: annotationsRead,
+    },
+    async (input) => {
+      return jsonToolResult(await validateGraphValue(graph, input as ValidateMemoryInput))
+    },
+  )
+
+  // Hidden legacy grouped tools are registered so old clients keep working, but they are
+  // never advertised in tools/list.
+  server.server.use("tools/list", async (request, ctx, next) => {
+    const result = await next(request, ctx)
+    if (!isRecord(result) || !Array.isArray(result["tools"])) {
+      return result
+    }
+    return {
+      ...result,
+      tools: (result["tools"] as unknown[]).filter(
+        (tool) =>
+          !isRecord(tool) || typeof tool["name"] !== "string" || !isHiddenLegacyTool(tool["name"]),
+      ),
+    }
+  })
+
   // Surviving deprecated flat extension names (1.x names and attach_blob) stay callable
-  // but are never listed: translate the call to the grouped tool and action, and strip
-  // the echoed action from the legacy result so a legacy client sees the exact shape it
-  // expects.
+  // but are never listed: translate the call to the legacy grouped tool and action, and
+  // strip the echoed action from the legacy result so a legacy client sees the exact shape
+  // it expects.
   server.server.use("tools/call", async (request, ctx, next) => {
     const params = request.params as { name?: unknown; arguments?: unknown } | undefined
     if (typeof params?.name !== "string") {
@@ -1800,6 +2244,8 @@ const GROWING_TOOLS = new Set([
   "set_observations",
   "resolve_conflict",
   "update_entities",
+  "decide_memory",
+  "import_graph",
 ])
 
 function batchGrows(batch: unknown): boolean {
@@ -1825,7 +2271,10 @@ function growsCounts(
     return true
   }
   const action = effectiveArguments?.["action"]
-  if (tool === "noonien_edit" && (action === "set_observations" || action === "update_entities")) {
+  if (
+    (tool === "noonien_edit" || tool === "edit_memory") &&
+    (action === "set_observations" || action === "update_entities")
+  ) {
     return true
   }
   if (tool === "noonien_decide" && action === "resolve_conflict") {
@@ -2036,17 +2485,17 @@ function prepareToolCall<T extends { params?: unknown }>(
  */
 export const INSTRUCTIONS = `Shared, conflict-free knowledge-graph memory — entities with observations and typed relations — converged across machines without a server or merge conflicts.
 
-TOOLS — 12 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Three grouped extension tools require an action field and echo it in structuredContent: noonien_find (find_nodes, expand_nodes, read_conflicts, read_history, read_changes), noonien_edit (update_entities, update_observations, update_relations, set_observations, merge_entities, attach_blob) and noonien_decide (resolve_conflict). Deprecated flat names (1.x names and attach_blob) stay callable but unlisted; prefer the grouped actions. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
+TOOLS — 15 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Two grouped extension tools require an action field and echo it in structuredContent: find_memory (find_nodes, expand_nodes, read_conflicts, read_history, read_changes) and edit_memory (update_entities, set_observations, merge_entities, attach_blob). decide_memory settles conflicts standalone; import_graph imports a plain graph or export_graph snapshot; export_graph returns a portable versioned snapshot; validate_memory checks structural and vocabulary constraints. Deprecated aliases (noonien_find, noonien_edit, noonien_decide and flat 1.x/2.0 names such as find_nodes, update_entities, update_observations, update_relations, resolve_conflict, attach_blob) stay callable but unlisted. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
 
-WRITING — To change what exists do not compose delete + create: use noonien_edit actions update_entities (rename or retype), update_observations (replace content), update_relations (change type or endpoints), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first). Renames and merges record canonical aliases. update_entities, update_observations, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension write actions accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency") and batch (ordered actions in one transaction); HTTP extension write calls also accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine official tools keep their exact schemas.
+WRITING — To change what exists do not compose delete + create: use edit_memory actions update_entities (rename or retype), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first), plus attach_blob for attachments; decide_memory settles contested elements with keep/drop. Renames and merges record canonical aliases. update_entities and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension writes accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency"); edit_memory actions and legacy write actions also accept batch (ordered actions in one transaction); HTTP extension write calls also accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine official tools keep their exact schemas.
 
-SEARCH — noonien_find action "find_nodes" is BM25-ranked with language-neutral Unicode tokenization, accent stripping and CJK unigram+bigram segmentation, with a bounded trigram fallback when BM25 finds nothing; query may be omitted when filters are given. Filters: entityType, key, value, relatedTo, relationType, updatedSince (HLC-physical, metadata included). Options: sort (relevance or recent), depth (0-5 graph proximity), includeExpired (default true), resolveAliases, asOf, includeDeleted (historical search over the retained log), observationLimit (cap matched observations per entity), snippets (excerpts around query matches). Each returned entity carries updatedAt and changedBy from its newest touching operation. With query text only matching observations are returned. Results carry count, scores/scoring and truncated. search_nodes remains the literal substring search; action expand_nodes walks a neighbourhood out to depth, resolves aliases when asked, and accepts relationTypes to limit the walk and returned relations.
+SEARCH — find_memory action "find_nodes" is BM25-ranked with language-neutral Unicode tokenization, accent stripping and CJK unigram+bigram segmentation, with a bounded trigram fallback when BM25 finds nothing; query may be omitted when filters are given. Filters: entityType, key, value, relatedTo, relationType, updatedSince (HLC-physical, metadata included). Options: sort (relevance or recent), depth (0-5 graph proximity), includeExpired (default true), resolveAliases, asOf, includeDeleted (historical search over the retained log), observationLimit (cap matched observations per entity), snippets (excerpts around query matches). Each returned entity carries updatedAt and changedBy from its newest touching operation. With query text only matching observations are returned. Results carry count, scores/scoring and truncated. search_nodes remains the literal substring search; action expand_nodes walks a neighbourhood out to depth, resolves aliases when asked, and accepts relationTypes to limit the walk and returned relations.
 
-PROVENANCE AND HISTORY — set_observations accepts source, expiresAt (TTL) and confirm (record freshness for an unchanged value without rewriting). Expired facts are flagged, not hidden, unless retention enforcement is on. read_changes returns changed entities and deleted names; with both since and until the window is the HLC-physical half-open (since, until] with no overlap, with until alone since defaults to five minutes before until, and without until the window ends at this node's clock and reaches five minutes before since. read_history lists operations newest first with actor and session, and accepts content, key, since or until filters to trace one observation fact across entities or a time window.
+PROVENANCE AND HISTORY — set_observations accepts source, expiresAt (TTL) and confirm (record freshness for an unchanged value without rewriting). Expired facts are flagged, not hidden, unless retention enforcement is on. find_memory action read_changes returns changed entities and deleted names; with both since and until the window is the HLC-physical half-open (since, until] with no overlap, with until alone since defaults to five minutes before until, and without until the window ends at this node's clock and reaches five minutes before since. find_memory action read_history lists operations newest first with actor and session, and accepts content, key, since or until filters to trace one observation fact across entities or a time window. Use import_graph/export_graph for bulk graph transfer and validate_memory for structural checks.
 
-RESOURCES AND WORKFLOWS — memory://guide is the self-contained field guide with workflows, limits and examples; read it for the full contract. memory://health reports stale facts, conflicts, expiry, unconfirmed facts, purges, missing blobs, hygiene and mesh health; memory://quota reports quotas. memory://knowledge-graph supports asOf, meta=1 and attachments=1; memory://diff{?from,to} compares two cuts and reports added, removed and changed entities and relations; memory://entity/{name}/versions pages history (aliases resolved); memory://changes{?since,until,entity,entityType,relation,node,limit,offset} and filtered subscriptions notify changes; memory://alias/{name} follows aliases; memory://blobs/{hash} reads attachments linked by noonien_edit action attach_blob.
+RESOURCES AND WORKFLOWS — memory://guide is the self-contained field guide with workflows, limits and examples; read it for the full contract. memory://health reports stale facts, conflicts, expiry, unconfirmed facts, purges, missing blobs, hygiene and mesh health; memory://quota reports quotas. memory://knowledge-graph supports asOf, meta=1 and attachments=1; memory://diff{?from,to} compares two cuts and reports added, removed and changed entities and relations; memory://entity/{name}/versions pages history (aliases resolved); memory://changes{?since,until,entity,entityType,relation,node,limit,offset} and filtered subscriptions notify changes; memory://alias/{name} follows aliases; memory://blobs/{hash} reads attachments linked by edit_memory action attach_blob.
 
-CONFLICTS AND OPERATIONS — noonien_find action "read_conflicts" lists contested elements and resolve_conflict settles them. Tool profiles full/read-only/custom intersect with token scopes; scopes partition the mesh; AES-256-GCM seals at rest; the maintenance CLI (noonien help) includes review, repair, forget, audit, revert, doctor, status, quota, blobs and exports. Settings live in one versioned v2 JSON file (version: 2, $NOONIEN_CONFIG_FILE or $XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json); v1 config and NOONIEN_*/NOONIEND_*/MEMORY_FILE_PATH environment settings migrate automatically on first start with mode 0600 (an existing v1 config file is backed up as .v1.bak; an environment-only migration has no config backup), then v1 variables are ignored and reported as a migration hint.
+CONFLICTS AND OPERATIONS — find_memory action "read_conflicts" lists contested elements and decide_memory settles them. Tool profiles full/read-only/custom intersect with token scopes; scopes partition the mesh; AES-256-GCM seals at rest; the maintenance CLI (noonien help) includes review, repair, forget, audit, revert, doctor, status, quota, blobs and exports. Settings live in one versioned v2 JSON file (version: 2, $NOONIEN_CONFIG_FILE or $XDG_CONFIG_HOME/noonien/config.json, fallback ~/.config/noonien/config.json); v1 config and NOONIEN_*/NOONIEND_*/MEMORY_FILE_PATH environment settings migrate automatically on first start with mode 0600 (an existing v1 config file is backed up as .v1.bak; an environment-only migration has no config backup), then v1 variables are ignored and reported as a migration hint.
 
 LIMITS — defaults are payload 4 MiB, batch 10,000 entries, observation 1,000,000 chars, response 16 MiB, tool-input elements 100,000, rate 1000/s, 64 concurrent calls per subject and 120 s timeout. Limit refusals return isError: true with structuredContent { refused: "limit", limit, message } and write nothing; page large reads with limit/offset. Strict hygiene refuses control/bidi/invisible characters with a structured limit refusal (refused: "limit", limit: "hygiene"); the default permissive mode stores and flags them.`
 

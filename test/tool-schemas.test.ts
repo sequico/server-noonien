@@ -7,7 +7,7 @@ import { MemoryGraph } from "../src/graph/graph.js"
 import { createMemoryServer } from "../src/server.js"
 import { ShardLog } from "../src/store/log.js"
 import { MemoryBackend } from "../src/sync/memory.js"
-import { deprecatedAliasTarget } from "../src/tool-surface.js"
+import { canonicalToolName, deprecatedAliasTarget } from "../src/tool-surface.js"
 
 function registeredSchemas(
   server: ReturnType<typeof createMemoryServer>,
@@ -29,6 +29,16 @@ describe("deprecated extension aliases", () => {
       action: "set_observations",
     })
   })
+
+  it("maps legacy grouped and flat names to the 2.1 listed tools", () => {
+    expect(canonicalToolName("noonien_find")).toBe("find_memory")
+    expect(canonicalToolName("noonien_edit")).toBe("edit_memory")
+    expect(canonicalToolName("noonien_decide")).toBe("decide_memory")
+    expect(canonicalToolName("find_nodes")).toBe("find_memory")
+    expect(canonicalToolName("update_observations")).toBe("edit_memory")
+    expect(canonicalToolName("resolve_conflict")).toBe("decide_memory")
+    expect(canonicalToolName("import_graph")).toBe("import_graph")
+  })
 })
 
 describe("per-request server schema reuse", () => {
@@ -43,6 +53,12 @@ describe("per-request server schema reuse", () => {
     for (const name of [
       "create_entities",
       "read_graph",
+      "find_memory",
+      "edit_memory",
+      "decide_memory",
+      "import_graph",
+      "export_graph",
+      "validate_memory",
       "noonien_find",
       "noonien_edit",
       "noonien_decide",

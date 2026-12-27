@@ -51,15 +51,26 @@ const toolSurfaceSource = readFileSync(join(root, "src", "tool-surface.ts"), "ut
 const groupBlock = /EXTENSION_GROUP_ACTIONS = \{([\s\S]*?)\n\} as const/.exec(
   toolSurfaceSource,
 )?.[1]
-const actionNames = new Set(
-  [...(groupBlock ?? "").matchAll(/"([a-z_]+)"/g)].map((match) => match[1]),
-)
+const actionNames = new Set()
+for (const match of toolSurfaceSource.matchAll(
+  /(?:FIND_MEMORY_ACTIONS|EDIT_MEMORY_ACTIONS|LEGACY_EDIT_ACTIONS) = \[([\s\S]*?)\] as const/g,
+)) {
+  for (const name of (match[1] ?? "").matchAll(/"([a-z_]+)"/g)) {
+    if (name[1] !== undefined) actionNames.add(name[1])
+  }
+}
+const legacyGroupsBlock = /LEGACY_EXTENSION_GROUP_ACTIONS = \{([\s\S]*?)\n\} as const/.exec(
+  toolSurfaceSource,
+)?.[1]
+for (const name of (legacyGroupsBlock ?? "").matchAll(/"([a-z_]+)"/g)) {
+  if (name[1] !== undefined) actionNames.add(name[1])
+}
 const registered = new Set(
   [...allSource.matchAll(/server\.registerTool\(\s*"([a-z_]+)"/g)]
     .map((match) => match[1])
     .filter((name) => name !== undefined && !actionNames.has(name)),
 )
-for (const match of (groupBlock ?? "").matchAll(/^\s{2}([a-z_]+): \[/gm)) {
+for (const match of (groupBlock ?? "").matchAll(/^\s{2}([a-z_]+):/gm)) {
   if (match[1] !== undefined) {
     registered.add(match[1])
   }

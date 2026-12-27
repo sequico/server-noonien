@@ -338,7 +338,7 @@ explicitly with `resolve_conflict`.
 ```sh
 noonien review --days 30            # expired/unconfirmed/contested
 noonien stats --health --json      # counts + health summary
-noonien doctor --json              # does not modify authored shards/config (may refresh derived checkpoint); exits 1 on parse/torn/orphan/tx/idempotency errors
+noonien doctor --json              # does not modify authored shards, checkpoint or config; exits 1 on parse/torn/orphan/tx/idempotency errors
 ```
 
 With MCP: `memory://health` and

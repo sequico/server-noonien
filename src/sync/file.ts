@@ -137,10 +137,10 @@ export class FileBackend implements SyncBackend {
     }
   }
 
-  async append(name: string, text: string, expected?: string): Promise<void> {
+  async append(name: string, text: string, expected?: string): Promise<ShardStat | undefined> {
     assertShardName(name)
     await mkdir(this.directory, { recursive: true })
-    await withLock(this.directory, name, async () => {
+    return withLock(this.directory, name, async () => {
       if (expected !== undefined && (await this.tokenOf(name)) !== expected) {
         // The caller stamped its content from a shard that has since moved: writing
         // now would spend a sequence another writer already spent.
@@ -152,6 +152,10 @@ export class FileBackend implements SyncBackend {
       try {
         await handle.writeFile(text)
         await handle.sync()
+        // Stat while the lock is held: this token belongs to exactly the append we
+        // just made, so the caller may safely update its write-through cache with it.
+        const info = await handle.stat()
+        return { token: fileStatToken(info), size: info.size }
       } finally {
         await handle.close()
       }

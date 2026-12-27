@@ -275,6 +275,9 @@ export async function bootstrapRuntime(
     reload,
     async close(): Promise<void> {
       await maintenance.stop()
+      await graph.flushCheckpoint().catch((error: unknown) => {
+        warn(`checkpoint flush failed: ${describe(error)}`)
+      })
       await storeLock?.release()
     },
   }

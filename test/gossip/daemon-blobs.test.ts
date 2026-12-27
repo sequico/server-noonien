@@ -163,4 +163,40 @@ describe("daemon blob replication", () => {
     })
     expect(await new BlobStore(new FileBackend(dirB)).get(meta.hash)).toBeUndefined()
   })
+
+  it("fetches an attachment eagerly when a pushed shard adds it, without waiting for a round", async () => {
+    const dirA = await tempDirectory()
+    const dirB = await tempDirectory()
+    const backendA = new FileBackend(dirA)
+    const graphA = new MemoryGraph(new ShardLog(backendA, "na"))
+    await graphA.createEntities([
+      { name: "Ada", entityType: "person", observations: ["note: attach"] },
+    ])
+    const blobStoreA = new BlobStore(backendA)
+    const bytes = new TextEncoder().encode("eager attachment")
+    const meta = await blobStoreA.put(bytes, "text/plain", "note.txt")
+    const portA = await freePort()
+    const portB = await freePort()
+    const a = await startDaemon("na", dirA, portA, `nb@127.0.0.1:${portB}`)
+    const b = await startDaemon("nb", dirB, portB, `na@127.0.0.1:${portA}`)
+    await until(async () => {
+      await b.syncOnce()
+      const ops = await new ShardLog(new FileBackend(dirB), "na").read()
+      return ops.some((operation) => operation.type === "entity.create")
+    })
+    await a.syncOnce()
+    await graphA.attachBlob({
+      entityName: "Ada",
+      content: "note: attach",
+      hash: meta.hash,
+      mime: "text/plain",
+      name: "note.txt",
+    })
+    await until(async () => {
+      const pulled = await new BlobStore(new FileBackend(dirB)).get(meta.hash)
+      return pulled !== undefined && Buffer.from(pulled.bytes).equals(Buffer.from(bytes))
+    })
+    const storeB = new BlobStore(new FileBackend(dirB))
+    expect(await storeB.get(meta.hash)).toBeDefined()
+  })
 })

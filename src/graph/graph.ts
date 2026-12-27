@@ -13,7 +13,13 @@ import type { Metrics } from "../metrics.js"
 import { assertQuotaForDrafts } from "../quota.js"
 import { buildSnapshot, planRestoreDrafts, type RestoreReport, type Snapshot } from "../snapshot.js"
 import type { CheckpointStore } from "../store/checkpoint.js"
-import type { CollectionGuard, OperationLog, PruneResult, ShardSnapshot } from "../store/log.js"
+import type {
+  CollectionGuard,
+  CollectionResult,
+  OperationLog,
+  PruneResult,
+  ShardSnapshot,
+} from "../store/log.js"
 import { nullProtoRecord } from "../string-map.js"
 import type { SyncBackend } from "../sync/backend.js"
 import {
@@ -634,6 +640,8 @@ interface IncrementalShardPlan {
   readonly snapshot: ShardSnapshot
   readonly saved: ShardFoldState
   readonly added: Operation[]
+  /** True when the delta came from this log's trusted local append path. */
+  readonly trustedAppend: boolean
 }
 
 /** Whether an operation set can be extended incrementally without re-folding transactions/purge. */
@@ -711,6 +719,16 @@ function planIncrementalShard(
   if (saved.token === snapshot.token && saved.size === snapshot.size) {
     return "unchanged"
   }
+  if (snapshot.appended !== undefined && snapshot.appended.length > 0) {
+    const added = [...snapshot.appended]
+    if (
+      added.some((op) => op.type === "purge.marker" || op.type === "purge.ack") ||
+      added.some((op) => saved.appliedIds.has(op.id))
+    ) {
+      return undefined
+    }
+    return { snapshot, saved, added, trustedAppend: true }
+  }
   if (!retainsApplied(saved, snapshot)) {
     return undefined
   }
@@ -723,7 +741,7 @@ function planIncrementalShard(
     // the incremental state stores winners only, so rebuild from the log.
     return undefined
   }
-  return { snapshot, saved, added }
+  return { snapshot, saved, added, trustedAppend: false }
 }
 
 function collectIncrementalPending(
@@ -760,6 +778,11 @@ function hasIncompleteAddedTransaction(
   snapshots: readonly ShardSnapshot[],
   pending: readonly IncrementalShardPlan[],
 ): boolean {
+  // A local transaction is closed by construction before commit, so its delta
+  // needs no re-scan of every shard's transaction groups.
+  if (pending.every((entry) => entry.trustedAppend)) {
+    return false
+  }
   const addedTxKeys = addedTransactionKeys(pending)
   if (addedTxKeys.size === 0) {
     return false
@@ -1217,6 +1240,8 @@ export class MemoryGraph {
     }
   >()
   private readonly checkpoint: CheckpointStore | undefined
+  private checkpointPending = false
+  private checkpointPendingSince: number | undefined
   private envOption: NodeJS.ProcessEnv | undefined
   private sourceEnvOption: NodeJS.ProcessEnv | undefined
   private readonly scopeOption: string
@@ -1262,6 +1287,18 @@ export class MemoryGraph {
 
   get checkpointStore(): CheckpointStore | undefined {
     return this.checkpoint
+  }
+
+  /** True when the derived checkpoint lags the in-memory fold. */
+  get checkpointDirty(): boolean {
+    return this.checkpointPending
+  }
+
+  /** How long the derived checkpoint has been waiting for a flush. */
+  get checkpointDirtyMs(): number | undefined {
+    return this.checkpointPendingSince === undefined
+      ? undefined
+      : Math.max(0, Date.now() - this.checkpointPendingSince)
   }
 
   /** The node id this graph authors operations as, when known. */
@@ -1392,7 +1429,7 @@ export class MemoryGraph {
         ...(record === undefined ? {} : { idempotency: record }),
       })
     }
-    await this.noteAppended(active.draftCount)
+    this.noteAppended(active.draftCount)
     rollbackActions.length = 0
     return result
   }
@@ -1424,15 +1461,37 @@ export class MemoryGraph {
     return this.writeTransaction(options, action)
   }
 
-  /** Account for appended drafts and refresh the derived checkpoint when present. */
-  private async noteAppended(count: number): Promise<void> {
+  /** Account for appended drafts; the checkpoint is flushed lazily later. */
+  private noteAppended(count: number): void {
     if (count <= 0) {
       return
     }
     this.uncompacted += count
     this.metrics?.counter("noonien_mcp_ops_appended_total", "Operations appended", count)
     if (this.checkpoint !== undefined) {
-      await this.currentGraph()
+      this.markCheckpointDirty()
+    }
+  }
+
+  private markCheckpointDirty(): void {
+    if (this.checkpoint === undefined) {
+      return
+    }
+    if (!this.checkpointPending) {
+      this.checkpointPendingSince = Date.now()
+    }
+    this.checkpointPending = true
+  }
+
+  /** Flush the derived checkpoint on the maintenance/shutdown cadence, never on a write response. */
+  async flushCheckpoint(): Promise<void> {
+    if (this.checkpoint === undefined || !this.checkpointPending) {
+      return
+    }
+    await this.currentGraph()
+    const cache = this.foldCache
+    if (cache?.incrementalSafe) {
+      await this.persistCheckpoint(cache)
     }
   }
 
@@ -1456,7 +1515,7 @@ export class MemoryGraph {
       return
     }
     await this.log.append(drafts)
-    await this.noteAppended(drafts.length)
+    this.noteAppended(drafts.length)
   }
 
   /** Append raw drafts through the serialized write queue (F18/F25/F28/F35 helpers). */
@@ -1527,6 +1586,7 @@ export class MemoryGraph {
       await enforceRetentionForGraph(this, this.env).catch(() => undefined)
     }
     return this.run(async () => {
+      await this.flushCheckpoint()
       const now = Date.now()
       if (now < this.nextAttemptAt) {
         this.metrics?.counter("noonien_mcp_compaction_skipped_total", "Compaction passes skipped")
@@ -1649,7 +1709,7 @@ export class MemoryGraph {
       cache.graph = cache.state.graph()
     }
     if (updated.changed || updated.metadataChanged) {
-      await this.persistCheckpoint(cache)
+      this.markCheckpointDirty()
     }
     return cache.graph
   }
@@ -1683,7 +1743,7 @@ export class MemoryGraph {
     const cache = foldCacheFor(state, graph, ops, snapshots)
     this.foldCache = cache
     if (cache.incrementalSafe) {
-      await this.persistCheckpoint(cache)
+      this.markCheckpointDirty()
     }
     return graph
   }
@@ -1777,9 +1837,9 @@ export class MemoryGraph {
     return { changed, metadataChanged: true }
   }
 
-  private async persistCheckpoint(cache: FoldCache): Promise<void> {
+  private async persistCheckpoint(cache: FoldCache): Promise<boolean> {
     if (this.checkpoint === undefined) {
-      return
+      return true
     }
     const shards: ShardCheckpoint[] = [...cache.shards.entries()]
       .sort(([left], [right]) => compareStrings(left, right))
@@ -1796,7 +1856,15 @@ export class MemoryGraph {
       shards,
       fold: serializeFold(cache.state),
     }
-    await this.checkpoint.save(data).catch(() => undefined)
+    try {
+      await this.checkpoint.save(data)
+      this.checkpointPending = false
+      this.checkpointPendingSince = undefined
+      return true
+    } catch (error) {
+      warn(`checkpoint flush failed: ${describe(error)}`)
+      return false
+    }
   }
 
   async createEntities(entities: readonly Entity[], options: WriteOptions = {}): Promise<Entity[]> {
@@ -2379,6 +2447,11 @@ export class MemoryGraph {
     return view
   }
 
+  /** Drop the cached fold/graph view so a long-lived metrics reader can release it. */
+  releaseViewCache(): void {
+    this.lastView = undefined
+  }
+
   /** F24 graph versions from one already-read view. */
   graphVersionsOfView(view: GraphView): {
     readonly entities: Map<string, string>
@@ -2596,7 +2669,19 @@ export class MemoryGraph {
    * `<node>-import` shard — where nothing can be lost and no peer knowledge is needed.
    */
   async prune(): Promise<PruneResult> {
-    return this.run(() => this.log.prune())
+    return this.run(async () => {
+      await this.flushCheckpoint()
+      return this.log.prune()
+    })
+  }
+
+  /** Compact the authored shard after flushing any pending checkpoint. */
+  async compact(): Promise<CollectionResult> {
+    return this.run(async () => {
+      await this.flushCheckpoint()
+      const guard = this.collection === undefined ? undefined : await this.collection()
+      return guard === undefined ? { ...(await this.log.compact()), frozen: 0 } : this.log.gc(guard)
+    })
   }
 
   async searchNodes(query: string, options: SearchOptions = {}): Promise<KnowledgeGraph> {

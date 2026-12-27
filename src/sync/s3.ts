@@ -303,7 +303,7 @@ export class S3Backend implements SyncBackend {
     return object === undefined ? undefined : { token: object.version, size: object.size }
   }
 
-  async append(name: string, text: string, expected?: string): Promise<void> {
+  async append(name: string, text: string, expected?: string): Promise<ShardStat | undefined> {
     assertShardName(name)
     await this.conditional(name, (current) => {
       if (expected !== undefined && (current?.version ?? NO_SHARD) !== expected) {
@@ -314,6 +314,9 @@ export class S3Backend implements SyncBackend {
       const currentText = current === undefined ? "" : versionedText(current)
       return `${currentText}${text}`
     })
+    // Object stores have no in-place append: their conditional put returns no
+    // post-write stat here, so callers fall back to a full shard read.
+    return undefined
   }
 
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {

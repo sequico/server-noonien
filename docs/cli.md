@@ -210,10 +210,12 @@ peer's marker) or enforced retention erases any attachment blobs the node still
 holds for the purged operations immediately when no remaining operation
 references them, regardless of that gate and grace window. Peers scrub and
 acknowledge a marker only when their daemon processes it during maintenance, so
-daemons must be running. `--status` lists marker statuses and pending peers
-(`No purge markers.` when none); `--status --json` emits `{ status, pendingNodes,
-markers, purgedFacts }`, where each marker carries `pendingNodes` and
-`pendingBlobs`; deferred local blob collection is not a pending peer ack.
+daemons must be running. `--status` lists marker statuses with marker-ack and
+blob-collection detail (`No purge markers.` when none); `--status --json` emits
+`{ status, markerAckStatus, pendingNodes, pendingBlobs, oldestPendingBlobAgeMs?,
+blobGraceMs, markers, purgedFacts }`, where each marker carries `pendingNodes`,
+`markerAckStatus`, `pendingBlobs`, `blobCollectionDeferred`, `pendingBlobAgeMs?`
+and `blobGraceMs`; deferred local blob collection is not a pending peer ack.
 `--json` with `--apply` emits the apply report without the target labels.
 
 ```sh
@@ -336,16 +338,18 @@ noonien review --json
 ### `noonien doctor [--json]`
 
 Verify the store without taking the shared lock and without rewriting authored
-shards or configuration; it may refresh the derived checkpoint
-`state/<node>/checkpoint.json`, and on the first v2 invocation with legacy
-settings automatic v1 settings migration still writes the config file once.
+shards, the derived checkpoint `state/<node>/checkpoint.json` or configuration;
+on the first v2 invocation with legacy settings automatic v1 settings migration
+still writes the config file once.
 Reports shards, operations, parse errors, torn lines, corrupt line locations,
 orphan relations, unmoved shards (a week untouched, informational), incomplete
 transactions, idempotency conflicts, hygiene findings, warnings, fold
-milliseconds and checkpoint status. `--json` emits those report fields plus
-`hygiene` (count) and `warnings`. Exits `1` on parse errors, torn lines, orphan
-relations, incomplete transactions or idempotency conflicts; `0` otherwise
-(unmoved shards, hygiene findings and warnings do not change it).
+milliseconds, checkpoint status (a same-generation older checkpoint is reported
+as behind, replaying its tail on load) and per-shard compaction generation and
+last compaction time. `--json` emits those report fields plus `hygiene` (count)
+and `warnings`. Exits `1` on parse errors, torn lines, orphan relations,
+incomplete transactions or idempotency conflicts; `0` otherwise (unmoved shards,
+hygiene findings and warnings do not change it).
 
 ```sh
 noonien doctor

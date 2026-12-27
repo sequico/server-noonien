@@ -11,6 +11,9 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 ## Unreleased
 
 - **Graceful server shutdown**: `server-noonien` handles `SIGINT`/`SIGTERM` for both Streamable HTTP and stdio — draining in-flight HTTP requests, stopping maintenance and releasing the store lock before exit, so an immediate exclusive maintenance command no longer waits on a stale shared lock.
+- **Faster writes**: local appends update the authored-shard cache and apply the appended operation delta instead of re-reading and re-folding the shard; the derived checkpoint is flushed by maintenance, compaction or graceful shutdown rather than on every write, and any external change, compaction or unsupported backend falls back to the full decode. Full folds and restarts replay the shard tail safely.
+- **Daemon and attachment efficiency**: the daemon health graph shares the replica's decoded operations and releases its fold view after each refresh; pushed attachment metadata triggers eager bounded-concurrency blob fetches with in-flight deduplication, pending/fetch metrics and periodic reconciliation.
+- **Purge and diagnostics clarity**: `forget --status` reports marker acknowledgement separately from deferred blob collection with age/grace data; `memory://health` reports pending purge blobs and oldest age with separate warnings; `doctor` reports per-shard compaction generation/time and distinguishes a lazy checkpoint behind the shards from corruption, with checkpoint dirty-age metrics.
 - **Benchmark report**: `docs/benchmark_v2.md` replaces the release-2.0.0 evaluation with the four-host cost-model, stress-test, mesh-resilience and v2 feature-validation snapshot.
 
 ## 2.0.1 (2026-12-26)

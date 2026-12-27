@@ -170,13 +170,18 @@ contention; an object store rewrites the whole shard object per append.
 
 Reads are incremental: each shard is decoded once and cached by a cheap
 fingerprint (file mtime/ctime/inode/size, in-memory counter or S3 ETag) and the
-fold is memoized, so an unchanged read costs one stat per shard. Malformed lines
+fold is memoized, so an unchanged read costs one stat per shard. A local append
+updates the authored-shard cache in place and carries its operation delta to the
+fold, so a write does not re-read the shard; any mismatch or external change
+falls back to the full decode. Malformed lines
 are skipped and reported once per source and set of lines; a torn trailing line
 is closed before the next append (a non-JSON fragment is dropped, a complete
 line gets its newline back); a rewrite refuses to erase a corrupt finished line
 and names it. A current-state checkpoint is persisted at
-`state/<node>/checkpoint.json` (gzip) so a restart resumes from it; historical
-and as-of reads bypass it and fold the retained log at the requested cut.
+`state/<node>/checkpoint.json` (gzip) as a derived acceleration artifact: writes
+mark it dirty and maintenance, compaction or graceful shutdown flushes it, so a
+crash replays the shard tail from the last checkpoint; historical and as-of
+reads bypass it and fold the retained log at the requested cut.
 
 ## Compaction and generations
 
@@ -252,8 +257,10 @@ until collection is allowed), leaves `purge.redacted` proofs and records
 writes its own ack when it applies the pending marker — and hides covered
 operations immediately in every view (folds, history, changes, search,
 conflicts, exports, doctor) even before replicas are compacted. `noonien forget
---status` can remain `pending` while peer blob acknowledgements are missing
-(`pendingBlobs`) even after every peer acknowledged the marker's shards. Applying
+--status` reports marker acknowledgement (`markerAckStatus`, `pendingNodes`) and
+deferred blob collection (`pendingBlobs`, `blobCollectionDeferred`,
+`pendingBlobAgeMs`, `blobGraceMs`) separately; the combined `status` remains
+`pending` while either is incomplete. Applying
 a pending purge marker or enforced retention erases any attachment blobs the
 node still holds for the purged operations immediately when no remaining
 operation references them, regardless of that collection gate and grace window.

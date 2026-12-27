@@ -273,7 +273,7 @@ Every command documents its options, output and examples with `noonien help <com
 | `noonien compact`                         | maintain this node's shard and every `*-import` shard now, pruning shadowed operations and deleting tombstones only when safe |
 | `noonien stats`                           | graph counts, largest entities and stale entities; `--health` / `--json`                                                      |
 | `noonien review`                          | list expired/unconfirmed facts and contested elements (`--days`, `--json`)                                                    |
-| `noonien doctor`                          | store verification and migration hints (may refresh derived checkpoint); exits 1 on errors                                    |
+| `noonien doctor`                          | store verification and migration hints; exits 1 on errors                                                                     |
 | `noonien repair`                          | quarantine corrupt authored-shard lines and rewrite cleanly; `--pull-replicas` re-pulls corrupt foreign replicas              |
 | `noonien forget <target…>`                | plan or `--apply` verified deletion; inspect markers/acks with `--status`                                                     |
 | `noonien alias add\|remove\|list`         | manage canonical aliases around retired names                                                                                 |
@@ -762,7 +762,9 @@ on the `file` backend (Node 26, one node; timings vary with the page cache and b
 in CI).
 
 The checkpoint bounds the current-state read by the operations not yet applied; a historical or
-as-of read, and a rebuilt or evicted checkpoint, still fold the retained log. Keep an island fast:
+as-of read, and a rebuilt or evicted checkpoint, still fold the retained log. The checkpoint is
+flushed by maintenance and graceful shutdown rather than on every write, so a crash replays the
+shard tail from the last checkpoint. Keep an island fast:
 
 - **Page the surface.** `read_graph` and `search_nodes` take `limit`/`offset`, `read_graph` accepts
   `entityTypes` and `observationLimit`, `find_nodes` paginates too and returns only matched
@@ -775,10 +777,11 @@ as-of read, and a rebuilt or evicted checkpoint, still fold the retained log. Ke
 - **Keep one graph small.** Use `scopes` to split independent collections instead of putting
   everything on one mesh.
 - **Watch the cost signals.** `memory://health` and `noonien status --json` report the cost block
-  (shards held, operation count, fold time, checkpoint age/size and proximity to the daemon's shard
-  ceiling); `noonien doctor --json` reports the shard, operation and checkpoint figures; `/metrics`
-  exposes the matching `noonien_memory_shards`, `_shard_ceiling`, `_operations`,
-  `_fold_seconds`, `_checkpoint_age_seconds` and `_checkpoint_bytes` gauges.
+  (shards held, operation count, fold time, checkpoint age/size/dirty age, compaction visibility and
+  proximity to the daemon's shard ceiling); `noonien doctor --json` reports the shard, operation,
+  checkpoint and per-shard compaction figures; `/metrics` exposes the matching
+  `noonien_memory_shards`, `_shard_ceiling`, `_operations`, `_fold_seconds`,
+  `_checkpoint_age_seconds`, `_checkpoint_dirty_seconds` and `_checkpoint_bytes` gauges.
 
 ## Tools
 

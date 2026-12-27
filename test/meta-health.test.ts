@@ -377,6 +377,8 @@ describe("F16/F21/F22 metadata and health surfaces", () => {
     await graph.createEntities([
       { name: "Ada", entityType: "person", observations: ["role: analyst"] },
     ])
+    expect(graph.checkpointDirty).toBe(true)
+    await graph.flushCheckpoint()
     const health = await healthFor(graph)
     expect(health.cost.shardsHeld).toBe(1)
     expect(health.cost.operationCount).toBe(2)

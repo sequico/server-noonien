@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import { blobLimitsFromEnv } from "./blobs.js"
 import { compareStrings } from "./canonical.js"
 import { nonEmptyTrimmed } from "./env.js"
 import { type ExportMarker, readAllExportMarkers } from "./export-store.js"
@@ -58,15 +59,29 @@ async function scopeContext(graph: MemoryGraph): Promise<{
   }
 }
 
-/** One pass over the operations: each author's newest compaction generation. */
-function generationsByNode(ops: readonly Operation[]): Map<string, number> {
-  const generations = new Map<string, number>()
+/** Per-shard compaction visibility: latest generation and maintenance timestamp. */
+function compactionsByNode(
+  ops: readonly Operation[],
+): Record<string, { readonly generation: number; readonly lastCompactionAt?: string | undefined }> {
+  const result = nullProtoRecord<{ generation: number; lastCompactionAt?: string | undefined }>()
   for (const op of ops) {
-    if (op.type === "shard.compact" && op.generation > (generations.get(op.node) ?? 0)) {
-      generations.set(op.node, op.generation)
+    if (op.type !== "shard.compact") {
+      continue
+    }
+    const existing = result[op.node]
+    if (existing === undefined) {
+      result[op.node] = { generation: op.generation, lastCompactionAt: op.ts }
+      continue
+    }
+    result[op.node] = {
+      generation: Math.max(existing.generation, op.generation),
+      lastCompactionAt:
+        existing.lastCompactionAt === undefined || op.ts > existing.lastCompactionAt
+          ? op.ts
+          : existing.lastCompactionAt,
     }
   }
-  return generations
+  return result
 }
 
 /** Cost-model signals reported by health and doctor. */
@@ -79,6 +94,11 @@ export interface CostSignals {
   readonly checkpointAgeMs?: number | undefined
   readonly checkpointBytes?: number | undefined
   readonly checkpointMatches?: boolean | undefined
+  readonly checkpointBehind?: boolean | undefined
+  readonly checkpointDirtyMs?: number | undefined
+  readonly compactions?: Readonly<
+    Record<string, { readonly generation: number; readonly lastCompactionAt?: string | undefined }>
+  >
 }
 
 /** The numbers `memory://health`, `stats --health` and the gauges share (F11). */
@@ -92,6 +112,8 @@ export interface MemoryHealth {
   readonly unconfirmed: number
   readonly observationsPerEntity: number
   readonly pendingPurges: number
+  readonly pendingPurgeBlobs: number
+  readonly oldestPendingPurgeBlobAgeMs?: number | undefined
   readonly purgedFacts: number
   readonly missingBlobs: number
   readonly hygiene: number
@@ -233,15 +255,42 @@ function graphStateWarnings(
   return warnings
 }
 
+function summarizePurgeStatuses(statuses: ReturnType<typeof purgeMarkerStatuses>): {
+  readonly pendingPurges: number
+  readonly pendingPurgeBlobs: number
+  readonly oldestPendingPurgeBlobAgeMs?: number | undefined
+} {
+  const pendingPurges = statuses.filter((entry) => entry.markerAckStatus !== "complete").length
+  const pendingBlobs = new Set(statuses.flatMap((entry) => entry.pendingBlobs))
+  const ages = statuses.flatMap((entry) =>
+    entry.pendingBlobAgeMs === undefined ? [] : [entry.pendingBlobAgeMs],
+  )
+  return {
+    pendingPurges,
+    pendingPurgeBlobs: pendingBlobs.size,
+    ...(ages.length === 0 ? {} : { oldestPendingPurgeBlobAgeMs: Math.max(...ages) }),
+  }
+}
+
 function purgeBackupWarnings(
   purge: ReturnType<typeof collectPurgeState>,
   pendingPurges: number,
+  pendingPurgeBlobs: number,
+  oldestPendingPurgeBlobAgeMs: number | undefined,
   lastVerified: ReturnType<typeof latestVerifiedMarker>,
   markers: ReadonlyMap<string, ExportMarker>,
 ): string[] {
   const warnings: string[] = []
   if (pendingPurges > 0) {
     warnings.push(`${pendingPurges} purge marker(s) still pending acknowledgement`)
+  }
+  if (pendingPurgeBlobs > 0) {
+    warnings.push(
+      `${pendingPurgeBlobs} purged blob(s) await deferred collection on replicas` +
+        (oldestPendingPurgeBlobAgeMs === undefined
+          ? ""
+          : ` (oldest ${Math.round(oldestPendingPurgeBlobAgeMs / 1000)} s)`),
+    )
   }
   if (lastVerified !== undefined && lastVerified.result !== "ok") {
     warnings.push(
@@ -255,6 +304,43 @@ function purgeBackupWarnings(
     )
   }
   return warnings
+}
+
+async function purgeHealthDetails(
+  graph: MemoryGraph,
+  purge: ReturnType<typeof collectPurgeState>,
+  nowMs: number,
+): Promise<{
+  readonly scopeDirectory: string
+  readonly keyFile: string | undefined
+  readonly hasDaemon: boolean
+  readonly pendingPurges: number
+  readonly pendingPurgeBlobs: number
+  readonly oldestPendingPurgeBlobAgeMs?: number | undefined
+}> {
+  const { scopeDirectory, keyFile, hasDaemon } = await scopeContext(graph)
+  const { peerNodes, peersKnown } = await peerKnowledgeForHealth(
+    hasDaemon,
+    scopeDirectory,
+    keyFile,
+    graph.env,
+  )
+  const foreignShards = await foreignShardsOf(graph.storeBackend, graph.nodeId)
+  const blobGraceMs = blobLimitsFromEnv(graph.env).graceMs
+  const statuses = purgeMarkerStatuses(purge, {
+    hasDaemon,
+    peerNodes,
+    peersKnown,
+    foreignShards,
+    blobGraceMs,
+    nowMs,
+  })
+  return {
+    scopeDirectory,
+    keyFile,
+    hasDaemon,
+    ...summarizePurgeStatuses(statuses),
+  }
 }
 
 async function sealedPeerWarnings(
@@ -316,6 +402,33 @@ function hygieneIssueCount(folded: GraphView["graph"]): number {
   return hygiene
 }
 
+function buildCostSignals(
+  graph: MemoryGraph,
+  localShards: readonly string[],
+  shardCeiling: number,
+  ops: readonly Operation[],
+  foldTimeMs: number,
+  checkpoint: Awaited<ReturnType<typeof inspectHealthCheckpoint>>,
+  compactions: ReturnType<typeof compactionsByNode>,
+): CostSignals {
+  const nearShardCeiling = localShards.length >= Math.ceil(shardCeiling * 0.8)
+  return {
+    shardsHeld: localShards.length,
+    shardCeiling,
+    nearShardCeiling,
+    operationCount: ops.length,
+    foldTimeMs,
+    ...(checkpoint?.ageMs === undefined ? {} : { checkpointAgeMs: checkpoint.ageMs }),
+    ...(checkpoint?.sizeBytes === undefined ? {} : { checkpointBytes: checkpoint.sizeBytes }),
+    ...(checkpoint === undefined ? {} : { checkpointMatches: checkpoint.matches }),
+    ...(checkpoint?.behind === undefined ? {} : { checkpointBehind: checkpoint.behind }),
+    ...(graph.checkpointDirtyMs === undefined
+      ? {}
+      : { checkpointDirtyMs: graph.checkpointDirtyMs }),
+    ...(Object.keys(compactions).length === 0 ? {} : { compactions }),
+  }
+}
+
 /** Compute the health view from the current fold and the scope's metadata. */
 export async function healthFor(
   graph: MemoryGraph,
@@ -347,20 +460,15 @@ export async function healthFor(
     0,
   )
   const backend = graph.storeBackend
-  const { scopeDirectory, keyFile, hasDaemon } = await scopeContext(graph)
-  const { peerNodes, peersKnown } = await peerKnowledgeForHealth(
-    hasDaemon,
+  const {
     scopeDirectory,
     keyFile,
-    graph.env,
-  )
-  const foreignShards = await foreignShardsOf(backend, graph.nodeId)
-  const pendingPurges = purgeMarkerStatuses(purge, {
     hasDaemon,
-    peerNodes,
-    peersKnown,
-    foreignShards,
-  }).filter((entry) => entry.status !== "complete").length
+    pendingPurges,
+    pendingPurgeBlobs,
+    oldestPendingPurgeBlobAgeMs,
+  } = await purgeHealthDetails(graph, purge, now.getTime())
+  const compactions = compactionsByNode(ops)
   const markers = backend === undefined ? new Map() : await readAllExportMarkers(backend)
   const lastVerified = latestVerifiedMarker(markers)
   const quota = options.quota ?? (await quotaUsage(graph, { view }))
@@ -369,16 +477,34 @@ export async function healthFor(
   const missingBlobs = (await graph.missingBlobsOfView(view)).length
   const syncView = await fetchLocalSync(graph.env)
   const localShards = backend === undefined ? [] : await backend.list()
-  const generations = generationsByNode(ops)
+  const generations = new Map(
+    Object.entries(compactions).map(([node, info]) => [node, info.generation] as const),
+  )
   const checkpoint = await inspectHealthCheckpoint(graph, backend, localShards, generations)
   const shardCeiling = MAX_HELD_SHARDS
   const nearShardCeiling = localShards.length >= Math.ceil(shardCeiling * 0.8)
+  const cost = buildCostSignals(
+    graph,
+    localShards,
+    shardCeiling,
+    ops,
+    foldTimeMs,
+    checkpoint,
+    compactions,
+  )
   const localWatermarks = latestSequencesByNode(ops)
   const mesh = buildMeshView(syncView, localShards, localWatermarks, stats.lastMutation)
   const hygiene = hygieneIssueCount(folded)
   const warnings = [
     ...graphStateWarnings(graph, view, conflicts),
-    ...purgeBackupWarnings(purge, pendingPurges, lastVerified, markers),
+    ...purgeBackupWarnings(
+      purge,
+      pendingPurges,
+      pendingPurgeBlobs,
+      oldestPendingPurgeBlobAgeMs,
+      lastVerified,
+      markers,
+    ),
     ...quota.warnings,
     ...quota.overQuota.map((entry) => `over quota: ${entry}`),
     ...sealedWarnings,
@@ -397,21 +523,16 @@ export async function healthFor(
     observationsPerEntity:
       folded.entities.length === 0 ? 0 : stats.observations / folded.entities.length,
     pendingPurges,
+    pendingPurgeBlobs,
+    ...(oldestPendingPurgeBlobAgeMs === undefined
+      ? {}
+      : { oldestPendingPurgeBlobAgeMs: oldestPendingPurgeBlobAgeMs }),
     purgedFacts,
     missingBlobs,
     hygiene,
     mesh,
     days,
-    cost: {
-      shardsHeld: localShards.length,
-      shardCeiling,
-      nearShardCeiling,
-      operationCount: ops.length,
-      foldTimeMs,
-      ...(checkpoint?.ageMs === undefined ? {} : { checkpointAgeMs: checkpoint.ageMs }),
-      ...(checkpoint?.sizeBytes === undefined ? {} : { checkpointBytes: checkpoint.sizeBytes }),
-      ...(checkpoint === undefined ? {} : { checkpointMatches: checkpoint.matches }),
-    },
+    cost,
     lastVerified,
     warnings,
   }
@@ -430,6 +551,22 @@ export function publishOperationalMetrics(
   metrics.gauge("noonien_memory_expired_facts", "Expired facts", health.expiredFacts, labels)
   metrics.gauge("noonien_memory_unconfirmed", "Unconfirmed entities", health.unconfirmed, labels)
   metrics.gauge("noonien_memory_pending_purges", "Pending purges", health.pendingPurges, labels)
+  metrics.gauge(
+    "noonien_memory_pending_purge_blobs",
+    "Purged blobs awaiting deferred collection",
+    health.pendingPurgeBlobs,
+    labels,
+  )
+  if (health.oldestPendingPurgeBlobAgeMs !== undefined) {
+    metrics.gauge(
+      "noonien_memory_oldest_pending_purge_blob_age_seconds",
+      "Age of the oldest purged blob awaiting collection",
+      health.oldestPendingPurgeBlobAgeMs / 1000,
+      labels,
+    )
+  } else {
+    metrics.remove("noonien_memory_oldest_pending_purge_blob_age_seconds", labels)
+  }
   publishCostMetrics(metrics, health, scope)
   metrics.gauge("noonien_scope_entities", "Scope entities", quota.entities, labels)
   metrics.gauge("noonien_scope_relations", "Scope relations", quota.relations, labels)
@@ -479,5 +616,15 @@ export function publishCostMetrics(metrics: Metrics, health: MemoryHealth, scope
     )
   } else {
     metrics.remove("noonien_memory_checkpoint_bytes", labels)
+  }
+  if (health.cost.checkpointDirtyMs !== undefined) {
+    metrics.gauge(
+      "noonien_memory_checkpoint_dirty_seconds",
+      "Age of the dirty derived checkpoint",
+      health.cost.checkpointDirtyMs / 1000,
+      labels,
+    )
+  } else {
+    metrics.remove("noonien_memory_checkpoint_dirty_seconds", labels)
   }
 }

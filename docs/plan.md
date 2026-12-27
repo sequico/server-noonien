@@ -109,10 +109,12 @@ Properties required and tested:
   crash cut short is closed before the next append — a fragment that is not JSON is dropped, a
   complete line is kept — so a torn line never swallows the operation that follows it. The
   per-shard fold state and its metadata side maps are checkpointed at
-  `state/<node>/checkpoint.json` so a restart resumes from the checkpoint; as-of and historical
-  reads bypass the current-state checkpoint and fold the retained log at the requested
-  cut. When `keyFile` is set, shards, checkpoints, state, configuration, blobs, quarantine
-  and daemon peer knowledge are sealed with AES-256-GCM.
+  `state/<node>/checkpoint.json` as a derived acceleration cache: writes update the in-memory
+  fold through the authored-shard write-through path and mark the checkpoint dirty, which
+  maintenance, compaction or graceful shutdown flushes so a crash replays the shard tail; as-of
+  and historical reads bypass the current-state checkpoint and fold the retained log at the
+  requested cut. When `keyFile` is set, shards, checkpoints, state, configuration, blobs,
+  quarantine and daemon peer knowledge are sealed with AES-256-GCM.
 - **Compaction** — online and via `noonien compact`: rewrite a node's shard keeping, per element,
   only the operations no later one shadows, as a compare-and-swap that re-reads and retries on a
   conflict. Each compaction stamps a `shard.compact` metadata operation (never a graph element)

@@ -60,6 +60,7 @@ describe("F4 fold checkpoint", () => {
       { name: "Ada", entityType: "person", observations: ["mathematics"] },
     ])
     const original = await first.graph.readGraph()
+    await first.graph.flushCheckpoint()
     expect(first.graph.storeBackend).toBeDefined()
     const file = await checkpointFile(directory)
     const bytes = await readFile(file)
@@ -82,6 +83,7 @@ describe("F4 fold checkpoint", () => {
     await graph.createEntities([
       { name: "Ada", entityType: "person", observations: ["role: analyst"] },
     ])
+    await graph.flushCheckpoint()
     expect((await healthFor(graph)).cost.checkpointMatches).toBe(true)
     const text = await readFile(join(directory, "n1.jsonl"), "utf8")
     const first = text.split("\n")[0] ?? ""
@@ -90,6 +92,7 @@ describe("F4 fold checkpoint", () => {
     expect(await graph.readGraph()).toEqual(
       foldOperations(await new ShardLog(backend, "n1").read()),
     )
+    await graph.flushCheckpoint()
     expect((await healthFor(graph)).cost.checkpointMatches).toBe(true)
   })
 
@@ -188,6 +191,7 @@ describe("F4 fold checkpoint", () => {
     const { graph, backend } = nodeGraph(directory, "n1")
     await graph.createEntities([{ name: "Ada", entityType: "person", observations: [] }])
     const expected = await graph.readGraph()
+    await graph.flushCheckpoint()
     const file = await checkpointFile(directory)
     const raw = (await decodeCheckpointPayload(await readFile(file))) as unknown as Record<
       string,
@@ -196,12 +200,14 @@ describe("F4 fold checkpoint", () => {
     await writeFile(file, JSON.stringify({ ...raw, schemaVersion: 1 }))
     const old = nodeGraph(directory, "n1")
     expect(await old.graph.readGraph()).toEqual(expected)
+    await old.graph.flushCheckpoint()
     const repaired = await decodeCheckpointPayload(await readFile(file))
     expect(repaired.schemaVersion).toBe(3)
 
     await writeFile(file, "{not json")
     const corrupt = nodeGraph(directory, "n1")
     expect(await corrupt.graph.readGraph()).toEqual(expected)
+    await corrupt.graph.flushCheckpoint()
     expect(await decodeCheckpointPayload(await readFile(file))).toMatchObject({ schemaVersion: 3 })
 
     const object = await backend.getObject("state/n1/checkpoint.json")
@@ -217,6 +223,7 @@ describe("F4 fold checkpoint", () => {
     await graph.setObservations([
       { entityName: "Ada", key: "role", value: "analyst", source: "src" },
     ])
+    await graph.flushCheckpoint()
     const saved = await decodeCheckpointPayload(await readFile(await checkpointFile(directory)))
     const annotation = saved.fold.annotations[0]
     expect(annotation).toBeDefined()
@@ -296,6 +303,7 @@ describe("F4 fold checkpoint", () => {
       idempotencyKey: "key-1",
       request: { action: "create_entities", name: "Ada" },
     })
+    await graph.flushCheckpoint()
     const file = await checkpointFile(directory)
     const raw = (await decodeCheckpointPayload(await readFile(file))) as unknown as Record<
       string,
@@ -361,6 +369,8 @@ describe("F4 fold checkpoint", () => {
     await nodeB.graph.createEntities([{ name: "B", entityType: "t", observations: [] }])
     await nodeA.graph.readGraph()
     await nodeB.graph.readGraph()
+    await nodeA.graph.flushCheckpoint()
+    await nodeB.graph.flushCheckpoint()
     const a = await decodeCheckpointPayload(await readFile(await checkpointFile(directory, "na")))
     const b = await decodeCheckpointPayload(await readFile(await checkpointFile(directory, "nb")))
     expect(a.shards.map((shard) => shard.name)).toEqual(["na.jsonl", "nb.jsonl"])

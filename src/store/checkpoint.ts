@@ -20,6 +20,8 @@ const gunzipAsync = promisify(gunzipCallback)
 export interface CheckpointInspection {
   readonly exists: boolean
   readonly matches: boolean
+  /** True when the checkpoint is a same-generation older snapshot the load can catch up from. */
+  readonly behind?: boolean | undefined
   readonly ageMs: number | undefined
   readonly sizeBytes: number | undefined
   readonly reason: string | undefined
@@ -38,6 +40,24 @@ export async function decodeCheckpointPayload(bytes: Uint8Array): Promise<Checkp
       ? await gunzipAsync(buffer)
       : buffer
   return parseCheckpoint(JSON.parse(body.toString("utf8")))
+}
+
+type CheckpointShardState = "match" | "behind" | "mismatch"
+
+function shardCheckpointState(
+  saved: CheckpointData["shards"][number] | undefined,
+  shard: { readonly token: string; readonly size: number; readonly generation: number },
+): CheckpointShardState {
+  if (saved === undefined) {
+    return "mismatch"
+  }
+  if (saved.generation !== shard.generation || saved.size > shard.size) {
+    return "mismatch"
+  }
+  if (saved.token === shard.token && saved.size === shard.size) {
+    return "match"
+  }
+  return saved.size < shard.size ? "behind" : "mismatch"
 }
 
 /** Reads and writes the compressed derived fold checkpoint under `state/<node>/checkpoint.json`. */
@@ -64,6 +84,7 @@ export class CheckpointStore {
       return {
         exists: false,
         matches: false,
+        behind: false,
         ageMs: undefined,
         sizeBytes: undefined,
         reason: "no checkpoint",
@@ -78,6 +99,7 @@ export class CheckpointStore {
       return {
         exists: true,
         matches: false,
+        behind: false,
         ageMs,
         sizeBytes,
         reason: describe(error),
@@ -87,33 +109,48 @@ export class CheckpointStore {
       return {
         exists: true,
         matches: false,
+        behind: false,
         ageMs,
         sizeBytes,
         reason: "checkpoint schema version differs",
       }
     }
     if (data.shards.length !== shards.length) {
-      return { exists: true, matches: false, ageMs, sizeBytes, reason: "shard set differs" }
-    }
-    const recorded = new Map(data.shards.map((shard) => [shard.name, shard]))
-    for (const shard of shards) {
-      const saved = recorded.get(shard.name)
-      if (
-        saved === undefined ||
-        saved.token !== shard.token ||
-        saved.size !== shard.size ||
-        saved.generation !== shard.generation
-      ) {
-        return {
-          exists: true,
-          matches: false,
-          ageMs,
-          sizeBytes,
-          reason: `shard ${shard.name} differs`,
-        }
+      return {
+        exists: true,
+        matches: false,
+        behind: false,
+        ageMs,
+        sizeBytes,
+        reason: "shard set differs",
       }
     }
-    return { exists: true, matches: true, ageMs, sizeBytes, reason: undefined }
+    const recorded = new Map(data.shards.map((shard) => [shard.name, shard]))
+    const states = shards.map((shard) => shardCheckpointState(recorded.get(shard.name), shard))
+    const mismatch = shards.find((_, index) => states[index] === "mismatch")
+    if (mismatch !== undefined) {
+      return {
+        exists: true,
+        matches: false,
+        behind: false,
+        ageMs,
+        sizeBytes,
+        reason: `shard ${mismatch.name} differs`,
+      }
+    }
+    if (states.includes("behind")) {
+      // Same generation and a smaller snapshot is the expected lazy-checkpoint state:
+      // loading replays the shard tail instead of treating it as corruption.
+      return {
+        exists: true,
+        matches: false,
+        behind: true,
+        ageMs,
+        sizeBytes,
+        reason: "checkpoint behind shards (tail replay on load)",
+      }
+    }
+    return { exists: true, matches: true, behind: false, ageMs, sizeBytes, reason: undefined }
   }
 
   /** Load a valid checkpoint, or `undefined` when absent, corrupt or from another schema. */

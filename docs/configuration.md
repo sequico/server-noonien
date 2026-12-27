@@ -71,8 +71,7 @@ one-time automatic v1 settings migration still writes the config file on first s
 explicit `NOONIEN_CONFIG_FILE` path must already exist. `noonien upgrade` takes an exclusive store
 lock only on the `file` backend; on `s3` and `memory` there is no lock or live-writer detection, so
 stop writers (`server-noonien` and `nooniend`) manually before running it. `noonien doctor` does
-not modify authored shards or configuration during the check, but may refresh the derived
-checkpoint.
+not modify authored shards, configuration or the derived checkpoint during the check.
 
 A running server reads the settings file (config.json) at startup; one-shot CLI commands read it
 on each invocation. To apply a changed file to a running server without restarting, send `SIGHUP`

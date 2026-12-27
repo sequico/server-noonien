@@ -23,7 +23,8 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
 ## Health and metrics
 
 - `memory://health` returns a JSON object with `staleEntities` (untouched for 90 days), `openConflicts`,
-  `expiredFacts`, `unconfirmed`, `observationsPerEntity`, `pendingPurges`, `purgedFacts`,
+  `expiredFacts`, `unconfirmed`, `observationsPerEntity`, `pendingPurges`, `pendingPurgeBlobs`,
+  `oldestPendingPurgeBlobAgeMs`, `purgedFacts`,
   `missingBlobs`, `hygiene`, `mesh` (availability plus peers/watermark/blockers or the store-local
   fallback), `days`, `cost`, `lastVerified` (the newest verification marker with its node) and
   `warnings`. Add `?days=<n>` to set the review/unconfirmed window (default 30 days; for example
@@ -43,17 +44,21 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
   listener it also requires a served and certificate-granted scope (and the client certificate
   when mTLS is configured). Per-scope series carry a `scope` label.
 - The `noonien_memory_*` gauges include stale entities, open conflicts, expired facts,
-  unconfirmed, pending purges, and the cost-model series `noonien_memory_shards`,
+  unconfirmed, pending purges, pending purge blobs, oldest pending purge blob age, and the
+  cost-model series `noonien_memory_shards`,
   `noonien_memory_shard_ceiling`, `noonien_memory_operations`,
-  `noonien_memory_fold_seconds`, `noonien_memory_checkpoint_age_seconds` and
+  `noonien_memory_fold_seconds`, `noonien_memory_checkpoint_age_seconds`,
+  `noonien_memory_checkpoint_dirty_seconds` and
   `noonien_memory_checkpoint_bytes`. The `noonien_scope_*` gauges are entities, relations,
   observations, bytes and ops in window.
 - `memory://health` and `noonien status --json` expose the `cost` block (`shardsHeld`,
   `shardCeiling`, `nearShardCeiling`, `operationCount`, `foldTimeMs`, and when a checkpoint exists
-  `checkpointAgeMs`, `checkpointBytes`, `checkpointMatches`). `noonien doctor --json` reports
-  shards, operations, `foldMilliseconds`, the `checkpoint` status, `hygiene` and `warnings` beside
-  the health findings. A shard count near the daemon ceiling raises a health warning suggesting
-  scopes.
+  `checkpointAgeMs`, `checkpointBytes`, `checkpointMatches`, `checkpointBehind`, plus
+  `checkpointDirtyMs` for a live dirty checkpoint and `compactions` per node). `noonien doctor
+  --json` reports shards, operations, `foldMilliseconds`, the `checkpoint` status including
+  `behind`, per-shard `shardsDetail` (generation and last compaction time), `hygiene` and
+  `warnings` beside the health findings. A shard count near the daemon ceiling raises a health
+  warning suggesting scopes.
 
 ### Mesh health
 
@@ -151,8 +156,10 @@ pending purge marker or enforced retention erases any attachment blobs the node 
 the purged operations immediately when no remaining operation references them, regardless of that
 gate and grace window. Peers scrub and acknowledge a marker only when their daemon processes it
 during maintenance, so daemons must be running; `noonien forget --status [--json]` shows marker
-status, pending nodes and, in JSON, pending blob acknowledgements (`pendingBlobs`). Deferred local
-blob collection is not a pending peer ack. The purge view hides covered operations immediately in
+status, marker acknowledgement (`markerAckStatus`, pending nodes) separately from deferred blob
+collection (`pendingBlobs`, `blobCollectionDeferred`, age and grace), in text and JSON. Deferred
+local blob collection is not a pending peer ack; `memory://health` reports `pendingPurgeBlobs` and
+`oldestPendingPurgeBlobAgeMs` and keeps the marker-ack warning separate. The purge view hides covered operations immediately in
 folds, history, changes, search, conflicts, exports and doctor, even before compaction replaces
 replicas. Copies exported outside the store cannot be certified; the export markers under
 `state/<node>/export.json` list retained snapshots, `memory://health` reports last verification and
@@ -183,11 +190,12 @@ lines, or the full JSON object with limits, remaining capacity, over-quota entri
   optional `ca`, policy) when configured. `--json` emits the repair report plus
   `replicas: { pulled, skipped }`.
 - `noonien doctor [--json]` verifies the store without taking the shared lock. It does not modify
-  authored shards or configuration; it may refresh the derived checkpoint
-  `state/<node>/checkpoint.json`, and on the first v2 invocation with legacy settings automatic v1
-  settings migration still writes the config file once. It reports corrupt locations, orphan
-  relations, incomplete transactions, idempotency conflicts, unmoved shards, checkpoint status,
-  hygiene findings and warnings; JSON includes `hygiene` and `warnings`. It exits `1` on parse
+  authored shards, the derived checkpoint `state/<node>/checkpoint.json` or configuration; on the
+  first v2 invocation with legacy settings automatic v1 settings migration still writes the config
+  file once. It reports corrupt locations, orphan relations, incomplete transactions, idempotency
+  conflicts, unmoved shards, checkpoint status (including a same-generation older checkpoint as
+  behind), per-shard compaction generation and last compaction time, hygiene findings and warnings;
+  JSON includes `hygiene` and `warnings`. It exits `1` on parse
   errors, torn lines, orphan relations, incomplete transactions or idempotency conflicts (unmoved
   shards, hygiene findings and warnings do not change the exit status).
 - `noonien upgrade [--check] [--json]` validates the scope layout and creates the configured
@@ -267,8 +275,10 @@ maxSeq, operation count or purge signature changes (bounded entries and bytes).
 
 ## Performance choices
 
-- **Daemon `/metrics`** keeps one graph per served scope (its shard-log and checkpoint caches stay
-  warm) instead of recreating a graph per scrape, with a short health/quota reuse window.
+- **Daemon `/metrics`** keeps one read-only health graph per served scope backed by the replica's
+  decoded operations (no second full-text decode), releases the fold/materialized-graph view after
+  each refresh, and reuses health/quota for a short window. Attachment metadata triggers eager,
+  bounded-concurrency blob fetches with in-flight deduplication and periodic reconciliation.
 - **Peer snapshots** are built as a versioned content-addressed artifact (manifest + compressed
   body) and cached per `(scope, node)`; the cache entry is reused only while generation, maxSeq,
   operation count and purge signature match (bounded entries and bytes), and byte-range resume

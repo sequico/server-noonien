@@ -947,7 +947,8 @@ async function stats(json: boolean, health: boolean): Promise<void> {
       process.stdout.write(
         `health: stale ${healthValue.staleEntities} · conflicts ${healthValue.openConflicts} · ` +
           `expired ${healthValue.expiredFacts} · ` +
-          `unconfirmed ${healthValue.unconfirmed} · pendingPurges ${healthValue.pendingPurges}\n`,
+          `unconfirmed ${healthValue.unconfirmed} · pendingPurges ${healthValue.pendingPurges} · ` +
+          `pendingPurgeBlobs ${healthValue.pendingPurgeBlobs}\n`,
       )
     }
     return
@@ -1037,6 +1038,11 @@ function doctorReportLines(
     ...warnings.map((warning) => `warning: ${warning}`),
     `fold ${report.foldMilliseconds} ms`,
     checkpointLine(report),
+    ...report.shardsDetail.map(
+      (entry) =>
+        `shard ${entry.name}: compaction generation ${entry.generation}` +
+        (entry.lastCompactionAt === undefined ? "" : `, last compaction ${entry.lastCompactionAt}`),
+    ),
   ]
 }
 
@@ -1397,11 +1403,20 @@ async function printForgetStatus(json: boolean): Promise<void> {
     printJson(status)
     return
   }
-  const lines = status.markers.map(
-    (marker) =>
-      `${marker.markerId}: ${marker.status}` +
-      (marker.pendingNodes.length > 0 ? ` (pending: ${marker.pendingNodes.join(", ")})` : ""),
-  )
+  const lines = status.markers.map((marker) => {
+    const ack =
+      marker.markerAckStatus === "complete"
+        ? "ack complete"
+        : `ack pending${marker.pendingNodes.length > 0 ? `: ${marker.pendingNodes.join(", ")}` : ""}`
+    const blobs =
+      marker.pendingBlobs.length === 0
+        ? "blobs complete"
+        : `blobs deferred: ${marker.pendingBlobs.length} hash(es)` +
+          (marker.pendingBlobAgeMs === undefined
+            ? ""
+            : `, age ${Math.round(marker.pendingBlobAgeMs / 1000)} s / grace ${Math.round(marker.blobGraceMs / 1000)} s`)
+    return `${marker.markerId}: ${marker.status} (marker ${ack}; ${blobs})`
+  })
   process.stdout.write(`${lines.length === 0 ? "No purge markers.\n" : `${lines.join("\n")}\n`}`)
 }
 
@@ -1433,6 +1448,7 @@ async function handleForgetCommand(values: CliValues, rest: string[]): Promise<v
         `${report.targetLabels.join(", ")}: scrubbed ${report.scrubbed}, redacted ${report.redacted}, ` +
         `marker ${report.markerId} status ${report.status}` +
         (report.pendingNodes.length > 0 ? ` (pending: ${report.pendingNodes.join(", ")})` : "") +
+        (report.pendingBlobs.length > 0 ? ` (deferred blobs: ${report.pendingBlobs.length})` : "") +
         "\n",
     )
     for (const warning of report.warnings) {

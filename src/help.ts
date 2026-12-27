@@ -213,15 +213,15 @@ Example:
 Verify the store read-only. Reports shards, operations, parse errors, torn
 lines, corrupt line locations, orphan relations, unmoved shards (untouched for
 a week, informational), incomplete transactions, idempotency conflicts, hygiene
-findings, warnings (including the v1 settings migration hint), fold time and
-checkpoint status.
+findings, warnings (including the v1 settings migration hint), fold time,
+checkpoint status and per-shard compaction visibility.
 Options:
   --json  emit one JSON object with every report and warnings
 Exit status: 1 on parse errors, torn lines, orphan relations, incomplete
-transactions or idempotency conflicts; 0 otherwise. Does not modify authored shards
-or configuration during the check (it may refresh the derived checkpoint); on the
-first v2 invocation with legacy settings, automatic v1 settings migration still
-writes the config file once.
+transactions or idempotency conflicts; 0 otherwise. Does not modify authored shards,
+the derived checkpoint or configuration during the check; on the first v2
+invocation with legacy settings, automatic v1 settings migration still writes the
+config file once.
 
 Example:
   noonien doctor --json

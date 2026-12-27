@@ -927,10 +927,12 @@ parameters are refused by name; resource listing, reads and subscriptions requir
 - `memory://health`: optional `days=<n>` for the review/unconfirmed window
   (default 30; stale window fixed at 90 days). Returns `{ staleEntities,
   openConflicts, expiredFacts, unconfirmed, observationsPerEntity,
-  pendingPurges, purgedFacts, missingBlobs, hygiene, mesh, days, cost,
-  lastVerified?, warnings }`; `cost` has `shardsHeld`, `shardCeiling`,
-  `nearShardCeiling`, `operationCount`, `foldTimeMs` and optional
-  `checkpointAgeMs`, `checkpointBytes`, `checkpointMatches`; `lastVerified` is
+  pendingPurges, pendingPurgeBlobs, oldestPendingPurgeBlobAgeMs?, purgedFacts,
+  missingBlobs, hygiene, mesh, days, cost, lastVerified?, warnings }`; `cost`
+  has `shardsHeld`, `shardCeiling`, `nearShardCeiling`, `operationCount`,
+  `foldTimeMs` and optional `checkpointAgeMs`, `checkpointBytes`,
+  `checkpointMatches`, `checkpointBehind`, `checkpointDirtyMs` and `compactions`;
+  `lastVerified` is
   `{ node, time, file, digest?, result }` when a verification marker exists;
   `mesh` varies with daemon availability.
 - `memory://entity/{name}/versions`: optional `limit`, `offset` page the

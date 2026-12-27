@@ -488,7 +488,7 @@ mkdir -p ~/noonien-backups && chmod 700 ~/noonien-backups
 noonien status                 # node, scope, cost signals, mesh health
 noonien stats --health --json  # counts + health summary
 noonien review --days 30       # expired/unconfirmed/contested facts
-noonien doctor --json          # store verification (may refresh derived checkpoint)
+noonien doctor --json          # store verification
 noonien export --out ~/noonien-backups --keep 14 --verify
 ```
 

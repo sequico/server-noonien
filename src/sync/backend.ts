@@ -181,8 +181,12 @@ export interface SyncBackend extends ObjectStore {
    * raises {@link shardChanged} and the caller re-derives. An append that carries no
    * content-derived token (a replica absorbing a peer's operations) is order
    * independent and needs no guard.
+   *
+   * Returns the shard stat captured atomically with the write when the backend can
+   * provide one; `undefined` tells the caller to re-read the shard instead of trusting
+   * a cached post-append state.
    */
-  append(name: string, text: string, expected?: string): Promise<void>
+  append(name: string, text: string, expected?: string): Promise<ShardStat | undefined>
   /**
    * Overwrite a shard with exactly `text`, but only when its current content is
    * still `expected` (`undefined` when the shard does not exist). This is the

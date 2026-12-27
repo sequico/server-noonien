@@ -85,7 +85,7 @@ export class MemoryBackend implements SyncBackend {
     }
   }
 
-  async append(name: string, text: string, expected?: string): Promise<void> {
+  async append(name: string, text: string, expected?: string): Promise<ShardStat | undefined> {
     assertShardName(name)
     const key = this.key(name)
     if (expected !== undefined) {
@@ -99,6 +99,10 @@ export class MemoryBackend implements SyncBackend {
     const added = Buffer.from(text, "utf8")
     const next = previous === undefined ? added : Buffer.concat([previous, added])
     this.write(key, next)
+    return {
+      token: String(this.root.versions.get(key) ?? 0),
+      size: next.byteLength,
+    }
   }
 
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {

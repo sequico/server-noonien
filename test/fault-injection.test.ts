@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { decodeShard } from "../src/graph/codec.js"
 import type { Operation } from "../src/graph/operations.js"
 import { ShardLog } from "../src/store/log.js"
-import type { SyncBackend } from "../src/sync/backend.js"
+import type { ShardStat, SyncBackend } from "../src/sync/backend.js"
 import { FileBackend } from "../src/sync/file.js"
 import { MemoryBackend } from "../src/sync/memory.js"
 import { op } from "./support/operations.js"
@@ -67,11 +67,12 @@ class FaultBackend implements SyncBackend {
     }
     return this.raw.stat(name)
   }
-  async append(name: string, text: string, expected?: string): Promise<void> {
-    await this.raw.append(name, text, expected)
+  async append(name: string, text: string, expected?: string): Promise<ShardStat | undefined> {
+    const stat = await this.raw.append(name, text, expected)
     if (this.failStatAfterAppend) {
       this.appended = true
     }
+    return stat
   }
   async replace(name: string, text: string, expected: string | undefined): Promise<void> {
     if (this.failReplaceOnce) {

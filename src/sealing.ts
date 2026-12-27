@@ -391,7 +391,7 @@ export class SealedBackend implements SyncBackend {
     return this.raw.stat(name)
   }
 
-  async append(name: string, text: string, expected?: string): Promise<void> {
+  async append(name: string, text: string, expected?: string): Promise<ShardStat | undefined> {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const existingRaw = await this.raw.read(name)
       const stat = await this.raw.stat(name)
@@ -407,7 +407,9 @@ export class SealedBackend implements SyncBackend {
       const sealed = sealShardText(this.key, `${existingPlain}${text}`, context)
       try {
         await this.raw.replace(name, sealed, existingRaw)
-        return
+        // A sealed append rewrites the whole encrypted object; callers use the
+        // full-read fallback rather than a cached delta for it.
+        return undefined
       } catch (error) {
         if (!(error instanceof ShardChangedError)) {
           throw error

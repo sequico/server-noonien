@@ -167,6 +167,8 @@ export class ReplicaStore {
   private readonly backend: SyncBackend
   private readonly maxShards: number
   private readonly cache = new Map<string, ShardIndex>()
+  /** Flattened all-operations view, shared by callers until a shard changes. */
+  private flatOps: Operation[] | undefined
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(
@@ -260,12 +262,17 @@ export class ReplicaStore {
 
   /** Every operation the daemon holds across all shards, in shard then sequence order. */
   async allOps(): Promise<Operation[]> {
+    const summaries = await this.list()
+    if (this.flatOps !== undefined) {
+      return this.flatOps
+    }
     const ops: Operation[] = []
-    for (const summary of await this.list()) {
+    for (const summary of summaries) {
       for (const op of await this.opsAfter(summary.node, -1)) {
         ops.push(op)
       }
     }
+    this.flatOps = ops
     return ops
   }
 
@@ -417,12 +424,12 @@ export class ReplicaStore {
       await this.backend.replace(name, body, raw)
     } catch (error) {
       if (error instanceof ShardChangedError && attempt < 3) {
-        this.cache.delete(path)
+        this.dropCached(path)
         return "retry"
       }
       throw error
     }
-    this.cache.delete(path)
+    this.dropCached(path)
     const repaired = await this.backend.stat(name)
     return {
       expected: repaired?.token ?? NO_SHARD,
@@ -446,7 +453,7 @@ export class ReplicaStore {
       await this.backend.append(name, text, target.expected)
     } catch (error) {
       if (error instanceof ShardChangedError && attempt < 3) {
-        this.cache.delete(path)
+        this.dropCached(path)
         return false
       }
       throw error
@@ -463,7 +470,7 @@ export class ReplicaStore {
       absorb(index, fresh)
       this.cacheShard(path, index)
     } else {
-      this.cache.delete(path)
+      this.dropCached(path)
     }
     return true
   }
@@ -487,7 +494,7 @@ export class ReplicaStore {
       refuseCorruptCompacted(name, decoded)
       const localOps = decoded?.ops ?? []
       if (maxGeneration(ops) <= maxGeneration(localOps)) {
-        this.cache.delete(path)
+        this.dropCached(path)
         return this.apply(node, ops, true)
       }
       const localIds = new Set(localOps.map((op) => op.id))
@@ -515,7 +522,7 @@ export class ReplicaStore {
       return true
     } catch (error) {
       if (error instanceof ShardChangedError && attempt < 3) {
-        this.cache.delete(path)
+        this.dropCached(path)
         return false
       }
       throw error
@@ -536,7 +543,7 @@ export class ReplicaStore {
     const name = shardName(node)
     const info = knownStat ?? (await this.backend.stat(name))
     if (info === undefined) {
-      this.cache.delete(path)
+      this.dropCached(path)
       return indexOf(undefined, [])
     }
     const cached = this.cache.get(path)
@@ -553,8 +560,14 @@ export class ReplicaStore {
     return index
   }
 
+  private dropCached(path: string): void {
+    this.cache.delete(path)
+    this.flatOps = undefined
+  }
+
   /** Cache a shard index, evicting the oldest entry past the cap. */
   private cacheShard(path: string, index: ShardIndex): void {
+    this.flatOps = undefined
     // Re-insert so the entry becomes the most recently used (Map keeps insertion order).
     this.cache.delete(path)
     this.cache.set(path, index)

@@ -11,12 +11,11 @@ import { dirname, join } from "node:path"
 import { writeFileAtomic } from "../atomic-file.js"
 import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
 import { compareStrings, sha256Hex } from "../canonical.js"
-import { createMemoryGraph } from "../config.js"
 import { describe, warn } from "../diagnostics.js"
 import { nonEmptyTrimmed, parseFlag } from "../env.js"
 import { applyPendingPurgeMarkers, enforceRetentionForGraph } from "../forget.js"
 import { foldState } from "../graph/fold.js"
-import type { MemoryGraph } from "../graph/graph.js"
+import { MemoryGraph } from "../graph/graph.js"
 import type { Operation } from "../graph/operations.js"
 import { HEALTH_METRICS_TTL_MS, healthFor, publishOperationalMetrics } from "../health.js"
 import { isLoopbackHost, loadTlsCredentials, sendJsonResponse } from "../http-util.js"
@@ -33,7 +32,14 @@ import {
   migrateLegacySettings,
 } from "../settings.js"
 import { acquireStoreLock } from "../store/lock.js"
-import { ShardLog } from "../store/log.js"
+import {
+  type CollectionGuard,
+  type CollectionResult,
+  type CompactionResult,
+  type OperationLog,
+  type PruneResult,
+  ShardLog,
+} from "../store/log.js"
 import type { SyncBackend } from "../sync/backend.js"
 import { isSafeNodeId, shardName } from "../sync/backend.js"
 import { FileBackend } from "../sync/file.js"
@@ -116,10 +122,60 @@ interface ScopeRuntime {
   readonly stable: Map<string, number>
   lastWatermark: Map<string, number> | undefined
   readonly absence: Set<string>
-  /** Persistent graph for health metrics; avoids rebuilding per scrape. */
+  /** Read-only health graph backed by the replica's decoded operations. */
   graph: MemoryGraph | undefined
   /** Short-lived health/quota cache shared by round refreshes and nearby scrapes. */
   metricsCache: ScopeMetricsCache | undefined
+  /** Decoded attachment list cache keyed by the shared all-operations array. */
+  wantedBlobs:
+    | {
+        readonly ops: readonly Operation[]
+        readonly wanted: Map<string, { mime: string; name?: string | undefined }>
+      }
+    | undefined
+  /** Missing blob hashes currently being fetched by an eager or round pull. */
+  readonly blobInFlight: Set<string>
+}
+
+/**
+ * An OperationLog view over ReplicaStore's already-decoded operations. The
+ * daemon's health/metrics graph uses it so the daemon does not keep a second
+ * full-text decode of every shard beside the replica cache.
+ */
+class ReplicaOperationLog implements OperationLog {
+  readonly nodeId: string
+  readonly storeBackend: SyncBackend
+  private readonly replica: ReplicaStore
+
+  constructor(replica: ReplicaStore, nodeId: string, backend: SyncBackend) {
+    this.replica = replica
+    this.nodeId = nodeId
+    this.storeBackend = backend
+  }
+
+  read(): Promise<Operation[]> {
+    return this.replica.allOps()
+  }
+
+  append(): Promise<void> {
+    return Promise.reject(new Error("the daemon health graph is read-only"))
+  }
+
+  compact(): Promise<CompactionResult> {
+    return Promise.reject(new Error("the daemon health graph is read-only"))
+  }
+
+  prune(): Promise<PruneResult> {
+    return Promise.reject(new Error("the daemon health graph is read-only"))
+  }
+
+  gc(_guard: CollectionGuard): Promise<CollectionResult> {
+    return Promise.reject(new Error("the daemon health graph is read-only"))
+  }
+
+  ownShardSize(): Promise<number> {
+    return Promise.resolve(0)
+  }
 }
 
 /**
@@ -282,6 +338,8 @@ async function initializeRuntimes(
       absence: new Set(),
       graph: undefined,
       metricsCache: undefined,
+      wantedBlobs: undefined,
+      blobInFlight: new Set(),
     })
   }
   return runtimes
@@ -548,6 +606,9 @@ async function fetchBlobFromPeer(
   }
 }
 
+/** Missing blobs fetched in parallel; bounded so eager pulls do not flood peers. */
+const BLOB_FETCH_CONCURRENCY = 8
+
 async function pullMissingBlobs(
   runtime: ScopeRuntime,
   scopePeers: readonly PeerEntry[],
@@ -555,17 +616,47 @@ async function pullMissingBlobs(
   transportFor: (address: string) => PeerTransport,
   blobStore: BlobStore,
   wanted: ReadonlyMap<string, { mime: string; name?: string | undefined }>,
+  metrics?: Metrics,
 ): Promise<void> {
-  for (const [hash, meta] of wanted) {
+  const entries = [...wanted]
+  const fetchOne = async ([hash, meta]: [
+    string,
+    { readonly mime: string; readonly name?: string | undefined },
+  ]): Promise<boolean> => {
     if (await hasLocalBlob(blobStore, hash)) {
-      continue
+      return true
     }
-    for (const peer of scopePeers) {
-      if (await fetchBlobFromPeer(runtime, peer, hash, meta, membership, transportFor, blobStore)) {
-        break
+    if (runtime.blobInFlight.has(hash)) {
+      return false
+    }
+    runtime.blobInFlight.add(hash)
+    try {
+      metrics?.counter("noonien_gossip_blob_fetches_total", "Blob fetch attempts")
+      for (const peer of scopePeers) {
+        if (
+          await fetchBlobFromPeer(runtime, peer, hash, meta, membership, transportFor, blobStore)
+        ) {
+          metrics?.counter("noonien_gossip_blob_pulled_total", "Blobs fetched from peers")
+          return true
+        }
       }
+      return false
+    } finally {
+      runtime.blobInFlight.delete(hash)
     }
   }
+  let remaining = 0
+  for (let index = 0; index < entries.length; index += BLOB_FETCH_CONCURRENCY) {
+    const batch = entries.slice(index, index + BLOB_FETCH_CONCURRENCY)
+    const results = await Promise.all(batch.map(fetchOne))
+    remaining += results.filter((fetched) => !fetched).length
+  }
+  metrics?.gauge(
+    "noonien_gossip_blob_pending",
+    "Missing attached blobs still awaiting fetch",
+    remaining,
+    { scope: runtime.scope },
+  )
 }
 
 function canCollectBlobs(collectionState: ReturnType<typeof meshState> | undefined): boolean {
@@ -587,13 +678,20 @@ interface SyncScopeBlobsInput {
   readonly env: NodeJS.ProcessEnv
   readonly collectionState: ReturnType<typeof meshState> | undefined
   readonly log: (message: string) => void
+  readonly metrics?: Metrics | undefined
 }
 
 async function syncScopeBlobs(input: SyncScopeBlobsInput): Promise<void> {
   const { runtime } = input
   try {
-    const state = foldState(await runtime.replica.allOps())
-    const wanted = collectWantedBlobs(state)
+    const ops = await runtime.replica.allOps()
+    let state: ReturnType<typeof foldState> | undefined
+    let wanted = runtime.wantedBlobs?.ops === ops ? runtime.wantedBlobs.wanted : undefined
+    if (wanted === undefined) {
+      state = foldState(ops)
+      wanted = collectWantedBlobs(state)
+      runtime.wantedBlobs = { ops, wanted }
+    }
     const blobStore = new BlobStore(
       input.backendForDirectory(runtime.scope, runtime.directory),
       blobLimitsFromEnv(input.env),
@@ -606,9 +704,11 @@ async function syncScopeBlobs(input: SyncScopeBlobsInput): Promise<void> {
         input.transportFor,
         blobStore,
         wanted,
+        input.metrics,
       )
     }
     if (canCollectBlobs(input.collectionState)) {
+      state ??= foldState(ops)
       const removed = await blobStore.collect(new Set(referencedBlobHashes(state)))
       if (removed.length > 0) {
         input.log(`blob gc collected ${removed.length} blob(s) for scope ${runtime.scope}`)
@@ -772,6 +872,7 @@ async function runScopeRound(input: ScopeRoundInput): Promise<ScopeRoundResult> 
     env: input.env,
     collectionState,
     log: input.log,
+    metrics: input.metrics,
   })
   await runScopeMaintenance(
     input.environmentForScope,
@@ -886,11 +987,20 @@ export async function startGossip(
         ["NOONIEN_DIR", "NOONIEN_SCOPE", "NOONIEN_NODE_ID"],
       ),
     )
-  // One graph per scope reused across rounds and metric scrapes: its ShardLog and
-  // checkpoint caches stay warm instead of re-reading and re-checkpointing every time.
+  // One health graph per scope shares the replica's decoded operations instead of
+  // decoding every shard a second time; its fold view is released after each refresh.
   const graphForScope = (runtime: ScopeRuntime): MemoryGraph => {
     if (runtime.graph === undefined) {
-      runtime.graph = createMemoryGraph(environmentForScope(runtime.scope))
+      const backend = backendForDirectory(runtime.scope, runtime.directory)
+      runtime.graph = new MemoryGraph(
+        new ReplicaOperationLog(runtime.replica, config.nodeId, backend),
+        undefined,
+        {
+          env: environmentForScope(runtime.scope),
+          sourceEnv: env,
+          scope: runtime.scope,
+        },
+      )
     }
     return runtime.graph
   }
@@ -951,6 +1061,31 @@ export async function startGossip(
         knowledge: runtime.knowledge,
         backend: backendForDirectory(runtime.scope, runtime.directory),
       }
+    },
+    onOpsReceived: (scope, _name, ops) => {
+      if (!ops.some((operation) => operation.type === "observation.attachment")) {
+        return
+      }
+      const runtime = runtimeFor(scope)
+      if (runtime === undefined) {
+        return
+      }
+      const scopePeers = membership
+        .contactable()
+        .filter(
+          (peer) => !forbiddenPeers.has(peer.node) && peerServesScope(membership, peer.node, scope),
+        )
+      void syncScopeBlobs({
+        runtime,
+        scopePeers,
+        membership,
+        transportFor,
+        backendForDirectory,
+        env,
+        collectionState: undefined,
+        log,
+        metrics,
+      })
     },
     scopes: config.scopes,
     capabilities: V2_CAPABILITIES,
@@ -1233,14 +1368,18 @@ async function publishScopeMetrics(
 ): Promise<void> {
   const scope = runtime.scope
   const now = Date.now()
-  const view = await graph.readView()
+  const ops = await graph.readOperations()
   let cached = runtime.metricsCache
-  if (cached === undefined || cached.ops !== view.ops || now - cached.at >= HEALTH_METRICS_TTL_MS) {
+  if (cached === undefined || cached.ops !== ops || now - cached.at >= HEALTH_METRICS_TTL_MS) {
+    const view = await graph.readView()
     const health = await healthFor(graph, { view })
     const quota = await quotaUsage(graph, { view })
-    cached = { ops: view.ops, at: now, health, quota }
+    cached = { ops, at: now, health, quota }
     runtime.metricsCache = cached
   }
+  // Release the fold and materialized graph after each refresh; the next TTL hit or
+  // next round reuses the replica's shared operation objects.
+  graph.releaseViewCache()
   const { health, quota } = cached
   publishOperationalMetrics(metrics, health, quota, scope)
 }

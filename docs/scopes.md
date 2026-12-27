@@ -169,7 +169,7 @@ refuses while another process holds the shared lock — stop `server-noonien` an
 On `s3` and `memory` there is no lock or live-writer detection: stop writers manually before
 running it. Containers for other scopes listed in `daemon.scopes` are not created by `upgrade`;
 configure and mount them per scope. `noonien doctor` does not modify authored shards or
-configuration during the check, but may refresh the derived checkpoint.
+configuration or the derived checkpoint during the check.
 
 See [`configuration.md`](configuration.md), [`authentication.md`](authentication.md) and
 [`operations.md`](operations.md) for the settings fields, HTTP/daemon authentication and

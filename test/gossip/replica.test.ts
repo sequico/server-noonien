@@ -244,7 +244,7 @@ describe("ReplicaStore", () => {
       name: string,
       text: string,
       expected?: string,
-    ): Promise<void> {
+    ) {
       // An external writer (the MCP server) appends to the same own shard between
       // the daemon's cached read and its own append.
       if (injected) {

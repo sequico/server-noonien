@@ -108,6 +108,10 @@ export interface GossipServerOptions {
   readonly capabilities?: readonly string[]
   /** Per-scope runtime state for a multi-scope daemon. */
   readonly scopeData?: (scope: string) => GossipScopeData | undefined
+  /** Called after inbound pushed operations were appended to a scope's replica. */
+  readonly onOpsReceived?:
+    | ((scope: string, name: string, ops: readonly Operation[]) => void)
+    | undefined
   /** Prometheus metrics, served at `/metrics` when present. */
   readonly metrics?: Metrics
   /** F11: refresh time-dependent gauges immediately before a scrape. */
@@ -1340,6 +1344,7 @@ async function handleOpsPost(
   options: GossipServerOptions,
   request: IncomingMessage,
   response: ServerResponse,
+  scope: string,
   name: string,
   scopeData: GossipScopeData,
   chargeRequest?: RequestBodyCharge,
@@ -1366,6 +1371,9 @@ async function handleOpsPost(
   const maxSeq = await scopeData.replica.maxSeq(name)
   recordPushKnowledge(scopeData, request, name, appended, maxSeq)
   sendJsonResponse(response, 200, { appended, maxSeq })
+  if (appended > 0) {
+    options.onOpsReceived?.(scope, name, ops)
+  }
   return true
 }
 
@@ -1407,7 +1415,7 @@ async function handleOps(
     return handleOpsGet(scopeData, name, url, response)
   }
   if (method === "POST") {
-    return handleOpsPost(options, request, response, name, scopeData, chargeRequest)
+    return handleOpsPost(options, request, response, scope, name, scopeData, chargeRequest)
   }
   sendJsonResponse(response, 405, { error: "method not allowed" })
   return true

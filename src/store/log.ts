@@ -69,6 +69,12 @@ export interface ShardSnapshot {
   readonly generation: number
   readonly maxSeq: number
   readonly ops: readonly Operation[]
+  /**
+   * Operations appended to this shard by this log's trusted write-through path
+   * since the last snapshot. A consumer may apply only this delta when its saved
+   * token/generation still matches; absent means use the full validation path.
+   */
+  readonly appended?: readonly Operation[] | undefined
 }
 
 /** The read/append surface the knowledge graph needs from storage. */
@@ -168,6 +174,13 @@ export interface DoctorReport {
   readonly orphanRelations: readonly string[]
   /** Shards nobody has touched for longer than the window; informational. */
   readonly unmovedShards: readonly string[]
+  /** Per-shard compaction generation and last maintenance/modification time. */
+  readonly shardsDetail: readonly {
+    readonly name: string
+    readonly generation: number
+    readonly lastCompactionAt?: string | undefined
+    readonly modifiedAt?: string | undefined
+  }[]
   readonly foldMilliseconds: number
   /** F4 checkpoint status against the current shards. */
   readonly checkpoint: CheckpointInspection
@@ -202,6 +215,30 @@ function tokenTime(token: string): number | undefined {
   return Number.isFinite(millis) && millis > 0 ? millis : undefined
 }
 
+/** Per-shard compaction and modification details for doctor. */
+function shardCompactionDetail(
+  name: string,
+  ops: readonly Operation[],
+  stat: { readonly token: string; readonly size: number } | undefined,
+): DoctorReport["shardsDetail"][number] {
+  let lastCompactionAt: string | undefined
+  for (const entry of ops) {
+    if (
+      entry.type === "shard.compact" &&
+      (lastCompactionAt === undefined || entry.ts > lastCompactionAt)
+    ) {
+      lastCompactionAt = entry.ts
+    }
+  }
+  const touched = stat === undefined ? undefined : tokenTime(stat.token)
+  return {
+    name,
+    generation: maxGeneration(ops),
+    ...(lastCompactionAt === undefined ? {} : { lastCompactionAt }),
+    ...(touched === undefined ? {} : { modifiedAt: new Date(touched).toISOString() }),
+  }
+}
+
 /** The own-shard sequence high-water mark seen during a read. */
 interface Scan {
   highestSequence: number
@@ -212,6 +249,9 @@ interface CachedShard {
   token: string
   size: number
   readonly ops: Operation[]
+  /** Cached per-shard metadata so snapshots do not rescan every operation. */
+  maxSeq: number
+  generation: number
   /** True when the file's last line lost its newline: a write was cut short. */
   torn: boolean
 }
@@ -548,6 +588,8 @@ export class ShardLog implements OperationLog {
   private readonly backend: SyncBackend
   private readonly metrics: Metrics | undefined
   private readonly shardOps = new Map<string, CachedShard>()
+  /** Operations appended since the last snapshot, for the trusted delta fold. */
+  private readonly recentAppend = new Map<string, readonly Operation[]>()
   private readonly clock = new Hlc()
   private merged: Operation[] | undefined
   private signature: string | undefined
@@ -585,9 +627,9 @@ export class ShardLog implements OperationLog {
     return scope !== undefined && scope.log === this && scope.id === staged.id
   }
 
-  /** True while the current turn can see staged operations on this log. */
+  /** True while the current turn can see non-empty staged operations on this log. */
   hasStagedTransaction(): boolean {
-    return this.stagedVisible()
+    return this.stagedVisible() && (this.stagedTransaction?.ops.length ?? 0) > 0
   }
 
   /** The store backend this log reads and writes (used for scope config and derived files). */
@@ -609,6 +651,7 @@ export class ShardLog implements OperationLog {
   /** Drop the memoized read state after a rewrite of this node's shard. */
   private invalidateReadCache(resetSequence = false): void {
     this.shardOps.delete(this.shardName)
+    this.recentAppend.delete(this.shardName)
     this.merged = undefined
     this.signature = undefined
     if (resetSequence) {
@@ -633,6 +676,7 @@ export class ShardLog implements OperationLog {
       size: number
       generation: number
     }[] = []
+    const shardsDetail: DoctorReport["shardsDetail"][number][] = []
     let parseErrors = 0
     let tornLines = 0
     const corruptLines: { shard: string; line: number; excerpt: string }[] = []
@@ -663,6 +707,7 @@ export class ShardLog implements OperationLog {
         })
       }
       const touched = stat === undefined ? undefined : tokenTime(stat.token)
+      shardsDetail.push(shardCompactionDetail(name, decoded.ops, stat))
       if (touched !== undefined && touched < cutoff) {
         unmovedShards.push(name)
       }
@@ -694,6 +739,7 @@ export class ShardLog implements OperationLog {
       tornLines,
       orphanRelations,
       unmovedShards,
+      shardsDetail,
       foldMilliseconds,
       checkpoint,
       incompleteTransactions,
@@ -740,21 +786,20 @@ export class ShardLog implements OperationLog {
       if (cached === undefined) {
         continue
       }
-      let maxSeq = -1
-      for (const op of cached.ops) {
-        if (op.seq > maxSeq) {
-          maxSeq = op.seq
-        }
-      }
+      const appended = this.recentAppend.get(name)
       result.push({
         name,
         token: cached.token,
         size: cached.size,
-        generation: maxGeneration(cached.ops),
-        maxSeq,
+        generation: cached.generation,
+        maxSeq: cached.maxSeq,
         ops: cached.ops,
+        ...(appended === undefined ? {} : { appended }),
       })
     }
+    // The delta belongs to one snapshot pass; the graph either applies it or
+    // falls back to a full read on the next change.
+    this.recentAppend.clear()
     return result
   }
 
@@ -816,10 +861,19 @@ export class ShardLog implements OperationLog {
       "Operations decoded while reading changed shards",
       ops.length,
     )
+    this.recentAppend.delete(shard.name)
+    let maxSeq = -1
+    for (const op of ops) {
+      if (op.seq > maxSeq) {
+        maxSeq = op.seq
+      }
+    }
     this.shardOps.set(shard.name, {
       token: shard.token,
       size: shard.size,
       ops,
+      maxSeq,
+      generation: maxGeneration(ops),
       torn: text !== undefined && text !== "" && !text.endsWith("\n"),
     })
     return { ops, decoded: true }
@@ -1003,16 +1057,87 @@ export class ShardLog implements OperationLog {
       this.ackBaselineChecked = true
     }
     const text = encodeOperations(finalOps)
+    let appendedStat: Awaited<ReturnType<SyncBackend["append"]>>
     try {
-      await this.backend.append(this.shardName, text, staged.beforeToken)
+      appendedStat = await this.backend.append(this.shardName, text, staged.beforeToken)
     } catch (error) {
       this.abortTransaction()
       throw error
     }
     this.stagedTransaction = undefined
     this.sequence = staged.startSequence + count
-    this.invalidateReadCache()
-    await this.backend.stat(this.shardName)
+    // Keep the post-append stat as a consistency check (and as a crash point for
+    // fault-injection tests): the fast path may only trust a token captured with
+    // the append itself and still matching the shard after it.
+    const statAfter = await this.backend.stat(this.shardName)
+    if (
+      appendedStat !== undefined &&
+      statAfter !== undefined &&
+      appendedStat.token === statAfter.token &&
+      appendedStat.size === statAfter.size
+    ) {
+      this.recordTrustedAppend(staged.beforeToken, finalOps, appendedStat)
+    } else {
+      this.invalidateReadCache()
+    }
+  }
+
+  /**
+   * Keep the authored-shard cache in step with an append we just made, instead
+   * of throwing the decoded shard and merged cache away and re-reading them.
+   * Any missing cache, torn tail or stale pre-append token falls back to the
+   * original full-read path.
+   */
+  private recordTrustedAppend(
+    beforeToken: string,
+    ops: readonly Operation[],
+    stat: { readonly token: string; readonly size: number },
+  ): void {
+    const cached = this.shardOps.get(this.shardName)
+    if (cached === undefined || cached.torn || cached.token !== beforeToken) {
+      this.invalidateReadCache()
+      return
+    }
+    const nextOps = [...cached.ops, ...ops]
+    let maxSeq = cached.maxSeq
+    for (const op of ops) {
+      if (op.seq > maxSeq) {
+        maxSeq = op.seq
+      }
+    }
+    const next: CachedShard = {
+      token: stat.token,
+      size: stat.size,
+      ops: nextOps,
+      maxSeq,
+      generation: Math.max(cached.generation, maxGeneration(ops)),
+      torn: false,
+    }
+    this.shardOps.set(this.shardName, next)
+    const previousDelta = this.recentAppend.get(this.shardName) ?? []
+    this.recentAppend.set(this.shardName, [...previousDelta, ...ops])
+    if (this.merged !== undefined) {
+      if (this.signature !== undefined && !this.signature.includes("\u0002")) {
+        this.merged = [...this.merged, ...ops]
+        this.signature = this.cachedSignature()
+      } else {
+        // A read during the staged transaction had merged staged copies already;
+        // rebuild the merged view on the next read instead of duplicating them.
+        this.merged = undefined
+        this.signature = undefined
+      }
+    }
+  }
+
+  /** The signature read() would compute from the current decoded-shard cache. */
+  private cachedSignature(): string {
+    return [...this.shardOps.keys()]
+      .sort()
+      .map((name) => {
+        const shard = this.shardOps.get(name)
+        return `${name}\u0000${shard?.token ?? ""}\u0000${shard?.size ?? 0}`
+      })
+      .join("\u0001")
   }
 
   /** Abort a staged transaction, restoring the reserved clock and sequence. */
@@ -1042,14 +1167,12 @@ export class ShardLog implements OperationLog {
     return this.nodeId
   }
 
-  /** Decode every operation the store currently holds, without filtering. */
+  /** Every decoded operation the store currently holds, reusing the per-shard cache. */
   private async rawStoreOperations(): Promise<Operation[]> {
     const allOps: Operation[] = []
-    for (const file of await this.backend.list()) {
-      const text = await this.backend.read(file)
-      if (text !== undefined && text !== "") {
-        allOps.push(...decodeOperations(text, file))
-      }
+    for (const shard of await this.shardStats()) {
+      const { ops } = await this.shardOperations(shard)
+      allOps.push(...ops)
     }
     return allOps
   }

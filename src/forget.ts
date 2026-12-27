@@ -4,7 +4,13 @@
 
 import { randomBytes, randomUUID } from "node:crypto"
 import { cliActor, currentAuthoringContext, withAuthoringContext } from "./actor.js"
-import { BlobStore, blobLimitsFromEnv, isBlobHash, referencedBlobHashes } from "./blobs.js"
+import {
+  BlobStore,
+  blobLimitsFromEnv,
+  DEFAULT_BLOB_GRACE_MS,
+  isBlobHash,
+  referencedBlobHashes,
+} from "./blobs.js"
 import { collectionDecision, createBackend, loadConfig } from "./config.js"
 import { nonEmptyTrimmed } from "./env.js"
 import { readAllExportMarkers } from "./export-store.js"
@@ -401,6 +407,10 @@ export interface ForgetReport {
   readonly redacted: number
   readonly status: "complete" | "pending"
   readonly pendingNodes: readonly string[]
+  readonly markerAckStatus: "complete" | "pending"
+  readonly pendingBlobs: readonly string[]
+  readonly oldestPendingBlobAgeMs?: number | undefined
+  readonly blobGraceMs: number
   readonly targetLabels: readonly string[]
   readonly warnings: readonly string[]
 }
@@ -576,6 +586,12 @@ async function applyForgetInContext(
     redacted,
     status: status.status,
     pendingNodes: status.pendingNodes,
+    markerAckStatus: status.markerAckStatus,
+    pendingBlobs: status.pendingBlobs,
+    ...(status.oldestPendingBlobAgeMs === undefined
+      ? {}
+      : { oldestPendingBlobAgeMs: status.oldestPendingBlobAgeMs }),
+    blobGraceMs: status.blobGraceMs,
     targetLabels: labels,
     warnings,
   }
@@ -731,8 +747,14 @@ export interface MarkerStatus {
   readonly markerId: string
   readonly ackedBy: readonly string[]
   readonly pendingNodes: readonly string[]
+  /** Combined overall status, kept for compatibility: complete only when ack and blobs are done. */
   readonly status: "complete" | "pending"
+  /** Marker acknowledgement alone, independent of deferred blob collection. */
+  readonly markerAckStatus: "complete" | "pending"
   readonly pendingBlobs: readonly string[]
+  readonly blobCollectionDeferred: boolean
+  readonly pendingBlobAgeMs?: number | undefined
+  readonly blobGraceMs: number
 }
 
 export interface PurgeStatusContext {
@@ -740,6 +762,8 @@ export interface PurgeStatusContext {
   readonly peerNodes: readonly string[]
   readonly peersKnown: boolean
   readonly foreignShards: readonly string[]
+  readonly blobGraceMs?: number | undefined
+  readonly nowMs?: number | undefined
 }
 
 /** Node ids a foreign shard can stand for: its base node for own suffixes first, then its stem. */
@@ -805,12 +829,23 @@ function markerStatusFor(
   const pending = pendingNodesForMarker(acks, context)
   const complete = context.peersKnown && pending.length === 0
   const pendingBlobs = pendingBlobsForMarker(acks, context)
+  const blobGraceMs = context.blobGraceMs ?? DEFAULT_BLOB_GRACE_MS
+  const nowMs = context.nowMs ?? Date.now()
+  const createdAtMs = Date.parse(marker.createdAt)
+  const pendingBlobAgeMs =
+    pendingBlobs.length > 0 && Number.isFinite(createdAtMs)
+      ? Math.max(0, nowMs - createdAtMs)
+      : undefined
   return {
     markerId: marker.markerId,
     ackedBy,
     pendingNodes: pending,
     status: complete && pendingBlobs.length === 0 ? "complete" : "pending",
+    markerAckStatus: complete ? "complete" : "pending",
     pendingBlobs,
+    blobCollectionDeferred: pendingBlobs.length > 0,
+    ...(pendingBlobAgeMs === undefined ? {} : { pendingBlobAgeMs }),
+    blobGraceMs,
   }
 }
 
@@ -832,7 +867,11 @@ export async function forgetStatusFor(
   existingOps?: readonly Operation[],
 ): Promise<{
   readonly status: "complete" | "pending"
+  readonly markerAckStatus: "complete" | "pending"
   readonly pendingNodes: readonly string[]
+  readonly pendingBlobs: readonly string[]
+  readonly oldestPendingBlobAgeMs?: number | undefined
+  readonly blobGraceMs: number
   readonly markers: readonly MarkerStatus[]
   readonly purgedFacts: number
 }> {
@@ -859,19 +898,35 @@ export async function forgetStatusFor(
   const foreignShards = (await backend.list()).filter(
     (shard) => !isOwnShardFile(config.nodeId, shard),
   )
+  const blobGraceMs = blobLimitsFromEnv(env).graceMs
   const statuses = purgeMarkerStatuses(
     purge,
-    { hasDaemon, peerNodes, peersKnown, foreignShards },
+    { hasDaemon, peerNodes, peersKnown, foreignShards, blobGraceMs, nowMs: Date.now() },
     markerId,
   )
   const combined: "complete" | "pending" =
     statuses.length > 0 && statuses.every((entry) => entry.status === "complete")
       ? "complete"
       : "pending"
+  const markerAckStatus: "complete" | "pending" =
+    statuses.length > 0 && statuses.every((entry) => entry.markerAckStatus === "complete")
+      ? "complete"
+      : "pending"
   const pendingNodes = [...new Set(statuses.flatMap((entry) => entry.pendingNodes))].sort()
+  const pendingBlobs = [...new Set(statuses.flatMap((entry) => entry.pendingBlobs))].sort()
+  const ages = statuses.flatMap((entry) =>
+    entry.pendingBlobAgeMs === undefined ? [] : [entry.pendingBlobAgeMs],
+  )
+  const oldestPendingBlobAgeMs = ages.length === 0 ? undefined : Math.max(...ages)
   return {
     status: combined,
+    markerAckStatus,
     pendingNodes,
+    pendingBlobs,
+    ...(oldestPendingBlobAgeMs === undefined
+      ? {}
+      : { oldestPendingBlobAgeMs: oldestPendingBlobAgeMs }),
+    blobGraceMs,
     markers: statuses,
     purgedFacts: markers.reduce((total, marker) => total + purgeTargetCount(marker), 0),
   }

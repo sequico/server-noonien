@@ -549,7 +549,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Add Observations",
       description:
-        "Add new observations to existing entities in the knowledge graph. Each entry names one entity and a contents array whose strings are stored verbatim; content the entity already holds is not added again, and content repeated within one request is collapsed once in request order. Use add_observations to extend an existing entity; a missing entity fails the whole call, so create it with create_entities first. The response reports what was added per entity. To replace content in place use noonien_edit action update_observations; to remove content use delete_observations.",
+        "Add new observations to existing entities in the knowledge graph. Each entry names one entity and a contents array whose strings are stored verbatim; content the entity already holds is not added again, and content repeated within one request is collapsed once in request order. Use add_observations to extend an existing entity; a missing entity fails the whole call, so create it with create_entities first. The response reports what was added per entity. To keep a key: value fact current use edit_memory action set_observations; to replace arbitrary content delete it with delete_observations and add the new content with add_observations; to remove content use delete_observations.",
       ...TOOL_SCHEMAS.add_observations,
       annotations: annotationsAdd,
     },
@@ -717,7 +717,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Delete Observations",
       description:
-        "Delete specific observation contents from entities in the knowledge graph. Matching is exact and content-level: every occurrence of a listed content on that entity is removed, without parsing it as a prefix or pattern. A batch is not all-or-nothing — counts cover distinct requested (entityName, content) pairs, and the message reports how many were deleted and names entities that were not found; a missing observation on an existing entity counts as not deleted without being reported as a missing entity. To replace content in place use noonien_edit action update_observations; to remove the whole entity use delete_entities.",
+        "Delete specific observation contents from entities in the knowledge graph. Matching is exact and content-level: every occurrence of a listed content on that entity is removed, without parsing it as a prefix or pattern. A batch is not all-or-nothing — counts cover distinct requested (entityName, content) pairs, and the message reports how many were deleted and names entities that were not found; a missing observation on an existing entity counts as not deleted without being reported as a missing entity. To replace content delete it with delete_observations and add the new content with add_observations; to keep a key: value fact current use edit_memory action set_observations; to remove the whole entity use delete_entities.",
       ...TOOL_SCHEMAS.delete_observations,
       annotations: annotationsDelete,
     },
@@ -767,7 +767,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Read Graph",
       description:
-        "Read the knowledge graph as a whole, a page of entities in name order, or only entities whose entityType exactly matches one of entityTypes, with the relations touching them. Use read_graph to enumerate entities; use search_nodes for a literal substring query, open_nodes for exact known names, noonien_find action read_conflicts for multi-author elements, and noonien_find action read_changes for what changed since a prior visit. Pagination applies to entities, not observations; observationLimit trims each returned entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
+        "Read the knowledge graph as a whole, a page of entities in name order, or only entities whose entityType exactly matches one of entityTypes, with the relations touching them. Use read_graph to enumerate entities; use search_nodes for a literal substring query, open_nodes for exact known names, find_memory action read_conflicts for multi-author elements, and find_memory action read_changes for what changed since a prior visit. Pagination applies to entities, not observations; observationLimit trims each returned entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
       ...TOOL_SCHEMAS.read_graph,
       annotations: annotationsRead,
     },
@@ -787,7 +787,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Search Nodes",
       description:
-        "Search for nodes by a literal, case-insensitive substring of entity names, entity types or observation contents. Use search_nodes for exact substring matching; use noonien_find action find_nodes for whole-word BM25 ranking, filters or fuzzy fallback, open_nodes for known names, and read_graph for the whole graph. Results are returned in name order with no ranking; entityType narrows to one exact type, limit/offset page the matches, and query is at most 2048 characters.",
+        "Search for nodes by a literal, case-insensitive substring of entity names, entity types or observation contents. Use search_nodes for exact substring matching; use find_memory action find_nodes for whole-word BM25 ranking, filters or fuzzy fallback, open_nodes for known names, and read_graph for the whole graph. Results are returned in name order with no ranking; entityType narrows to one exact type, limit/offset page the matches, and query is at most 2048 characters.",
       ...TOOL_SCHEMAS.search_nodes,
       annotations: annotationsRead,
     },
@@ -807,7 +807,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Open Nodes",
       description:
-        "Open specific entities in the knowledge graph by exact name. Use open_nodes when exact entity names are already known; use search_nodes or noonien_find action find_nodes for queries, and read_graph to list the graph. Unknown names are omitted rather than failing, and the result carries every relation touching the returned entities, including relations to entities outside the requested set. Returned entities follow the graph's name order; observationLimit trims each entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
+        "Open specific entities in the knowledge graph by exact name. Use open_nodes when exact entity names are already known; use search_nodes or find_memory action find_nodes for queries, and read_graph to list the graph. Unknown names are omitted rather than failing, and the result carries every relation touching the returned entities, including relations to entities outside the requested set. Returned entities follow the graph's name order; observationLimit trims each entity's observations to the first N and adds observationCount (0 returns names, types and counts only).",
       ...TOOL_SCHEMAS.open_nodes,
       annotations: annotationsRead,
     },
@@ -822,7 +822,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Read Conflicts",
       description:
-        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with noonien_decide action resolve_conflict. An import is an author of its own (`<node>-import`), so an import's addition and a later deletion on one machine show here as two authors.",
+        "Call this when a write may have been superseded by another machine, or before trusting an edit: it lists the elements more than one author has written, with what each author left and when it last touched it, so a last-writer-wins resolution is visible instead of silent. Settle a contested element with decide_memory. An import is an author of its own (`<node>-import`), so an import's addition and a later deletion on one machine show here as two authors.",
       ...TOOL_SCHEMAS.read_conflicts,
       annotations: annotationsRead,
     },
@@ -929,7 +929,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Resolve Conflict",
       description:
-        "Settle an element that more than one machine has written: keep it or drop it with a fresh stamp that orders after the operations this node has seen, so the decision wins on every node as the change propagates. A stamp further ahead than the clock-skew bound is clamped, so a member with an extreme clock can still win. Use it after noonien_find action read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. A non-contested element already standing as you ask is left untouched with changed:false; a contested one already standing still writes the conflict.settle marker and reports changed:true, because every write is durable history. An observation needs the entity to exist, and a kept relation both of its endpoints, exactly as when they were created.",
+        "Settle an element that more than one machine has written: keep it or drop it with a fresh stamp that orders after the operations this node has seen, so the decision wins on every node as the change propagates. A stamp further ahead than the clock-skew bound is clamped, so a member with an extreme clock can still win. Use it after find_memory action read_conflicts named the element and you have decided how it should stand — re-creating it with the existing tools is not enough, because a write that already exists is skipped, and deleting what is already tombstoned changes nothing. A non-contested element already standing as you ask is left untouched with changed:false; a contested one already standing still writes the conflict.settle marker and reports changed:true, because every write is durable history. An observation needs the entity to exist, and a kept relation both of its endpoints, exactly as when they were created.",
       ...TOOL_SCHEMAS.resolve_conflict,
       annotations: annotationsUpdate,
     },
@@ -966,7 +966,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Read History",
       description:
-        "Show what wrote an entity and when: the operations that touched it, newest first, with their timestamp, node, kind, actor and session. Use it to tell a fact confirmed yesterday from one nobody has touched in months, or to audit which client changed what; optional session, since and until filters restrict to one operation session or time window. content matches one observation's exact content and key matches the observation key token; either can be used without entityNames to trace that fact across every entity. Aliases show under both names. For the current state use open_nodes; for what changed in a window use noonien_find action read_changes; for provenance and expiry use memory://knowledge-graph?meta=1 or noonien_find action find_nodes includeExpired.",
+        "Show what wrote an entity and when: the operations that touched it, newest first, with their timestamp, node, kind, actor and session. Use it to tell a fact confirmed yesterday from one nobody has touched in months, or to audit which client changed what; optional session, since and until filters restrict to one operation session or time window. content matches one observation's exact content and key matches the observation key token; either can be used without entityNames to trace that fact across every entity. Aliases show under both names. For the current state use open_nodes; for what changed in a window use find_memory action read_changes; for provenance and expiry use memory://knowledge-graph?meta=1 or find_memory action find_nodes includeExpired.",
       ...TOOL_SCHEMAS.read_history,
       annotations: annotationsRead,
     },
@@ -990,7 +990,7 @@ function registerMemoryToolDefinitions(
     {
       title: "Set Observations",
       description:
-        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it instead of noonien_edit action update_observations when the value changes over time. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does. Metadata fields: source and expiresAt (TTL, flagged not hidden unless retention enforce); confirm:true on an unchanged value records freshness without rewriting. An unchanged value with metadata fields writes a metadata-only update and reports metadataUpdated:true; with neither confirm nor metadata it writes nothing. Optional version is a graph-version precondition on the key.",
+        "Keep one fact current: write key: value on an entity, replacing every observation that key already holds, so a drifted twin cannot survive, and report whether the key was added, replaced, or already held that value (unchanged, nothing written). Use it when a key: value fact changes over time. An observation belongs to a key when it is exactly the key or starts with the key, a colon and a space, and a key may not itself contain a colon followed by a space. A missing entity fails as add_observations does. Metadata fields: source and expiresAt (TTL, flagged not hidden unless retention enforce); confirm:true on an unchanged value records freshness without rewriting. An unchanged value with metadata fields writes a metadata-only update and reports metadataUpdated:true; with neither confirm nor metadata it writes nothing. Optional version is a graph-version precondition on the key.",
       ...TOOL_SCHEMAS.set_observations,
       annotations: annotationsUpdate,
     },

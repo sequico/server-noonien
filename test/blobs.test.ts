@@ -222,6 +222,67 @@ describe("F32 attachments and blobs", () => {
     }
   })
 
+  it("deletes a blob through the graph API and replays idempotent results", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["doc: report"] },
+    ])
+    const store = graph.blobStore()
+    const blob = await store?.put(new TextEncoder().encode("graph-delete"), "text/plain", "g.txt")
+    const hash = blob?.hash as string
+    await graph.attachBlob({
+      entityName: "Ada",
+      content: "doc: report",
+      hash,
+      mime: "text/plain",
+      name: "g.txt",
+    })
+    const first = await graph.deleteBlob({ hash }, { idempotencyKey: "delete-graph-blob" })
+    expect(first).toEqual({
+      hash,
+      detached: [{ entityName: "Ada", content: "doc: report" }],
+      remainingReferences: 0,
+      blobDeleted: true,
+    })
+    expect(await store?.get(hash)).toBeUndefined()
+    const replay = await graph.deleteBlob({ hash }, { idempotencyKey: "delete-graph-blob" })
+    expect(replay).toEqual(first)
+  })
+
+  it("keeps the other attachments of an observation when one blob link is deleted", async () => {
+    const graph = newGraph()
+    await graph.createEntities([
+      { name: "Ada", entityType: "person", observations: ["doc: report"] },
+    ])
+    const store = graph.blobStore()
+    const first = await store?.put(new TextEncoder().encode("first"), "text/plain", "a.txt")
+    const second = await store?.put(new TextEncoder().encode("second"), "image/png", "b.png")
+    const firstHash = first?.hash as string
+    const secondHash = second?.hash as string
+    for (const blob of [first, second]) {
+      await graph.attachBlob({
+        entityName: "Ada",
+        content: "doc: report",
+        hash: blob?.hash as string,
+        mime: blob?.mime as string,
+        name: blob?.name,
+      })
+    }
+    const deleted = await graph.deleteBlob({ hash: firstHash })
+    expect(deleted).toEqual({
+      hash: firstHash,
+      detached: [{ entityName: "Ada", content: "doc: report" }],
+      remainingReferences: 0,
+      blobDeleted: true,
+    })
+    expect(
+      (await graph.metadata()).observations.get("Ada")?.get("doc: report")?.attachments,
+    ).toEqual([{ hash: secondHash, mime: "image/png", name: "b.png" }])
+    expect(await graph.referencedBlobs()).toEqual([secondHash])
+    expect(await store?.get(firstHash)).toBeUndefined()
+    expect(await store?.get(secondHash)).toBeDefined()
+  })
+
   it("stops counting cleared attachment metadata as a blob reference", async () => {
     const graph = newGraph()
     await graph.createEntities([

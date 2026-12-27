@@ -70,9 +70,11 @@ external document.
 | Create entities / relations / add observations | create_entities, create_relations, add_observations |
 | Delete entities / observations / relations | delete_entities, delete_observations, delete_relations |
 | Rename or change the type of an entity | edit_memory action update_entities |
+| Change a relation's type and/or endpoints | edit_memory action update_relations |
 | Keep a 'key: value' fact current (metadata, TTL, confirm) | edit_memory action set_observations |
 | Merge one entity into another (optionally dryRun) | edit_memory action merge_entities |
 | Attach a content-addressed blob to an observation | edit_memory action attach_blob |
+| Delete a blob link and unreferenced blob bytes | edit_memory action delete_blob |
 | Settle a contested observation or relation | decide_memory |
 | Export the whole graph and metadata as a snapshot | export_graph |
 | Import a plain graph or exported snapshot | import_graph |
@@ -104,21 +106,23 @@ external document.
   unknown names are reported, not errors. delete_observations is content-level
   (all occurrences of that content); unknown entities are reported. delete_relations
   matches the exact triple; unmatched entries are ignored and counted.
-- **Edits**: update_entities, set_observations and merge_entities are tombstone + add;
-  entries in one batch apply in order, so later entries see earlier changes.
-  Metadata (annotations, confirmations, attachments) is copied on rename, merge and
-  observation replace; set_observations writes the metadata given on the entry and
-  does not inherit metadata from the replaced content.
+- **Edits**: update_entities, update_relations, set_observations and merge_entities are
+  tombstone + add; entries in one batch apply in order, so later entries see earlier
+  changes. Metadata (annotations, confirmations, attachments) is copied on rename,
+  merge and observation replace; set_observations writes the metadata given on the
+  entry and does not inherit metadata from the replaced content. delete_blob removes
+  attachment metadata and deletes stored blob bytes only when no attachment references
+  the hash remain; still-referenced bytes are kept.
 - **Version preconditions (optimistic concurrency)** on extension writes:
-  update_entities accepts version; merge_entities fromVersion/intoVersion;
-  set_observations version; decide_memory elements version. Deprecated legacy
-  actions update_observations and update_relations also accept version. Read the
+  update_entities accepts version; update_relations version; merge_entities
+  fromVersion/intoVersion; set_observations version; decide_memory elements version.
+  The deprecated legacy action update_observations also accepts version. Read the
   current version from memory://knowledge-graph?meta=1 (versions.entities /
   observations / relations), from find_nodes entity.version, or from expand_nodes
   entity.version. A stale precondition returns isError: true with structuredContent
   { refused: 'precondition', expected, actual, current? } and writes nothing;
-  current is present for entity, observation and key targets, and attach_blob
-  has no version precondition.
+  current is present for entity, observation and key targets, and attach_blob/delete_blob
+  have no version precondition.
 - **Limits**: defaults are payload 4 MiB, batch 10,000 entries, observation
   1,000,000 chars, soft entity cap 1,000,000, soft observation cap 10,000,000,
   response 16 MiB, tool-input elements 100,000, rate 1000/s, 64 concurrent calls
@@ -246,9 +250,9 @@ previous until as since with a fresh explicit until to continue.
 ## 6. edit_memory (write actions)
 
 Envelope: { action: <name>, ...action inputs }; result echoes
-action. update_entities and set_observations
+action. update_entities, update_relations and set_observations
 accept an optional version precondition; merge_entities accepts fromVersion/intoVersion;
-attach_blob has no version precondition. A stale refusal carries current when the
+attach_blob and delete_blob have no version precondition. A stale refusal carries current when the
 target is an entity, observation or key (see section 3). The tool is destructive
 (edits tombstone what they replace) and write-only in profiles.
 
@@ -260,6 +264,14 @@ unknown names are reported in result.reason without failing the batch. Returns
 { results: [{ name, renamedTo?, entityType?, updated, reason? }] }.
 ~~~json
 { "name": "edit_memory", "arguments": { "action": "update_entities", "entities": [ { "name": "Ada", "newName": "Ada Lovelace", "entityType": "mathematician" } ] } }
+~~~
+### update_relations
+Input: { relations: [{ from, to, relationType, newFrom?, newTo?, newRelationType?, version? }] }.
+Matched by the current (from, to, relationType) triple; target endpoints must exist.
+Missing match or endpoint is reported with updated: false without failing the batch.
+Returns { results: [{ from, to, relationType, updated, reason? }] }.
+~~~json
+{ "name": "edit_memory", "arguments": { "action": "update_relations", "relations": [ { "from": "Ada", "to": "Bob", "relationType": "knows", "newRelationType": "mentors" } ] } }
 ~~~
 ### set_observations
 Input: { entries: [{ entityName, key, value, source?, expiresAt?,
@@ -290,6 +302,17 @@ deduplicated by SHA-256 and subject to blob size/MIME limits. Links the blob to 
 existing observation (text untouched). Returns { hash, mime, size, name? }.
 ~~~json
 { "name": "edit_memory", "arguments": { "action": "attach_blob", "entityName": "Ada", "content": "role: lead", "data": "iVBORw0KGgo=", "mime": "image/png", "name": "badge.png" } }
+~~~
+### delete_blob
+Input: { hash, entityName?, content?, dryRun?, idempotencyKey? }.
+Give entityName + content to detach only that observation's attachment, or omit both
+to detach every attachment link to the hash. Deletes stored blob bytes when no
+attachment references the hash remain; still-referenced bytes are kept and reported
+in remainingReferences. Returns { hash, detached: [{ entityName, content }],
+remainingReferences, blobDeleted }. dryRun previews detach without writing or
+deleting bytes; deleting an absent link or blob is a no-op.
+~~~json
+{ "name": "edit_memory", "arguments": { "action": "delete_blob", "hash": "<sha256>", "entityName": "Ada", "content": "role: lead" } }
 ~~~
 
 ## 7. decide_memory (settle conflicts)
@@ -475,9 +498,9 @@ The deprecated grouped names noonien_find, noonien_edit and noonien_decide and t
 1.x/2.0 names (find_nodes, expand_nodes, read_conflicts, read_history, read_changes,
 update_entities, update_observations, update_relations, set_observations,
 merge_entities, attach_blob, resolve_conflict) stay callable but are never listed.
-update_observations and update_relations are available only through those legacy
-aliases; for new calls use delete_observations + add_observations, delete_relations
-+ create_relations, or edit_memory structural actions. Legacy resolve_conflict is the
+update_observations is available only through those legacy aliases; update_relations
+is listed as edit_memory action update_relations. For new calls use delete_observations
++ add_observations or edit_memory structural actions. Legacy resolve_conflict is the
 2.0 flat alias of decide_memory.
 
 Use the CLI (noonien help, noonien help <command>) or the daemon (nooniend --help)

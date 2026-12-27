@@ -4,7 +4,13 @@
 
 import { randomUUID } from "node:crypto"
 import { currentAuthoringContext, type OperationActor, withAuthoringContext } from "../actor.js"
-import { BlobStore, blobLimitsFromEnv, referencedBlobHashes } from "../blobs.js"
+import {
+  BlobStore,
+  blobLimitsFromEnv,
+  isBlobHash,
+  referencedBlobHashes,
+  type StoredBlob,
+} from "../blobs.js"
 import { canonicalDigest, compareStrings } from "../canonical.js"
 import { describe, warn } from "../diagnostics.js"
 import { nonEmptyTrimmed } from "../env.js"
@@ -55,6 +61,7 @@ import {
   elementGroup,
   hlcPhysicalMs,
   isGraphOperation,
+  metadataClearDraft,
   namesIn,
   observationContentKey,
   relationKey,
@@ -274,6 +281,27 @@ export interface MergedEntity {
 
 export interface MergeEntitiesResult {
   readonly results: readonly MergedEntity[]
+}
+
+/** One content-addressed attachment link removed from an observation. */
+export interface DeletedBlobLink {
+  readonly entityName: string
+  readonly content: string
+}
+
+/** Input for removing blob attachment links from selected observations or all of them. */
+export interface DeleteBlobInput {
+  readonly hash: string
+  readonly entityName?: string | undefined
+  readonly content?: string | undefined
+}
+
+/** Result of removing blob attachment links and, when unreferenced, stored bytes. */
+export interface DeleteBlobResult {
+  readonly hash: string
+  readonly detached: readonly DeletedBlobLink[]
+  readonly remainingReferences: number
+  readonly blobDeleted: boolean
 }
 
 export interface ObservationUpdateInput {
@@ -3244,6 +3272,70 @@ export class MemoryGraph {
     )
   }
 
+  /** Remove attachment links to one blob and delete its bytes when no link remains. */
+  async deleteBlob(input: DeleteBlobInput, options: WriteOptions = {}): Promise<DeleteBlobResult> {
+    if (!isBlobHash(input.hash)) {
+      throw new Error(`malformed blob hash ${JSON.stringify(input.hash)}`)
+    }
+    if ((input.entityName === undefined) !== (input.content === undefined)) {
+      throw new Error("delete_blob requires entityName and content together")
+    }
+    let rollbackBlob: StoredBlob | undefined
+    const result = await this.writeTransaction(
+      { ...options, request: options.request ?? { action: "delete_blob", ...input } },
+      async () => {
+        const view = await this.readView()
+        const metadata = view.state.metadataView()
+        const targets = blobDetachTargets(metadata, input)
+        const drafts = blobDetachDrafts(targets, input.hash)
+        const remainingReferences = remainingBlobReferences(
+          metadata,
+          targets.map((target) => ({ entityName: target.entityName, content: target.content })),
+          input.hash,
+        )
+        const base = {
+          hash: input.hash,
+          detached: targets.map((target) => ({
+            entityName: target.entityName,
+            content: target.content,
+          })),
+          remainingReferences,
+        }
+        let blobDeleted = false
+        const store = this.blobStore()
+        if (
+          this.activeWrite?.dryRun !== true &&
+          currentAuthoringContext()?.dryRun !== true &&
+          remainingReferences === 0 &&
+          store !== undefined
+        ) {
+          const existing = await store.get(input.hash)
+          if (existing !== undefined) {
+            rollbackBlob = existing
+            blobDeleted = true
+          }
+        }
+        await this.commit(drafts)
+        return { ...base, blobDeleted }
+      },
+    )
+    if (!result.blobDeleted || rollbackBlob === undefined) {
+      return result
+    }
+    const store = this.blobStore()
+    if (store === undefined) {
+      return { ...result, blobDeleted: false }
+    }
+    const blobDeleted = await store.delete(result.hash)
+    if (blobDeleted) {
+      const existing = rollbackBlob
+      currentAuthoringContext()?.rollbackActions?.push(async () => {
+        await store.put(existing.bytes, existing.mime, existing.name)
+      })
+    }
+    return { ...result, blobDeleted }
+  }
+
   /** F32: hashes referenced by live visible attachment metadata. */
   async referencedBlobs(): Promise<string[]> {
     return this.referencedBlobsOfView(await this.readView())
@@ -5484,6 +5576,77 @@ function unconfirmedReviewItem(
     entityName,
     ...(newest === undefined ? {} : { lastTouched: newest }),
   }
+}
+
+interface BlobDetachTarget {
+  readonly entityName: string
+  readonly content: string
+  readonly attachments: readonly {
+    readonly hash: string
+    readonly mime: string
+    readonly name?: string | undefined
+  }[]
+}
+
+function blobDetachTargets(metadata: MetadataView, input: DeleteBlobInput): BlobDetachTarget[] {
+  const targets: BlobDetachTarget[] = []
+  for (const [entityName, byContent] of metadata.observations) {
+    if (input.entityName !== undefined && entityName !== input.entityName) {
+      continue
+    }
+    for (const [content, entry] of byContent) {
+      if (input.content !== undefined && content !== input.content) {
+        continue
+      }
+      const attachments = entry.attachments ?? []
+      if (attachments.some((attachment) => attachment.hash === input.hash)) {
+        targets.push({ entityName, content, attachments })
+      }
+    }
+  }
+  return targets
+}
+
+function blobDetachDrafts(targets: readonly BlobDetachTarget[], hash: string): OperationDraft[] {
+  const drafts: OperationDraft[] = []
+  for (const target of targets) {
+    drafts.push(metadataClearDraft(target.entityName, target.content, "attachment"))
+    for (const attachment of target.attachments) {
+      if (attachment.hash === hash) {
+        continue
+      }
+      drafts.push(
+        attachmentDraft(target.entityName, target.content, {
+          hash: attachment.hash,
+          mime: attachment.mime,
+          ...(attachment.name === undefined ? {} : { name: attachment.name }),
+        }),
+      )
+    }
+  }
+  return drafts
+}
+
+function remainingBlobReferences(
+  metadata: MetadataView,
+  detached: readonly DeletedBlobLink[],
+  hash: string,
+): number {
+  const detachedKeys = new Set(
+    detached.map((link) => observationContentKey(link.entityName, link.content)),
+  )
+  let count = 0
+  for (const [entityName, byContent] of metadata.observations) {
+    for (const [content, entry] of byContent) {
+      if (detachedKeys.has(observationContentKey(entityName, content))) {
+        continue
+      }
+      if ((entry.attachments ?? []).some((attachment) => attachment.hash === hash)) {
+        count += 1
+      }
+    }
+  }
+  return count
 }
 
 function unconfirmedReviewItems(

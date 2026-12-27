@@ -4,6 +4,7 @@
 
 // biome-ignore-all lint/style/useNamingConvention: tool names are snake_case protocol identifiers
 import { z } from "zod"
+import { isBlobHash } from "./blobs.js"
 import { EntitySchema, KnowledgeGraphSchema, RelationSchema } from "./graph/types.js"
 import { isIsoTimestamp } from "./iso.js"
 
@@ -74,6 +75,10 @@ const SuccessResultSchema = z.object({
 
 const IsoTimestampSchema = z.string().refine(isIsoTimestamp, {
   message: "must be an ISO-8601 timestamp",
+})
+
+const BlobHashSchema = z.string().refine(isBlobHash, {
+  message: "must be a 64-character lowercase hexadecimal SHA-256 hash",
 })
 
 const ResolveElementSchema = z.object({
@@ -999,7 +1004,7 @@ export const TOOL_SCHEMAS = {
       entityName: z.string().describe("The entity holding the observation"),
       content: z.string().describe("The exact observation content to attach to"),
       data: z.string().optional().describe("Base64 contents to store"),
-      hash: z.string().optional().describe("Hash of an already stored blob"),
+      hash: BlobHashSchema.optional().describe("Hash of an already stored blob"),
       mime: z.string().optional().describe("MIME type (required with data)"),
       name: z.string().optional().describe("Optional display name"),
       dryRun: WriteDryRunSchema,
@@ -1011,6 +1016,47 @@ export const TOOL_SCHEMAS = {
       mime: z.string().describe("MIME type stored for the blob"),
       size: z.number().int().min(0).describe("Blob size in bytes"),
       name: z.string().optional().describe("Optional display name"),
+    }),
+  },
+  delete_blob: {
+    inputSchema: z.object({
+      hash: BlobHashSchema.describe("Content-addressed SHA-256 hash of the blob to delete"),
+      entityName: z
+        .string()
+        .optional()
+        .describe(
+          "Optional entity whose attachment to this blob should be removed; give it with content to detach only that link",
+        ),
+      content: z
+        .string()
+        .optional()
+        .describe(
+          "Observation content whose attachment to this blob should be removed; required with entityName",
+        ),
+      dryRun: WriteDryRunSchema,
+      idempotencyKey: IdempotencyKeySchema,
+      batch: BatchSchema,
+    }),
+    outputSchema: z.object({
+      hash: z.string().describe("SHA-256 hash of the targeted blob"),
+      detached: z
+        .array(
+          z.object({
+            entityName: z.string().describe("Entity whose observation attachment was removed"),
+            content: z.string().describe("Observation content whose attachment was removed"),
+          }),
+        )
+        .describe("Attachment links removed from the graph metadata"),
+      remainingReferences: z
+        .number()
+        .int()
+        .min(0)
+        .describe("Visible attachment links still referencing this hash after the call"),
+      blobDeleted: z
+        .boolean()
+        .describe(
+          "True when stored blob bytes were deleted by this call; false when still referenced, already absent, or dryRun",
+        ),
     }),
   },
 } as const

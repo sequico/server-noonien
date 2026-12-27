@@ -599,6 +599,7 @@ describe("memory MCP server", () => {
       "update_relations",
       "set_observations",
       "merge_entities",
+      "delete_blob",
       "resolve_conflict",
       "limit",
       "memory://guide",

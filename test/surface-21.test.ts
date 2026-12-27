@@ -119,6 +119,153 @@ describe("2.1 listed extension surface", () => {
     expect(conflict.structuredContent).toMatchObject({ refused: "idempotency" })
   })
 
+  it("edits a relation type through listed edit_memory", async () => {
+    const client = start()
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [
+        { name: "Ada", entityType: "person", observations: [] },
+        { name: "Bob", entityType: "person", observations: [] },
+      ],
+    })
+    await client.callTool("create_relations", {
+      relations: [{ from: "Ada", to: "Bob", relationType: "knows" }],
+    })
+    const updated = await client.callTool("edit_memory", {
+      action: "update_relations",
+      relations: [{ from: "Ada", to: "Bob", relationType: "knows", newRelationType: "mentors" }],
+    })
+    expect(updated.isError).toBeUndefined()
+    expect(updated.structuredContent).toEqual({
+      action: "update_relations",
+      results: [{ from: "Ada", to: "Bob", relationType: "knows", updated: true }],
+    })
+    expect((await client.callTool("read_graph")).structuredContent).toMatchObject({
+      relations: [{ from: "Ada", to: "Bob", relationType: "mentors" }],
+    })
+    const missing = await client.callTool("edit_memory", {
+      action: "update_relations",
+      relations: [{ from: "Ada", to: "Bob", relationType: "knows", newRelationType: "likes" }],
+    })
+    expect(missing.structuredContent).toEqual({
+      action: "update_relations",
+      results: [
+        {
+          from: "Ada",
+          to: "Bob",
+          relationType: "knows",
+          updated: false,
+          reason: "relation not found",
+        },
+      ],
+    })
+  })
+
+  it("deletes attached blobs only after their last reference is detached", async () => {
+    const graph = newGraph()
+    const client = start(graph)
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: ["a", "b"] }],
+    })
+    const data = Buffer.from("shared-bytes").toString("base64")
+    const first = await client.callTool("edit_memory", {
+      action: "attach_blob",
+      entityName: "Ada",
+      content: "a",
+      data,
+      mime: "text/plain",
+    })
+    const second = await client.callTool("edit_memory", {
+      action: "attach_blob",
+      entityName: "Ada",
+      content: "b",
+      data,
+      mime: "text/plain",
+    })
+    const hash = (first.structuredContent as { hash: string }).hash
+    expect((second.structuredContent as { hash: string }).hash).toBe(hash)
+    const preview = await client.callTool("edit_memory", {
+      action: "delete_blob",
+      hash,
+      entityName: "Ada",
+      content: "a",
+      dryRun: true,
+    })
+    expect(preview.structuredContent).toMatchObject({
+      action: "delete_blob",
+      dryRun: true,
+      hash,
+      detached: [{ entityName: "Ada", content: "a" }],
+      remainingReferences: 1,
+      blobDeleted: false,
+    })
+    expect((await graph.metadata()).observations.get("Ada")?.get("a")?.attachments).toHaveLength(1)
+    const firstDelete = await client.callTool("edit_memory", {
+      action: "delete_blob",
+      hash,
+      entityName: "Ada",
+      content: "a",
+    })
+    expect(firstDelete.structuredContent).toMatchObject({
+      action: "delete_blob",
+      hash,
+      detached: [{ entityName: "Ada", content: "a" }],
+      remainingReferences: 1,
+      blobDeleted: false,
+    })
+    expect((await graph.metadata()).observations.get("Ada")?.get("a")?.attachments).toBeUndefined()
+    expect(await graph.blobStore()?.get(hash)).toBeDefined()
+    const lastDelete = await client.callTool("edit_memory", {
+      action: "delete_blob",
+      hash,
+    })
+    expect(lastDelete.structuredContent).toEqual({
+      action: "delete_blob",
+      hash,
+      detached: [{ entityName: "Ada", content: "b" }],
+      remainingReferences: 0,
+      blobDeleted: true,
+    })
+    expect(await graph.blobStore()?.get(hash)).toBeUndefined()
+    const invalid = await client.callTool("edit_memory", {
+      action: "delete_blob",
+      hash,
+      entityName: "Ada",
+    })
+    expect(invalid.isError).toBe(true)
+  })
+
+  it("restores a deleted blob when a batch rolls back", async () => {
+    const graph = newGraph()
+    const client = start(graph)
+    await client.initialize()
+    await client.callTool("create_entities", {
+      entities: [{ name: "Ada", entityType: "person", observations: ["a"] }],
+    })
+    const attached = await client.callTool("edit_memory", {
+      action: "attach_blob",
+      entityName: "Ada",
+      content: "a",
+      data: Buffer.from("rollback-bytes").toString("base64"),
+      mime: "text/plain",
+    })
+    const hash = (attached.structuredContent as { hash: string }).hash
+    const rolledBack = await client.callTool("edit_memory", {
+      action: "delete_blob",
+      batch: [
+        { action: "delete_blob", hash },
+        {
+          action: "update_entities",
+          entities: [{ name: "Ada", entityType: "company", version: "stale-version" }],
+        },
+      ],
+    })
+    expect(rolledBack.isError).toBe(true)
+    expect((await graph.metadata()).observations.get("Ada")?.get("a")?.attachments).toHaveLength(1)
+    expect(await graph.blobStore()?.get(hash)).toBeDefined()
+  })
+
   it("exports and imports a snapshot and validates vocabulary allowlists", async () => {
     const source = start()
     await source.initialize()

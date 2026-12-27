@@ -16,9 +16,11 @@ export const FIND_MEMORY_ACTIONS = [
 /** Structural edit actions of the listed edit_memory tool. */
 export const EDIT_MEMORY_ACTIONS = [
   "update_entities",
+  "update_relations",
   "set_observations",
   "merge_entities",
   "attach_blob",
+  "delete_blob",
 ] as const
 
 /** The original 2.0 edit actions, kept for deprecated grouped aliases only. */

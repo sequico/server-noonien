@@ -364,11 +364,11 @@ Example:
 Alias: noonien blobs ...
 
 Manage content-addressed binary blobs (SHA-256); attachments are created by
-the edit_memory action attach_blob. get writes bytes to --out or prints
-base64; list prints metadata; gc collects unreferenced blobs older than the
-grace window (blobs.graceMs). On a file store, gc refuses unless gc: true in
-the settings file declares this node the sole writer of a daemon-less directory
-with no other node's shard.
+the edit_memory action attach_blob and removed with edit_memory action
+delete_blob. get writes bytes to --out or prints base64; list prints metadata;
+gc collects unreferenced blobs older than the grace window (blobs.graceMs). On a
+file store, gc refuses unless gc: true in the settings file declares this node
+the sole writer of a daemon-less directory with no other node's shard.
 
 Examples:
   noonien blob get <hash> --out restored.png
@@ -413,7 +413,8 @@ Available MCP tools (15 listed):
   Grouped extensions (required action; result echoes action):
     find_memory: find_nodes, expand_nodes, read_conflicts, read_history,
                  read_changes
-    edit_memory: update_entities, set_observations, merge_entities, attach_blob
+    edit_memory: update_entities, update_relations, set_observations,
+                 merge_entities, attach_blob, delete_blob
   Standalone extensions: decide_memory, import_graph, export_graph,
   validate_memory.
   Deprecated unlisted aliases: noonien_find, noonien_edit, noonien_decide and
@@ -444,9 +445,10 @@ retention, hygiene, compactAfter, compactBytes, keyring, log and the
 S3/blobs/limits/auth/HTTP/daemon sections.
 Every v2 write that produces more than one operation is one transaction (tx
 metadata; all-or-nothing on v2 peers); a single operation stays plain. Extension
-writes accept dryRun, idempotencyKey and batch; HTTP extension write calls also
-accept Idempotency-Key (or X-Idempotency-Key) and X-Dry-Run; official tools
-ignore those headers. The nine official tools are unchanged.
+writes accept dryRun and idempotencyKey; edit_memory actions and legacy grouped
+writes also accept batch. HTTP extension write calls also accept Idempotency-Key
+(or X-Idempotency-Key) and X-Dry-Run; official tools ignore those headers. The
+nine official tools are unchanged.
 Peer-to-peer replication is the separate daemon nooniend (run nooniend --help);
 the maintenance CLI is noonien (run noonien help).
 Signals: SIGINT and SIGTERM drain in-flight requests, stop maintenance and release

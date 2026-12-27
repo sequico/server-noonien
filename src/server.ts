@@ -1051,6 +1051,31 @@ function registerMemoryToolDefinitions(
       return jsonToolResult(meta)
     },
   )
+
+  server.registerTool(
+    "delete_blob",
+    {
+      title: "Delete Blob",
+      description:
+        "Remove an attachment link to a content-addressed blob and delete its stored bytes when no attachment references the hash remain. Give entityName and content together to detach only that observation's link; omit both to detach every link to the hash. If other links remain, the blob bytes are kept and remainingReferences reports them. Accepts dryRun (detach preview only, bytes kept) and idempotencyKey; deleting an absent link or blob is a no-op.",
+      ...TOOL_SCHEMAS.delete_blob,
+      annotations: annotationsUpdate,
+    },
+    async ({ hash, entityName, content }) => {
+      const result = await graph.deleteBlob({
+        hash,
+        ...(entityName === undefined ? {} : { entityName }),
+        ...(content === undefined ? {} : { content }),
+      })
+      if (result.detached.length > 0) {
+        onMutate({
+          entities: [...new Set(result.detached.map((link) => link.entityName))],
+          metadataOnly: true,
+        })
+      }
+      return jsonToolResult(result)
+    },
+  )
 }
 
 interface ExtensionGroup {
@@ -1087,10 +1112,12 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     description:
       "Change existing knowledge graph elements structurally through one required action selector; do not compose delete + create. Use create_entities, create_relations and add_observations for new elements and delete_* for removal.\n" +
       "- update_entities: rename and/or change type keeping observations, relations and metadata; renames record a canonical alias and an existing target name is refused.\n" +
+      "- update_relations: change the type and/or endpoints of a relation matched by its current (from, to, relationType); endpoints must exist and a missing match reports updated:false without failing the batch.\n" +
       "- set_observations: keep one key: value fact current, replacing every observation that key owns; optional source, expiresAt and confirm metadata.\n" +
       "- merge_entities: union source into target, repoint relations and copy metadata; the target keeps its name and the source becomes a canonical alias; dryRun previews counts.\n" +
       "- attach_blob: link a content-addressed binary (base64 data + mime, or an existing hash) to an existing observation; bytes deduplicate by SHA-256 and obey blob limits.\n" +
-      "update_entities and set_observations accept a version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has none; a stale write returns a structured refusal and writes nothing. Every action accepts dryRun (preview, write nothing), idempotencyKey (same-payload retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction, each item an object with action plus that action's fields); a failed entry aborts and rolls back. A write producing two or more operations is one closed v2 transaction (v1 peers ignore or strip additive tx tags). The result echoes action; per-action fields and result shapes are in the schema.",
+      "- delete_blob: detach a blob from one observation (give entityName + content) or from every observation (omit both), then delete the stored bytes when no attachment references the hash remain; still-referenced bytes are kept.\n" +
+      "update_entities, update_relations and set_observations accept a version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob and delete_blob have none; a stale write returns a structured refusal and writes nothing. Every action accepts dryRun (preview, write nothing), idempotencyKey (same-payload retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction, each item an object with action plus that action's fields); a failed entry aborts and rolls back. A write producing two or more operations is one closed v2 transaction (v1 peers ignore or strip additive tx tags). The result echoes action; per-action fields and result shapes are in the schema.",
     actions: EXTENSION_GROUP_ACTIONS.edit_memory,
     annotations: annotationsUpdate,
   },
@@ -1241,7 +1268,11 @@ function toolShape(schema: unknown, tool: string): z.ZodRawShape {
   return shape
 }
 
-const WRITE_ACTIONS = new Set<string>([...LEGACY_EDIT_ACTIONS, "resolve_conflict"])
+const WRITE_ACTIONS = new Set<string>([
+  ...LEGACY_EDIT_ACTIONS,
+  ...EXTENSION_GROUP_ACTIONS.edit_memory,
+  "resolve_conflict",
+])
 
 function buildExtensionGroupSchemas() {
   return ALL_EXTENSION_GROUPS.map((group) => {
@@ -2489,9 +2520,9 @@ function prepareToolCall<T extends { params?: unknown }>(
  */
 export const INSTRUCTIONS = `Shared, conflict-free knowledge-graph memory — entities with observations and typed relations — converged across machines without a server or merge conflicts.
 
-TOOLS — 15 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Two grouped extension tools require an action field and echo it in structuredContent: find_memory (find_nodes, expand_nodes, read_conflicts, read_history, read_changes) and edit_memory (update_entities, set_observations, merge_entities, attach_blob). decide_memory settles conflicts standalone; import_graph imports a plain graph or export_graph snapshot; export_graph returns a portable versioned snapshot; validate_memory checks structural and vocabulary constraints. Deprecated aliases (noonien_find, noonien_edit, noonien_decide and flat 1.x/2.0 names such as find_nodes, update_entities, update_observations, update_relations, resolve_conflict, attach_blob) stay callable but unlisted. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
+TOOLS — 15 listed tools: the nine official @modelcontextprotocol/server-memory tools (create_entities, create_relations, add_observations, delete_entities, delete_observations, delete_relations, read_graph, search_nodes, open_nodes) behave exactly as upstream. Two grouped extension tools require an action field and echo it in structuredContent: find_memory (find_nodes, expand_nodes, read_conflicts, read_history, read_changes) and edit_memory (update_entities, update_relations, set_observations, merge_entities, attach_blob, delete_blob). decide_memory settles conflicts standalone; import_graph imports a plain graph or export_graph snapshot; export_graph returns a portable versioned snapshot; validate_memory checks structural and vocabulary constraints. Deprecated aliases (noonien_find, noonien_edit, noonien_decide and flat 1.x/2.0 names such as find_nodes, update_entities, update_observations, resolve_conflict, attach_blob) stay callable but unlisted. Page large graphs with limit/offset; read_graph also accepts entityTypes and the official reads accept observationLimit.
 
-WRITING — To change what exists do not compose delete + create: use edit_memory actions update_entities (rename or retype), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first), plus attach_blob for attachments; decide_memory settles contested elements with keep/drop. Renames and merges record canonical aliases. update_entities and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension writes accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency"); edit_memory actions and legacy write actions also accept batch (ordered actions in one transaction); HTTP extension write calls also accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine official tools keep their exact schemas.
+WRITING — To change what exists do not compose delete + create: use edit_memory actions update_entities (rename or retype), update_relations (change type or endpoints), set_observations (keep one key: value fact current) and merge_entities (union observations, repoint relations, copy metadata; pass dryRun first), plus attach_blob/delete_blob for attachments; decide_memory settles contested elements with keep/drop. Renames and merges record canonical aliases. update_entities, update_relations and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob and delete_blob have no version precondition. A stale write returns isError: true with structuredContent { refused: "precondition", expected, actual, current? } and writes nothing (current is present for entity, observation and key targets). Every write producing two or more operations is one closed v2 transaction (additive tx tags, all-or-nothing on v2 peers; single operations stay plain; v1 operations are untagged). Extension writes accept dryRun (preview), idempotencyKey (same payload retry returns stored result; different payload refused with refused: "idempotency"); edit_memory actions and legacy write actions also accept batch (ordered actions in one transaction); HTTP extension write calls also accept Idempotency-Key/X-Idempotency-Key and X-Dry-Run headers; official tools ignore them. The nine official tools keep their exact schemas.
 
 SEARCH — find_memory action "find_nodes" is BM25-ranked with language-neutral Unicode tokenization, accent stripping and CJK unigram+bigram segmentation, with a bounded trigram fallback when BM25 finds nothing; query may be omitted when filters are given. Filters: entityType, key, value, relatedTo, relationType, updatedSince (HLC-physical, metadata included). Options: sort (relevance or recent), depth (0-5 graph proximity), includeExpired (default true), resolveAliases, asOf, includeDeleted (historical search over the retained log), observationLimit (cap matched observations per entity), snippets (excerpts around query matches). Each returned entity carries updatedAt and changedBy from its newest touching operation. With query text only matching observations are returned. Results carry count, scores/scoring and truncated. search_nodes remains the literal substring search; action expand_nodes walks a neighbourhood out to depth, resolves aliases when asked, and accepts relationTypes to limit the walk and returned relations.
 

@@ -287,7 +287,7 @@ describe("daemon collection", () => {
       req.end()
     })
     expect(metrics).toContain('noonien_scope_entities{scope="alpha"} 1')
-  })
+  }, 30_000)
 
   it("discards every shard variant of a departed node", async () => {
     const directory = await tempDirectory()

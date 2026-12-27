@@ -28,10 +28,10 @@ All repository content — code, identifiers, comments, docs and commit messages
   and outputs. Agents must be able to swap the server name without changing anything else.
 - Extensions beyond the nine are allowed as long as the nine stay exact — same names, inputs,
   outputs and messages — and never depend on them. The listed extension surface is grouped
-  `find_memory` and `edit_memory` (including `attach_blob`), standalone `decide_memory`,
+  `find_memory` and `edit_memory`, standalone `decide_memory`,
   `import_graph`, `export_graph` and `validate_memory`; the deprecated grouped names
   (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 names (including legacy-only
-  `update_observations` and `update_relations`) stay callable as unlisted aliases.
+  `update_observations`) stay callable as unlisted aliases.
 - Any behaviour change must be reflected in tests and in the README.
 
 ## CRDT semantics

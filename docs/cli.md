@@ -29,8 +29,9 @@ configuration file or running migration, and `noonien help <command>` or
   operation stays plain. `--idempotency-key <key>` is accepted by `restore`, `revert` and
   `alias add/remove` (retries return the stored result and refuse a different payload); other
   commands refuse the flag. `--dry-run` is accepted where documented.
-  HTTP extension write calls (`edit_memory`/`decide_memory` and their deprecated aliases) accept
-  `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`; official tools ignore those headers.
+  HTTP extension write calls (`edit_memory`/`decide_memory`/`import_graph` and their deprecated
+  aliases) accept `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`; official tools ignore those
+  headers.
 - **Write safety and locking**: read-only `stats`, `review`, `audit`, `status`, `quota` and
   `doctor` take no store lock. On the `file` backend, store-touching commands (`export`, `import`,
   `restore`, `forget --apply`, `compact`, `repair`, `revert`, `alias`, `blob` subcommands) take the
@@ -529,9 +530,10 @@ status: `0` on success; `1` on malformed quota configuration or a fatal error.
 | `blob list [--json]`             | list blob metadata, or `{ blobs }` with `--json`                                                                     |
 | `blob gc [--dry-run]`            | collect unreferenced blobs older than the grace window; on `file` needs `"gc": true`, no daemon and no foreign shard |
 
-Attachments are created by the MCP tool `edit_memory` action `attach_blob`;
-the deprecated flat `attach_blob` alias remains callable. `--dry-run` is
-accepted only by `gc`, and `blob gc --dry-run` still enforces the `file` store
+Attachments are created by the MCP tool `edit_memory` action `attach_blob` and
+detached with action `delete_blob` (which deletes stored bytes when no reference
+remains); the deprecated flat `attach_blob` alias remains callable. `--dry-run`
+is accepted only by `gc`, and `blob gc --dry-run` still enforces the `file` store
 collection gate. All blob subcommands take the shared store lock on `file`.
 
 ```sh

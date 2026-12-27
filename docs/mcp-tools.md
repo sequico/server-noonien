@@ -11,7 +11,7 @@ the shape of the structured result.
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Official drop-in (exact names, inputs, outputs) | `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, `delete_relations`, `read_graph`, `search_nodes`, `open_nodes`                                                                                                                  |
 | Grouped read actions (`find_memory`)            | `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`                                                                                                                                                                                                       |
-| Grouped write actions (`edit_memory`)           | `update_entities`, `set_observations`, `merge_entities`, `attach_blob`                                                                                                                                                                                                               |
+| Grouped write actions (`edit_memory`)           | `update_entities`, `update_relations`, `set_observations`, `merge_entities`, `attach_blob`, `delete_blob`                                                                                                                                                                            |
 | Standalone extension tools                      | `decide_memory` (write), `import_graph` (write), `export_graph` (read), `validate_memory` (read)                                                                                                                                                                                     |
 | Deprecated aliases (callable, never listed)     | grouped `noonien_find`, `noonien_edit`, `noonien_decide`; flat `find_nodes`, `expand_nodes`, `read_conflicts`, `read_history`, `read_changes`, `update_entities`, `update_observations`, `update_relations`, `set_observations`, `merge_entities`, `resolve_conflict`, `attach_blob` |
 | MCP resources (see [Resources](#resources))     | `memory://guide`, `memory://knowledge-graph`, `memory://changes`, `memory://diff`, `memory://health`, `memory://entity/{name}/versions`, `memory://alias/{name}`, `memory://quota`, `memory://blobs/{hash}`                                                                          |
@@ -277,8 +277,7 @@ returns the action's payload in `content[0].text` and
 run; the payload text itself does not echo `action` or `dryRun`. Deprecated
 grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat
 1.x/2.0 names remain callable as unlisted aliases that return the legacy result
-shape (without the echoed action); see [Migration](migration.md) for the mapping
-and removed 1.x additions such as `find_duplicates`.
+shape (without the echoed action); see [Migration](migration.md) for the mapping.
 
 ### Batch writes
 
@@ -288,10 +287,11 @@ the result even when every entry has its own action):
 
 - `batch` is a non-empty array of write entries. Each entry has its own
   `action`, which must be a write action of the same tool
-  (`update_entities`, `set_observations`, `merge_entities`, `attach_blob` for
-  `edit_memory`; `resolve_conflict` for legacy `noonien_decide`), plus that
-  action's fields. Entries are validated against their action schema and apply
-  in request order, so later entries see earlier entries' changes.
+  (`update_entities`, `update_relations`, `set_observations`, `merge_entities`,
+  `attach_blob`, `delete_blob` for `edit_memory`; `resolve_conflict` for legacy
+  `noonien_decide`), plus that action's fields. Entries are validated against
+  their action schema and apply in request order, so later entries see earlier
+  entries' changes.
 - Root `dryRun` and `idempotencyKey` apply to the whole batch: `dryRun` previews
   every entry and writes nothing, and the idempotency key is scoped to
   `{ action, batch }`. Entry-level `dryRun`, `idempotencyKey` and `batch` are
@@ -584,13 +584,13 @@ and `node` only.
 A write tool: absent from and refused by a read-only profile; `destructiveHint`
 is true because some edits tombstone what they replace (a type-only update,
 metadata-only `set_observations` and no-op entries write no tombstone or nothing
-at all). `update_entities`, `set_observations` and `merge_entities` accept
-optional per-target version preconditions (see
-[Preconditions and refusals](#preconditions-and-refusals)); `attach_blob` takes
-none. Each entry in a batch applies in order (see
+at all). `update_entities`, `update_relations`, `set_observations` and
+`merge_entities` accept optional per-target version preconditions (see
+[Preconditions and refusals](#preconditions-and-refusals)); `attach_blob` and
+`delete_blob` take none. Each entry in a batch applies in order (see
 [Batch writes](#batch-writes)). `action` is required and echoed. The legacy
-`update_observations` and `update_relations` actions are not listed here; they
-remain callable through the deprecated aliases only (see
+`update_observations` action is not listed here; it remains callable through the
+deprecated aliases only (see
 [Deprecated legacy actions](#deprecated-legacy-actions)).
 
 #### `update_entities`
@@ -618,6 +618,34 @@ existing target name, and the batch keeps its other entries.
   "arguments": {
     "action": "update_entities",
     "entities": [{ "name": "Ada", "newName": "Ada Lovelace", "entityType": "mathematician" }]
+  }
+}
+```
+
+#### `update_relations`
+
+Changes the type of existing relations and/or repoints endpoints. Matched by
+the current `(from, to, relationType)` triple; target endpoints must exist.
+Missing relation or endpoint is reported with `updated: false`, not thrown.
+`updated: true` means accepted/applicable, even when the new triple equals the
+current one (a no-op writes nothing). The result echoes the original triple.
+
+| Field                                                  | Meaning                          |
+| ------------------------------------------------------ | -------------------------------- |
+| `relations[].from`, `.to`, `.relationType`             | Current triple                   |
+| `relations[].newFrom?`, `.newTo?`, `.newRelationType?` | Replacement values; omit to keep |
+| `relations[].version`                                  | Precondition: relation version   |
+
+**Result:** `{ results: [{ from, to, relationType, updated, reason? }] }`
+
+```json
+{
+  "name": "edit_memory",
+  "arguments": {
+    "action": "update_relations",
+    "relations": [
+      { "from": "Ada", "to": "Bob", "relationType": "knows", "newRelationType": "mentors" }
+    ]
   }
 }
 ```
@@ -712,9 +740,9 @@ relationsRepointed?, removedName?, applied? }] }`
 #### `attach_blob`
 
 Attaches a content-addressed binary blob (screenshot, PDF, audio) to an existing
-observation without touching its text. Supply exactly one of: base64 `data` plus a
-non-empty `mime` (required with `data`), or the `hash` of an existing stored blob.
-If both `data` and `hash` are supplied, `data` is used and `hash` is ignored. With
+observation without touching its text. Supply base64 `data` plus a non-empty
+`mime` (required with `data`), or the `hash` of an already stored blob. If both
+`data` and `hash` are supplied, `data` is used and `hash` is ignored. With
 `hash`, the stored blob's own MIME type is returned and any supplied `mime` is
 ignored; optional `name` is a display name (and overrides the stored name when
 using `hash`). The target entity and exact observation must exist before any bytes
@@ -735,6 +763,31 @@ blob nor the attachment.
     "data": "iVBORw0KGgo=",
     "mime": "image/png",
     "name": "badge.png"
+  }
+}
+```
+
+#### `delete_blob`
+
+Removes attachment links to a content-addressed blob and deletes its stored bytes
+when no attachment references the hash remain. Give `entityName` and `content`
+together to detach only that observation's link; omit both to detach every link to
+the hash. Still-referenced bytes are kept. `dryRun: true` previews the detach
+without writing metadata or deleting bytes; deleting an absent link or blob is a
+no-op.
+
+**Input:** `{ hash, entityName?, content?, dryRun?, idempotencyKey? }`
+
+**Result:** `{ hash, detached: [{ entityName, content }], remainingReferences, blobDeleted }`
+
+```json
+{
+  "name": "edit_memory",
+  "arguments": {
+    "action": "delete_blob",
+    "hash": "64-hex-sha256",
+    "entityName": "Ada",
+    "content": "role: lead"
   }
 }
 ```
@@ -818,7 +871,7 @@ relations } }`.
 
 The deprecated grouped names `noonien_find`, `noonien_edit` and `noonien_decide`
 remain callable but unlisted. Their flat aliases map as in
-[Migration](migration.md). Two actions exist only on the legacy surface:
+[Migration](migration.md). One action exists only on the legacy surface:
 
 - **`update_observations`** (legacy `noonien_edit` action / flat alias): replaces
   observation content in place. Content-level: every occurrence of `oldContent`
@@ -829,18 +882,11 @@ remain callable but unlisted. Their flat aliases map as in
   `updated: false` with a reason. Input: `{ updates: [{ entityName, oldContent,
   newContent, version? }] }`; returns `{ results: [{ entityName, oldContent,
   newContent, updated, reason? }] }`.
-- **`update_relations`** (legacy `noonien_edit` action / flat alias): changes the
-  type of existing relations and/or repoints endpoints. Matched by current
-  `(from, to, relationType)`; target endpoints must exist. Missing relation or
-  endpoint is reported with `updated: false`, not thrown. `updated: true` means
-  accepted/applicable, even when the new triple equals the current one (a no-op
-  writes nothing). The result echoes the current original triple. Input:
-  `{ relations: [{ from, to, relationType, newFrom?, newTo?, newRelationType?,
-  version? }] }`; returns `{ results: [{ from, to, relationType, updated,
-  reason? }] }`.
 
-Legacy `resolve_conflict` is the flat 2.0 alias of `decide_memory`; it accepts
-`elements` directly and returns the legacy shape without `action`.
+The flat `update_relations` alias remains callable as a deprecated alias of the
+listed `edit_memory` action `update_relations`. Legacy `resolve_conflict` is the
+flat 2.0 alias of `decide_memory`; it accepts `elements` directly and returns the
+legacy shape without `action`.
 
 ## Preconditions and refusals
 
@@ -850,7 +896,7 @@ Extension writes accept optimistic-concurrency preconditions:
 | --------------------------------------------------- | ---------------------------- | ------------------------- |
 | `update_entities`                                   | `version`                    | entity version            |
 | `update_observations` (legacy alias only)           | `version`                    | observation version       |
-| `update_relations` (legacy alias only)              | `version`                    | relation version          |
+| `update_relations`                                  | `version`                    | relation version          |
 | `merge_entities`                                    | `fromVersion`, `intoVersion` | both entities' versions   |
 | `set_observations`                                  | `version`                    | newest version of `key`   |
 | `decide_memory` element (`resolve_conflict` legacy) | `version`                    | contested element version |
@@ -868,8 +914,8 @@ A stale write returns `isError: true` with
 `structuredContent: { refused: "precondition", expected, actual, current? }` and
 changes nothing. `current` is the full current `Entity` (not a version string): it
 is present for entity, observation and key targets when the entity exists, absent
-when the entity is missing, and omitted for relation targets. `attach_blob` takes
-no version precondition.
+when the entity is missing, and omitted for relation targets. `attach_blob` and
+`delete_blob` take no version precondition.
 
 Structured refusals set `isError: true` and put the refusal in `structuredContent`:
 

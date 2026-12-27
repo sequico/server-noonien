@@ -79,12 +79,13 @@ route around the permission prompt. A passing gate is 0/0/0.
 
 - **Wire compatibility**: protocol revision `1`; the nine official tools keep exact names, inputs,
   outputs and messages; the listed extension surface is grouped `find_memory` and `edit_memory`
-  (structural actions `update_entities`, `set_observations`, `merge_entities`, `attach_blob`), plus
+  (structural actions `update_entities`, `update_relations`, `set_observations`, `merge_entities`,
+  `attach_blob`, `delete_blob`), plus
   standalone `decide_memory` (no action selector), `import_graph`, `export_graph` and
   `validate_memory`. Deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and
-  flat 1.x/2.0 aliases stay callable and unlisted; `update_observations`/`update_relations` exist
-  only on the legacy alias surface. There is no separate client SDK package: clients use stdio or
-  Streamable HTTP directly.
+  flat 1.x/2.0 aliases stay callable and unlisted; `update_observations` exists only on the legacy
+  alias surface. There is no separate client SDK package: clients use stdio or Streamable HTTP
+  directly.
 - **CRDT**: append-only operation log; LWW-Element-Set fold ordered by `(HLC, node, seq)`;
   tombstones for deletes; `shard.compact` metadata is ignored by the fold. A v2 write producing two
   or more operations is one closed transaction with additive `tx`/idempotency metadata (v1 codecs

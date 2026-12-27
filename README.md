@@ -46,7 +46,8 @@ schemas with descriptions and the self-contained `memory://guide` resource.
 Verify the connection:
 
 - Restart the MCP client (or reload its MCP servers) after `noonien setup` edits its configuration.
-- List the tools: the nine drop-in tools plus `find_memory`, `edit_memory` and `decide_memory`.
+- List the tools: the nine drop-in tools plus `find_memory`, `edit_memory`, `decide_memory`,
+  `import_graph`, `export_graph` and `validate_memory`.
 - Call `read_graph` — a fresh store returns an empty graph — and read `memory://guide`.
 
 Start here:
@@ -299,8 +300,8 @@ Update the package, stop the MCP server and `nooniend`, keep any v1 setting envi
 exported for the first v2 invocation so they migrate once, run `noonien upgrade --check` then
 `noonien upgrade` (it takes the exclusive store lock and refuses while a server or daemon holds the
 shared lock), and start both again; no shard move is needed. Deprecated grouped and flat extension
-names stay callable. The ordered procedure, removed 1.x additions and mixed-version
-matrix are in [`docs/migration.md`](docs/migration.md); the v2 capability highlights are in
+names stay callable. The ordered procedure and mixed-version matrix are in
+[`docs/migration.md`](docs/migration.md); the v2 capability highlights are in
 [`docs/whatsnew_v2.md`](docs/whatsnew_v2.md).
 
 ## Capabilities
@@ -309,11 +310,11 @@ The server keeps the nine drop-in tools exact and adds, always available unless 
 as opt-in:
 
 - **Extension tools** — `find_memory` (`find_nodes`, `expand_nodes`, `read_conflicts`,
-  `read_history`, `read_changes`), `edit_memory` (`update_entities`, `set_observations`,
-  `merge_entities`, `attach_blob`), standalone `decide_memory`, `import_graph`, `export_graph` and
-  `validate_memory`. Deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`)
-  and flat 1.x/2.0 names stay callable as unlisted aliases with their legacy result shape; see
-  [Migration](docs/migration.md) and the complete reference in
+  `read_history`, `read_changes`), `edit_memory` (`update_entities`, `update_relations`,
+  `set_observations`, `merge_entities`, `attach_blob`, `delete_blob`), standalone `decide_memory`,
+  `import_graph`, `export_graph` and `validate_memory`. Deprecated grouped names (`noonien_find`,
+  `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 names stay callable as unlisted aliases with
+  their legacy result shape; see [Migration](docs/migration.md) and the complete reference in
   [`docs/mcp-tools.md`](docs/mcp-tools.md).
 - **MCP-native surface and in-band guidance** — progress notifications, request/era-aware logging
   notifications, and the self-contained `memory://guide` field guide carrying workflows, limits and
@@ -349,8 +350,7 @@ as opt-in:
   layout and the wire stays at protocol revision `1`, so v1 peers keep converging graph content; new
   metadata degrades on a v1 relay and is replicated among v2 peers, but a dropped operation or
   stripped envelope field is not automatically re-pulled. See
-  [`docs/migration.md`](docs/migration.md) for the removed 1.x additions and the mixed-version
-  matrix.
+  [`docs/migration.md`](docs/migration.md) for the mixed-version compatibility matrix.
 
 ## Share across machines
 
@@ -798,23 +798,23 @@ complete per-tool and per-action reference, with inputs, outputs, semantics and 
 [`docs/mcp-tools.md`](docs/mcp-tools.md); an agent can also read the same surface in-band at
 `memory://guide`.
 
-| Tool                  | Does                                                                                                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_entities`     | create multiple new entities in the knowledge graph                                                                                                                                                                       |
-| `create_relations`    | create multiple new relations between entities (active voice)                                                                                                                                                             |
-| `add_observations`    | add new observations to existing entities                                                                                                                                                                                 |
-| `delete_entities`     | delete entities and their associated relations                                                                                                                                                                            |
-| `delete_observations` | delete specific observations from entities                                                                                                                                                                                |
-| `delete_relations`    | delete multiple relations                                                                                                                                                                                                 |
-| `read_graph`          | read the entire knowledge graph                                                                                                                                                                                           |
-| `search_nodes`        | search nodes by a query, matched against entity names, types and observation content                                                                                                                                      |
-| `open_nodes`          | open specific nodes by their names                                                                                                                                                                                        |
-| `find_memory`         | read via a required `action`: `find_nodes` (BM25-ranked word search with matched observations/snippets and bounded fuzzy fallback), `expand_nodes` (neighbourhood walk), `read_conflicts`, `read_history`, `read_changes` |
-| `edit_memory`         | change what exists structurally via a required `action`: `update_entities`, `set_observations`, `merge_entities` (with optional `dryRun`), `attach_blob` (content-addressed file from base64 data or existing hash)       |
-| `decide_memory`       | settle a contested element directly (`elements`, `dryRun`, `idempotencyKey`) with keep/drop and a fresh stamp                                                                                                             |
-| `import_graph`        | bulk import a plain graph or reconcile an `export_graph` snapshot atomically, with `dryRun` and `idempotencyKey`; embedded blob bodies require `noonien restore`                                                          |
-| `export_graph`        | build a portable versioned snapshot of the folded graph, replicated metadata and fold digest                                                                                                                              |
-| `validate_memory`     | check structural problems, conflicts, missing blobs and optional entity/relation type allowlists without writing                                                                                                          |
+| Tool                  | Does                                                                                                                                                                                                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_entities`     | create multiple new entities in the knowledge graph                                                                                                                                                                                                                                          |
+| `create_relations`    | create multiple new relations between entities (active voice)                                                                                                                                                                                                                                |
+| `add_observations`    | add new observations to existing entities                                                                                                                                                                                                                                                    |
+| `delete_entities`     | delete entities and their associated relations                                                                                                                                                                                                                                               |
+| `delete_observations` | delete specific observations from entities                                                                                                                                                                                                                                                   |
+| `delete_relations`    | delete multiple relations                                                                                                                                                                                                                                                                    |
+| `read_graph`          | read the entire knowledge graph                                                                                                                                                                                                                                                              |
+| `search_nodes`        | search nodes by a query, matched against entity names, types and observation content                                                                                                                                                                                                         |
+| `open_nodes`          | open specific nodes by their names                                                                                                                                                                                                                                                           |
+| `find_memory`         | read via a required `action`: `find_nodes` (BM25-ranked word search with matched observations/snippets and bounded fuzzy fallback), `expand_nodes` (neighbourhood walk), `read_conflicts`, `read_history`, `read_changes`                                                                    |
+| `edit_memory`         | change what exists structurally via a required `action`: `update_entities`, `update_relations`, `set_observations`, `merge_entities` (with optional `dryRun`), `attach_blob` (content-addressed file from base64 data or existing hash), `delete_blob` (detach and delete when unreferenced) |
+| `decide_memory`       | settle a contested element directly (`elements`, `dryRun`, `idempotencyKey`) with keep/drop and a fresh stamp                                                                                                                                                                                |
+| `import_graph`        | bulk import a plain graph or reconcile an `export_graph` snapshot atomically, with `dryRun` and `idempotencyKey`; embedded blob bodies require `noonien restore`                                                                                                                             |
+| `export_graph`        | build a portable versioned snapshot of the folded graph, replicated metadata and fold digest                                                                                                                                                                                                 |
+| `validate_memory`     | check structural problems, conflicts, missing blobs and optional entity/relation type allowlists without writing                                                                                                                                                                             |
 
 The grouped extension tools (`find_memory`, `edit_memory`) and the standalone extension tools
 (`decide_memory`, `import_graph`, `export_graph`, `validate_memory`) are the listed surface; the
@@ -822,7 +822,7 @@ deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and 
 names (`update_entities`, `find_nodes`, `set_observations`, `update_observations`,
 `update_relations`, `resolve_conflict`, `attach_blob`, …) remain callable as unlisted aliases with
 their legacy result shape, so existing clients keep working. See
-[`docs/migration.md`](docs/migration.md) for the alias mapping and removed 1.x additions.
+[`docs/migration.md`](docs/migration.md) for the alias mapping.
 
 ## Resources
 
@@ -887,19 +887,21 @@ relations. The tombstones cover what the deleting node could see: an observation
 on another node survives as an element, so if the entity is later created again that observation
 reappears with it.
 
-`edit_memory` action `update_entities` renames an entity and/or changes its type. An edit is a
-tombstone plus an add, like every other mutation: a rename tombstones the old name together with its
-observations and re-creates the entity under the new name with the same observations and incident
-relations, repointed. A rename onto an existing name is refused rather than merging the two
-entities, and relation endpoints must exist. `merge_entities` combines two entities into the union
-of observations and relations repointed to the target. The deprecated legacy actions
-`update_observations` and `update_relations` remain callable through the unlisted aliases for
-content-level replacement and relation retargeting. `find_memory` action `read_conflicts` lists
-elements more than one author has written with the authors, so LWW resolution is visible instead of
-silent, and `decide_memory` settles them; `import_graph` and `export_graph` move a whole graph or
-snapshot, and `validate_memory` checks structure and optional type allowlists. A migration's
-additions live in its own `<node>-import` shard, and any `noonien compact` prunes every `*-import`
-shard. `read_graph` and `search_nodes` accept optional `limit`/`offset` (and `search_nodes` an
+`edit_memory` action `update_entities` renames an entity and/or changes its type, and
+`update_relations` changes a relation's type or endpoints in place. An edit is a tombstone plus an
+add, like every other mutation: a rename tombstones the old name together with its observations and
+re-creates the entity under the new name with the same observations and incident relations,
+repointed. A rename onto an existing name is refused rather than merging the two entities, and
+relation endpoints must exist. `merge_entities` combines two entities into the union of
+observations and relations repointed to the target. `delete_blob` detaches attachment links and
+deletes stored blob bytes when no reference remains; still-referenced bytes are kept. The
+deprecated legacy action `update_observations` remains callable through the unlisted aliases for
+content-level replacement. `find_memory` action `read_conflicts` lists elements more than one
+author has written with the authors, so LWW resolution is visible instead of silent, and
+`decide_memory` settles them; `import_graph` and `export_graph` move a whole graph or snapshot, and
+`validate_memory` checks structure and optional type allowlists. A migration's additions live in
+its own `<node>-import` shard, and any `noonien compact` prunes every `*-import` shard.
+`read_graph` and `search_nodes` accept optional `limit`/`offset` (and `search_nodes` an
 `entityType` filter); all three official reads take `observationLimit`, returning the first
 observations per entity plus `observationCount`. The complete tool contracts and examples are in
 [`docs/mcp-tools.md`](docs/mcp-tools.md).
@@ -979,8 +981,7 @@ the gate on Node 26 and Node 24, and the guarantees job (fuzz, benchmarks, mesh 
 26 baseline. The distribution is npm; the Release workflow publishes `server-noonien` to npm,
 registers the server in the MCP Registry and attaches the MCPB bundle for Claude Desktop to the
 GitHub Release. `npm run mcpb` builds the same bundle locally, and `npm run release:check` runs the
-release preflight. The former standalone client package `@sequico/noonien-htclient` is retired in
-2.1 and deprecated on npm.
+release preflight.
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow and the ground rules.
 

@@ -24,10 +24,10 @@ migration guide.
    and refuses while a server or daemon holds the shared lock. If you choose to
    run `--check` while a server is live, remember that the first v2 invocation
    may still migrate and rewrite `config.json`.
-4. Keep using the nine drop-in tools unchanged. Move new code to the grouped
-   extension tools (`find_memory`, `edit_memory`, `decide_memory`); the
-   surviving flat 1.x extension names and the pre-grouping 2.0 `attach_blob`
-   alias remain callable as deprecated aliases (the removed 1.x additions are
+4. Keep using the nine drop-in tools unchanged. Move new code to the extension tools
+   (`find_memory`, `edit_memory`, `decide_memory`, `import_graph`, `export_graph` and
+   `validate_memory`); the surviving flat 1.x extension names and the pre-grouping 2.0
+   `attach_blob` alias remain callable as deprecated aliases (the removed 1.x additions are
    noted below).
 5. Mixed v1/v2 meshes keep converging default-scope graph content; v2 metadata
    is replicated among v2 peers and preserved in snapshots, while metadata a v1
@@ -94,11 +94,13 @@ and [Scopes](scopes.md).
 
 ## Extension tools: 1.x/2.0 aliases → 2.1 listed tools
 
-The nine drop-in tools are untouched. The extension surface is grouped into three tools with a
-required `action` field. The surviving 1.x flat names stay **callable** as deprecated aliases
-(never listed in `tools/list`) and return their legacy result shape, so an existing 1.x client that
-calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also accepted as a
-deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the grouped form:
+The nine drop-in tools are untouched. The 2.1 extension surface lists grouped `find_memory` and
+`edit_memory` (both with a required `action` field), standalone `decide_memory`, `import_graph`,
+`export_graph` and `validate_memory`. The surviving 1.x flat names stay **callable** as deprecated
+aliases (never listed in `tools/list`) and return their legacy result shape, so an existing 1.x
+client that calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also
+accepted as a deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the
+listed form:
 
 | Old flat alias        | 2.1 listed tool (legacy route)                           |
 | --------------------- | -------------------------------------------------------- |
@@ -109,7 +111,7 @@ deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use th
 | `read_changes`        | `find_memory` action `read_changes`                      |
 | `update_entities`     | `edit_memory` action `update_entities`                   |
 | `update_observations` | legacy-only: `noonien_edit` action `update_observations` |
-| `update_relations`    | legacy-only: `noonien_edit` action `update_relations`    |
+| `update_relations`    | `edit_memory` action `update_relations`                  |
 | `set_observations`    | `edit_memory` action `set_observations`                  |
 | `merge_entities`      | `edit_memory` action `merge_entities`                    |
 | `resolve_conflict`    | `decide_memory` direct (legacy route `noonien_decide`)   |
@@ -117,13 +119,14 @@ deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use th
 
 The grouped names `noonien_find`, `noonien_edit` and `noonien_decide` remain callable as
 deprecated unlisted aliases; `decide_memory` is standalone and takes `elements` directly without an
-action selector. `update_observations` and `update_relations` stay available only through the
-deprecated legacy grouped/flat names; new code uses `delete_*` + `create_*`/`add_observations`, or
-`edit_memory` structural actions.
+action selector. `update_observations` stays available only through the deprecated legacy
+grouped/flat names; `update_relations` is the listed `edit_memory` action (its flat alias remains
+callable but deprecated). New code uses `delete_*` + `create_*`/`add_observations`, or
+`edit_memory` structural actions including `update_relations` and `delete_blob`.
 
-Profiles classify the grouped tools: `find_memory` is read, while `edit_memory` and
-`decide_memory` are write. `tools` (and `--tools`) accepts a deprecated name and resolves it to
-its group.
+The extension tools classify as: `find_memory`, `export_graph` and `validate_memory` are read,
+while `edit_memory`, `decide_memory` and `import_graph` are write. `tools` (and `--tools`) accepts a
+deprecated name and resolves it to its listed tool.
 
 ## Removed from 1.x
 
@@ -137,8 +140,8 @@ its group.
 - **`noonien consolidate`** is removed. Use `noonien compact` for shard maintenance and the
   `find_memory`/`edit_memory` actions for graph or metadata changes.
 - **`noonien blob put`** is removed. Attachments are created through the MCP tool `edit_memory`
-  action `attach_blob` (base64 data or the hash of an existing blob); `noonien blob get|list|gc`
-  remain.
+  action `attach_blob` (base64 data or the hash of an existing blob) and removed with action
+  `delete_blob`; `noonien blob get|list|gc` remain.
 - The full list of focused-surface removals (non-core auth/plugins, OTel traces, local viewer,
   webhooks, prompts, embedding provider extension, `POST /blobs`, `POST /admin/profile` and removed
   resources) is recorded in the [CHANGELOG](../CHANGELOG.md).
@@ -153,7 +156,7 @@ Settings and environment details live in [Configuration](configuration.md), the 
 | Default-scope shards and graph ops                        | works unchanged                                                                      | works unchanged                                                                      |
 | Protocol revision and routes                              | revision `1`, existing routes                                                        | additive capabilities, same routes, `?scope=`                                        |
 | Nine drop-in tools                                        | exact                                                                                | exact                                                                                |
-| Extension tools                                           | surviving flat names (deprecated aliases still accepted)                             | grouped tools; surviving old names callable but unlisted                             |
+| Extension tools                                           | surviving flat names (deprecated aliases still accepted)                             | listed extension tools; surviving old names callable but unlisted                    |
 | v2 metadata ops (annotate/aliases/conflict settles/purge) | ignored and possibly dropped by a v1 relay; not automatically re-pulled              | replicated among v2 peers, folded and enforced                                       |
 | Purge markers                                             | a v1 relay may drop them, blocking `forget` completion                               | markers and acks propagate among v2 peers                                            |
 | Non-default scopes                                        | refused (`scopes` capability absent)                                                 | served under `scopes/<name>/` with certificate grants ([Scopes](scopes.md))          |

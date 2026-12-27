@@ -21,10 +21,10 @@ nine official tools keep working across scopes. See [Scopes and deployment](scop
 ## 2. Attachments and content-addressed blobs
 
 Agents can store real artifacts, not only text. Attachments are **content-addressed blobs** stored
-through `edit_memory` action `attach_blob`, read with the `memory://blobs/{hash}` resource and
-managed with `noonien blob` commands. Blobs replicate between daemons and travel inside
-export/restore bundles. See [MCP tools and resources](mcp-tools.md) and
-[Operations](operations.md).
+through `edit_memory` action `attach_blob`, detached with `edit_memory` action `delete_blob`, read
+with the `memory://blobs/{hash}` resource and managed with `noonien blob` commands. Blobs replicate
+between daemons and travel inside export/restore bundles. See
+[MCP tools and resources](mcp-tools.md) and [Operations](operations.md).
 
 ## 3. History and temporal memory
 
@@ -70,7 +70,7 @@ extension surface is grouped `find_memory` and `edit_memory`, standalone `decide
 `import_graph`, `export_graph` and `validate_memory`, with deprecated grouped names
 (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 aliases kept callable but
 unlisted (see [Migration](migration.md) for the alias mapping, including legacy-only
-`update_observations`/`update_relations`, and removed 1.x additions such as `find_duplicates`).
+`update_observations`).
 
 - **All or nothing:** a multi-step change lands together or not at all; validation, precondition or
   limit failure writes nothing.
@@ -80,7 +80,7 @@ unlisted (see [Migration](migration.md) for the alias mapping, including legacy-
 - **Visible races:** concurrent cross-node writes with the same key converge to one canonical
   record, and the losing change is flagged for review and revert.
 - **One-session undo:** a session's conflict settlements and review metadata can be reverted
-  together; each write tool's `batch` commits its own actions as one transaction.
+  together; each `edit_memory` `batch` commits its own actions as one transaction.
 - **Additive and compatible:** through a v1 relay a transaction degrades to ordinary operations
   that still converge.
 - **Bulk graph transfer and validation:** `export_graph` builds a versioned snapshot,

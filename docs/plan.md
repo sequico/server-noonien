@@ -296,14 +296,15 @@ on a specific provider.
 
 The nine official tools are drop-in. Two grouped extension tools carry read and structural-write
 actions by a required `action`: `find_memory` (`find_nodes`, `expand_nodes`, `read_conflicts`,
-`read_history`, `read_changes`) and `edit_memory` (`update_entities`, `set_observations`,
-`merge_entities`, `attach_blob`). `decide_memory` settles conflicts standalone; `import_graph` and
-`export_graph` transfer plain graphs or versioned snapshots and `validate_memory` checks structure
-and optional type allowlists. An edit, merge, settle or `key: value` write is a tombstone of what
-it replaces plus an add of what it becomes, so they introduce no operation type and leave the nine
-unchanged. Deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat
-1.x/2.0 aliases stay callable (never listed in `tools/list`), including legacy-only
-`update_observations` and `update_relations`. `read_graph` and `search_nodes` take optional paging
+`read_history`, `read_changes`) and `edit_memory` (`update_entities`, `update_relations`,
+`set_observations`, `merge_entities`, `attach_blob`, `delete_blob`). `decide_memory` settles
+conflicts standalone; `import_graph` and `export_graph` transfer plain graphs or versioned
+snapshots and `validate_memory` checks structure and optional type allowlists. An edit, merge,
+settle or `key: value` write is a tombstone of what it replaces plus an add of what it becomes, so
+they introduce no operation type and leave the nine unchanged. Deprecated grouped names
+(`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 aliases stay callable (never
+listed in `tools/list`), including legacy-only `update_observations`. `read_graph` and
+`search_nodes` take optional paging
 (and a single-type filter) beside the official server's own `entityTypes` and `observationLimit`,
 all of which default to the official behaviour.
 
@@ -408,7 +409,7 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   checkpoints, the nine drop-in tools over both protocol eras and stdio/Streamable HTTP, grouped
   `find_memory`/`edit_memory`, standalone `decide_memory`, `import_graph`, `export_graph` and
   `validate_memory`, plus deprecated grouped and flat aliases (including legacy-only
-  `update_observations`/`update_relations`) accepted but unlisted; optional paging on the reads.
+  `update_observations`) accepted but unlisted; optional paging on the reads.
 - **Retrieval and provenance** — as-of views, entity versions, graph diffs, filtered watch, BM25
   ranking with language-neutral Unicode analysis and CJK segmentation, matched-observation results
   with `observationLimit`/`snippets`, a bounded language-neutral trigram fallback, structured

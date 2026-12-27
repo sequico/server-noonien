@@ -587,6 +587,9 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 }
 ```
 
+Detach one observation's link with `edit_memory` action `delete_blob` (give
+`hash`, `entityName` and `content`) or every link to a hash by omitting the
+observation fields; stored bytes are deleted only when no reference remains.
 Read metadata with `memory://knowledge-graph?attachments=1`, bytes with
 `memory://blobs/<hash>` or `GET /blobs/<hash>` on the `nooniend` peer listener
 (not the MCP Streamable HTTP server), and manage stored blobs with

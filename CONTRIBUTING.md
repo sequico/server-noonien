@@ -35,10 +35,9 @@ by hand. Node 24 or later is supported; the development and CI baseline is Node 
 
 1. Keep the drop-in contract: the same nine tools as `@modelcontextprotocol/server-memory`, with the
    same names, inputs and outputs. Extensions are allowed alongside them as long as the nine stay
-   exact; the listed extension surface is grouped `find_memory` and `edit_memory` (including the
-   `attach_blob` action), standalone `decide_memory`, `import_graph`, `export_graph` and
-   `validate_memory`, while deprecated grouped names and flat 1.x/2.0 aliases remain callable but
-   unlisted (removed 1.x additions are listed in [Migration](docs/migration.md)).
+   exact; the listed extension surface is grouped `find_memory` and `edit_memory`, standalone
+   `decide_memory`, `import_graph`, `export_graph` and `validate_memory`, while deprecated grouped
+   names and flat 1.x/2.0 aliases remain callable but unlisted.
 2. Model behaviour as CRDT operations — additive or tombstone, never an in-place mutation — and add
    or extend the property tests when a change touches merge, serialization or ordering.
 3. Add unit tests for the logic, keep the tree clean (no leftover files), and do not commit
@@ -70,6 +69,3 @@ packed tarballs and the changelog heading agree before the merge). Workflow and 
 changes need the owner's approval. Report security problems privately as described in
 [`SECURITY.md`](SECURITY.md), never in a public issue. Keep a pull request focused, and describe
 what changed and why.
-
-The former standalone client package `@sequico/noonien-htclient` is retired in 2.1 and deprecated
-on npm; the Release workflow publishes only `server-noonien`.

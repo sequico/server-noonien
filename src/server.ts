@@ -204,6 +204,15 @@ const annotationsUpdate = {
   openWorldHint: false,
 } as const
 
+// Bulk import is additive for plain graphs, while snapshot import can reconcile existing
+// types and metadata; repeating the same import is a no-op.
+const annotationsImport = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const
+
 function textResult(text: string): { type: "text"; text: string } {
   return { type: "text", text }
 }
@@ -1062,14 +1071,13 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     name: "find_memory",
     title: "Find Memory",
     description:
-      "Read the knowledge graph through one required action selector; every action is read-only, leaves the graph unchanged, and returns only the selected action's fields plus an echoed action. " +
-      "Use it for capabilities the official reads do not provide: find_nodes (BM25-ranked word search with bounded fuzzy fallback, matched-observation snippets/limit, ANDed filters entityType/key/value/relatedTo/relationType/updatedSince, recent sort, graph-proximity depth, alias resolution, asOf and includeDeleted history; query may be omitted with filters), " +
-      "expand_nodes (multi-hop neighbourhood walk from exact names out to depth 1-5, optional relationTypes and alias resolution; missing names are skipped and limit drops the farthest frontier with truncated:true), " +
-      "read_conflicts (elements written by more than one author plus idempotency conflicts for same-key concurrent writes), " +
-      "read_history (operations touching entities newest first, with content, key, since/until or session filters), and " +
-      "read_changes (changed entities and deleted names in a since/until window using the same half-open HLC cursors as memory://changes). " +
-      "Use read_graph for whole-graph or paged enumeration, search_nodes for literal substring matching, and open_nodes for exact known names. " +
-      "An invalid action or malformed field fails validation; a search matching nothing returns an empty result.",
+      "Read the knowledge graph through one required action selector; every action is read-only and returns the selected action's fields plus an echoed action.\n" +
+      "- find_nodes: BM25-ranked search with bounded fuzzy fallback, matched-observation snippets/limit, ANDed structured filters, recent sort, proximity depth and asOf/includeDeleted history; query may be omitted when filters select entities.\n" +
+      "- expand_nodes: undirected multi-hop walk from exact names (depth 1-5) with optional relationTypes and alias resolution; missing names are skipped and limit drops the farthest frontier with truncated:true.\n" +
+      "- read_conflicts: multi-author contested elements plus idempotency conflicts for same-key concurrent writes.\n" +
+      "- read_history: operations touching entities newest first, filterable by content, key, time window or session.\n" +
+      "- read_changes: changed entities and deleted names over a since/until window using the same half-open HLC cursors as memory://changes.\n" +
+      "Use read_graph for whole-graph or paged enumeration, search_nodes for literal substring matching, and open_nodes for exact known names. Invalid actions or malformed fields fail validation; an empty match returns an empty result. Results keep entities/relations with count, scores and truncated; per-action fields and schemas are authoritative.",
     actions: EXTENSION_GROUP_ACTIONS.find_memory,
     annotations: annotationsRead,
   },
@@ -1077,16 +1085,12 @@ const EXTENSION_GROUPS: readonly ExtensionGroup[] = [
     name: "edit_memory",
     title: "Edit Memory",
     description:
-      "Change existing knowledge graph elements structurally through one required action selector; do not compose delete + create. " +
-      "Use the official create_entities, create_relations and add_observations for new elements and delete_* for removal. " +
-      "action is required and picks the structural edit: update_entities (rename and/or change type keeping observations, relations and metadata; renames record a canonical alias and an existing target name is refused), " +
-      "set_observations (keep one key: value fact current, replacing every observation that key owns, with optional source, expiresAt and confirm metadata), " +
-      "merge_entities (union two entities, repoint relations and copy metadata; target keeps its name and source becomes a canonical alias; pass dryRun to report without writing), and " +
-      "attach_blob (attach a content-addressed binary file to an existing observation from base64 data + mime or an existing hash). " +
-      "update_entities and set_observations accept an optional version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has no version precondition; a stale write returns a structured refusal and writes nothing. " +
-      "Every write action accepts dryRun (preview, write nothing), idempotencyKey (actor/scope retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction; each batch item is an object with an action field plus that action's own fields). " +
-      "A write producing two or more operations is one closed v2 transaction (a v1 peer ignores or strips the additive tx tags), and a failed entry aborts the batch and rolls back its writes. " +
-      "Every other field and the result shape are the action's own; the result also echoes action.",
+      "Change existing knowledge graph elements structurally through one required action selector; do not compose delete + create. Use create_entities, create_relations and add_observations for new elements and delete_* for removal.\n" +
+      "- update_entities: rename and/or change type keeping observations, relations and metadata; renames record a canonical alias and an existing target name is refused.\n" +
+      "- set_observations: keep one key: value fact current, replacing every observation that key owns; optional source, expiresAt and confirm metadata.\n" +
+      "- merge_entities: union source into target, repoint relations and copy metadata; the target keeps its name and the source becomes a canonical alias; dryRun previews counts.\n" +
+      "- attach_blob: link a content-addressed binary (base64 data + mime, or an existing hash) to an existing observation; bytes deduplicate by SHA-256 and obey blob limits.\n" +
+      "update_entities and set_observations accept a version precondition; merge_entities accepts fromVersion/intoVersion; attach_blob has none; a stale write returns a structured refusal and writes nothing. Every action accepts dryRun (preview, write nothing), idempotencyKey (same-payload retry returns the stored result; a different payload is refused) and batch (ordered write actions in one transaction, each item an object with action plus that action's fields); a failed entry aborts and rolls back. A write producing two or more operations is one closed v2 transaction (v1 peers ignore or strip additive tx tags). The result echoes action; per-action fields and result shapes are in the schema.",
     actions: EXTENSION_GROUP_ACTIONS.edit_memory,
     annotations: annotationsUpdate,
   },
@@ -1873,7 +1877,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     {
       title: "Decide Memory",
       description:
-        "Settle a conflict on an observation or relation so a keep or drop decision wins on every node. Use it after find_memory action read_conflicts names a contested element, or when a keep/drop must override concurrent authors; use edit_memory for ordinary edits and delete_* for uncontested deletion. Each element is either an observation (entityName + content) or a relation (from + to + relationType), not both; keep:true makes it stand and keep:false makes it go. The decision is written with a fresh stamp that orders after every operation this node has seen (clamped to the clock-skew bound) and propagates as the winning value. A missing entity, or a missing endpoint when keeping a relation, aborts the whole call and writes nothing. A non-contested element already standing as requested writes nothing and reports changed:false; a contested element always writes a conflict.settle marker and reports changed:true, even when the fold already agrees. Elements accept an optional version precondition; a stale version returns a structured refusal writing nothing. dryRun previews without writing and idempotencyKey makes an actor/scope retry return the stored result while a different payload is refused. The result returns one {element, keep, changed} per entry.",
+        "Settle a conflict on an observation or relation so a keep/drop decision wins on every node. Use it after find_memory action read_conflicts names a contested element, or to override concurrent authors; use edit_memory for ordinary edits and delete_* for uncontested deletion. Each element names exactly one observation (entityName + content) or one relation (from + to + relationType); keep:true makes it stand, keep:false makes it go. The decision is written with a fresh stamp after every operation this node has seen (clamped to the clock-skew bound) and propagates as the winning value. A missing entity or relation endpoint aborts the call and writes nothing. A non-contested element already standing as requested writes nothing and reports changed:false; a contested element still writes a conflict.settle marker and reports changed:true, even when the fold agrees. Elements accept a version precondition; dryRun previews without writing; idempotencyKey returns the stored result on same-payload retry and refuses a different payload. Results are {element, keep, changed} per entry; field schemas are authoritative.",
       ...TOOL_SCHEMAS.decide_memory,
       annotations: annotationsUpdate,
     },
@@ -1924,9 +1928,9 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     {
       title: "Import Graph",
       description:
-        "Bulk import a plain knowledge graph ({ entities, relations }) or a versioned snapshot produced by export_graph as one atomic append. Plain graph import adds missing entities and relations, deduplicates observations, and skips existing or endpoint-less relations; snapshot import merges the graph and replays replicated metadata while preserving existing elements. Repeating an import adds nothing already present. Accepts dryRun to preview counts without writing and idempotencyKey so an actor/scope retry returns the stored result while a different payload is refused. Use create_entities/create_relations/add_observations for individual elements; use the CLI noonien import/restore for file-based operations.",
+        "Bulk import a plain knowledge graph ({ entities, relations }) or a versioned snapshot produced by export_graph as one atomic append. Plain graph import adds missing entities and relations, deduplicating observations and skipping existing or endpoint-less relations; repeating an import adds nothing. Snapshot import reconciles the graph and replicated metadata to the snapshot, which can update an existing entity type or clear metadata, and refuses embedded blob bodies (use noonien restore for those). Accepts dryRun to preview counts without writing and idempotencyKey so an actor/scope retry returns the stored result while a different payload is refused. Use create_entities/create_relations/add_observations for individual elements; use the CLI noonien import/restore for file-based operations.",
       ...TOOL_SCHEMAS.import_graph,
-      annotations: annotationsUpdate,
+      annotations: annotationsImport,
     },
     async (input) => {
       const { source, dryRun, idempotencyKey } = input as ImportGraphInput
@@ -1953,7 +1957,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     {
       title: "Export Graph",
       description:
-        "Build a portable versioned snapshot of the whole folded graph plus replicated metadata (aliases, annotations, confirmations, attachments, clears, conflict settlements and purge bookkeeping) and its logical fold digest. Use it for bulk backup, diffing or moving a graph; use read_graph for live entities and relations only, and the CLI noonien export for file output, verification and blob bundling. Import the result back with import_graph.",
+        "Build a portable versioned snapshot of the whole folded graph, replicated metadata (aliases, annotations, confirmations, attachments, clears, conflict settlements and purge bookkeeping), referenced blob hashes and the logical fold digest. Use it to back up, diff or move a graph; use read_graph for live graph content only, the CLI noonien export for files/verification/blob bundles, and import_graph to import the result. The output schema defines every snapshot field.",
       ...TOOL_SCHEMAS.export_graph,
       annotations: annotationsRead,
     },
@@ -1972,7 +1976,7 @@ function registerMemoryTools(server: McpServer, graph: MemoryGraph, onMutate: No
     {
       title: "Validate Memory",
       description:
-        "Check the folded graph for structural problems and optional vocabulary constraints without writing anything. Without arguments it reports missing relation endpoints, duplicate observations, dangling aliases, contested elements and missing attachment blobs; allowedEntityTypes and allowedRelationTypes add exact allowlist checks for those vocabularies. Returns valid:true only when issues is empty, plus entity, observation and relation counts. Use it before bulk imports or schema clean-up; use memory://health for operational diagnostics and find_memory action read_conflicts to inspect contested elements.",
+        "Check the folded graph for structural problems and optional vocabulary constraints without writing. Without arguments it reports missing relation endpoints, duplicate observations, dangling aliases, contested elements and missing attachment blobs. allowedEntityTypes and allowedRelationTypes are exact, case-sensitive allowlists (non-empty arrays; omit for no constraint) and report invalid_entity_type or invalid_relation_type. valid is true only when issues is empty; counts cover entities, observations and relations. Use it before bulk imports or clean-up; use memory://health for operational diagnostics and find_memory action read_conflicts for contested elements.",
       ...TOOL_SCHEMAS.validate_memory,
       annotations: annotationsRead,
     },

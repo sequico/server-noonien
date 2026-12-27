@@ -457,16 +457,18 @@ noonien export for files, verification and optional blob bodies.
 ### import_graph
 Input: { source: { entities, relations } | snapshot, dryRun?, idempotencyKey? }.
 A plain graph adds missing entities/relations (deduplicating observations and
-skipping existing or endpoint-less relations). A versioned snapshot merges the graph
-and replays replicated metadata, preserving existing elements. Returns mode, counts,
-and snapshot metadataReplayed or graph skippedRelations. One atomic append; dryRun
-previews counts without writing.
+skipping existing or endpoint-less relations); repeating adds nothing. A versioned
+snapshot reconciles the graph and replicated metadata to the snapshot, which can
+update an existing entity type or clear metadata; embedded blob bodies are refused
+(use noonien restore). Returns mode, counts, and snapshot metadataReplayed or graph
+skippedRelations. One atomic append; dryRun previews counts without writing.
 
 ### validate_memory
 Input: { allowedEntityTypes?: string[], allowedRelationTypes?: string[] }.
 Read-only structural check. Reports missing relation endpoints, duplicate
-observations, dangling aliases, contested elements and missing attachment blobs, plus
-vocabulary violations when allowlists are supplied. Returns { valid, issues, counts }.
+observations, dangling aliases, contested elements and missing attachment blobs.
+Allowlists are exact, case-sensitive and non-empty; omit them for no constraint.
+Returns { valid, issues, counts }.
 
 ### Deprecated aliases
 The deprecated grouped names noonien_find, noonien_edit and noonien_decide and the flat

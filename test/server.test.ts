@@ -442,9 +442,13 @@ describe("memory MCP server", () => {
       "delete_relations",
       "edit_memory",
       "decide_memory",
-      "import_graph",
     ]) {
       expected[name] = { readOnlyHint: false, destructiveHint: true }
+    }
+    expected["import_graph"] = {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
     }
     expect([...byName.keys()].sort()).toEqual(Object.keys(expected).sort())
     for (const [name, annotations] of Object.entries(expected)) {

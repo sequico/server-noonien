@@ -786,11 +786,13 @@ array in `content[0].text`).
 Bulk imports a plain knowledge graph (`{ entities, relations }`) or a versioned
 snapshot produced by `export_graph` as one atomic append. A plain graph adds
 missing entities and relations, deduplicating observations, and skips existing or
-endpoint-less relations. A snapshot merges the graph and replays replicated
-metadata while preserving existing elements. Accepts `dryRun` and
-`idempotencyKey`. Returns `{ mode, entitiesCreated, observationsAdded,
-relationsCreated, metadataReplayed?, skippedRelations?, missingBlobs?, skipped? }`.
-The CLI `noonien import`/`restore` covers file-based operations and blob bodies.
+endpoint-less relations; repeating the import adds nothing. A snapshot reconciles
+the graph and replicated metadata to the snapshot, which can update an existing
+entity type or clear metadata; snapshots with embedded blob bodies are refused (use
+`noonien restore` for those). Accepts `dryRun` and `idempotencyKey`. Returns
+`{ mode, entitiesCreated, observationsAdded, relationsCreated, metadataReplayed?,
+skippedRelations?, missingBlobs?, skipped? }`. The CLI `noonien import`/`restore`
+covers file-based operations and blob bodies.
 
 ### `export_graph`
 
@@ -805,10 +807,12 @@ optional blob bodies.
 ### `validate_memory`
 
 Read-only validation of the folded graph. Optional `allowedEntityTypes` and
-`allowedRelationTypes` supply exact allowlists. Reports missing relation
-endpoints, duplicate observations, dangling aliases, contested elements and
-missing attachment blobs, plus allowlist violations. Returns `{ valid, issues:
-[{ code, element, message }], counts: { entities, observations, relations } }`.
+`allowedRelationTypes` supply exact, case-sensitive allowlists (non-empty arrays;
+omit for no constraint). Reports missing relation endpoints, duplicate
+observations, dangling aliases, contested elements and missing attachment blobs,
+plus `invalid_entity_type`/`invalid_relation_type` violations. Returns
+`{ valid, issues: [{ code, element, message }], counts: { entities, observations,
+relations } }`.
 
 ### Deprecated legacy actions
 

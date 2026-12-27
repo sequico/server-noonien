@@ -8,7 +8,7 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 2.1.0 (2026-12-28)
 
 - **Extension surface 2.1**: `find_memory` and `edit_memory` replace the grouped `noonien_find`/`noonien_edit` names (structural actions: `update_entities`, `update_relations`, `set_observations`, `merge_entities`, `attach_blob`, `delete_blob`), `decide_memory` replaces `noonien_decide` as a standalone conflict tool without an action selector, and `import_graph`, `export_graph` and `validate_memory` add bulk graph transfer and validation; all tool descriptions use the current listed surface and snapshot-mode wording, with concise structured text and `import_graph` annotations matching its snapshot-reconciliation semantics; deprecated grouped names (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 names (including legacy-only `update_observations` and `resolve_conflict`) remain callable and unlisted, while the nine official tools stay exact.
 - **Standalone client package retired**: the optional `@sequico/noonien-htclient` package is removed from the repository, build, Docker image, release workflow and documentation in 2.1; it is deprecated on npm and client access uses any MCP client over stdio or Streamable HTTP.

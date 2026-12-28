@@ -85,6 +85,11 @@ const pkg = readJson("package.json")
 const server = readJson("server.json")
 const mcpb = readJson("mcpb/manifest.json")
 
+ensure(
+  publication.description.length <= 100,
+  "docs/publication.json description exceeds the MCP Registry 100-character limit",
+)
+
 if (sync) {
   pkg.description = publication.description
   pkg.keywords = publication.keywords
@@ -106,6 +111,10 @@ if (sync) {
   ensure(
     readme.includes(`**${publication.tagline}**`),
     "README.md tagline is stale; update README.md and docs/publication.json",
+  )
+  ensure(
+    readme.includes("## Why the name `noonien`?"),
+    "README.md must keep the permanent Why the name noonien? section",
   )
   ensure(
     pkg.description === publication.description,

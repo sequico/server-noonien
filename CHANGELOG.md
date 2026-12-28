@@ -8,6 +8,10 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
+## Unreleased
+
+- **Public metadata**: restored the permanent README name-history section and shortened the shared public description to the MCP Registry 100-character limit; `docs:check` enforces both from `docs/publication.json` and `README.md`.
+
 ## 2.1.2 (2026-12-28)
 
 - **Public documentation**: refreshed the README badge row and rewrote the public guides and references for snapshot accuracy, concise technical prose, corrected protocol/configuration/tool contracts, removed internal planning notes and fan lore, and made README links npm-safe. The release workflow now verifies the packed README and synchronized npm, MCP Registry and MCPB metadata from `docs/publication.json`; `npm run docs:sync` updates those metadata fields and `npm run docs:check` validates the snapshot.

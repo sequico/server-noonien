@@ -63,6 +63,9 @@ All repository content — code, identifiers, comments, docs and commit messages
 - **Docs** — `README.md`/`docs/plan.md` describe the current state only: no history, no changelog.
   `docs/wayforward/` holds what is forward-looking (`v3.md`), and the report in `docs/` is frozen at
   the release it pins.
+- **README name history is permanent** — the ``## Why the name `noonien`?`` section in `README.md`
+  (naming homage, Data/Lore, episode note, references and fan-homage disclaimer) is protected
+  published content: never remove it, shorten it or rewrite it.
 - Use the latest online documentation for libraries instead of relying on memory.
 
 ## Commands

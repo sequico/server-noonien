@@ -3,7 +3,7 @@
   "name": "server-noonien",
   "display_name": "server-noonien",
   "icon": "icon.png",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "description": "Shared agent memory with safe transactions: serverless, conflict-free MCP knowledge graph.",
   "long_description": "A drop-in replacement for the official @modelcontextprotocol/server-memory knowledge graph: the same nine official tools, entities, observations and relations, built multi-machine by design. Each node writes its own append-only shard and the graph converges through a shared folder, an S3-compatible bucket, or the bundled nooniend peer-to-peer daemon, with no central server and no merge conflicts. Scopes and quotas, content-addressed attachments, history and provenance, ranked retrieval, transactional writes, verified deletion, secure Streamable HTTP, and one versioned JSON settings file round out the memory. Node.js 24+; MPL-2.0.",
   "author": {

@@ -5,38 +5,32 @@ migration guide.
 
 ## At a glance
 
-1. Upgrade Node to **24 or later** (`engines.node >= 24`; development and CI
-   baseline Node 26).
-2. Update the npm package (`npm install -g server-noonien@latest`), keeping the
-   same `NOONIEN_DIR` and `NOONIEN_NODE_ID`, and **stop the running MCP server and
-   `nooniend` before the first v2 invocation**. Existing v1 config/environment
-   settings migrate automatically into the versioned v2 JSON file (`version: 2`,
-   mode `0600`) on the first v2 invocation; an existing v1 config file is backed
-   up as `config.json.v1.bak`, while an environment-only migration has no config
-   backup. The automatic migration runs before **every** non-help/version CLI
-   command — including `noonien upgrade --check`, `doctor` and `status` — and on
-   v2 service starts, so the first v2 command can write or back up `config.json`
-   even though `--check` takes no store lock. Afterwards v1 setting environment
-   variables are ignored and reported by `status`/`doctor`.
-3. Run `noonien upgrade --check`, then `noonien upgrade`, then start the MCP
-   server (and `nooniend`) again — the default scope stays at the store root and
-   **no shard move is needed**. `noonien upgrade` takes the exclusive store lock
-   and refuses while a server or daemon holds the shared lock. If you choose to
-   run `--check` while a server is live, remember that the first v2 invocation
-   may still migrate and rewrite `config.json`.
-4. Keep using the nine drop-in tools unchanged. Move new code to the extension tools
-   (`find_memory`, `edit_memory`, `decide_memory`, `import_graph`, `export_graph` and
-   `validate_memory`); the surviving flat 1.x extension names and the pre-grouping 2.0
-   `attach_blob` alias remain callable as deprecated aliases (the removed 1.x additions are
-   noted below).
-5. Mixed v1/v2 meshes keep converging default-scope graph content; v2 metadata
-   is replicated among v2 peers and preserved in snapshots, while metadata a v1
-   relay drops is not automatically re-pulled. Non-default scopes and sealed
-   shared `file`/`s3` areas require v2 on both sides.
+- **Node.js 24 or later** is required (`engines.node >= 24`).
+- **Upgrade:** stop the MCP server and `nooniend`, update the package, and follow the
+  [upgrade procedure](#upgrade-procedure). The default scope stays at the store root, so no shard
+  move is needed.
+- **Tools:** the nine drop-in tools keep their names, official inputs, outputs and messages. New
+  code uses the listed extension tools (`find_memory`, `edit_memory`, `decide_memory`,
+  `import_graph`, `export_graph` and `validate_memory`); surviving flat 1.x extension names and the
+  pre-grouping 2.0 `attach_blob` alias remain callable as deprecated aliases (see
+  [Extension tools](#extension-tools-legacy-aliases-and-listed-tools)).
+- **Mixed meshes:** default-scope graph content keeps converging between v1 and v2. v2 metadata
+  replicates among v2 peers and is preserved in snapshots, while metadata dropped by a v1 relay is
+  not automatically re-pulled. Non-default scopes and sealed shared `file`/`s3` areas require v2 on
+  both sides.
+
+## Upgrade procedure
+
+1. Export the v1 deployment's setting environment variables (at least `NOONIEN_DIR` and
+   `NOONIEN_NODE_ID`) and **stop the MCP server and `nooniend` before the first v2 invocation**.
+2. Update the package: `npm install -g server-noonien@latest`.
+3. Run `noonien upgrade --check`, then `noonien upgrade`, then `noonien doctor`. `noonien upgrade`
+   takes the exclusive store lock on `file` and refuses while a server or daemon holds the shared
+   lock. When a non-default `scope` is configured, it creates the `scopes/` container.
+4. Start the MCP server and `nooniend` again.
 
 ```sh
-# Stop the MCP server and nooniend before the first v2 invocation. The first
-# v2 command (even upgrade --check) migrates settings and may write config.json.
+# Stop the MCP server and nooniend before the first v2 invocation.
 export NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1
 npm install -g server-noonien@latest
 noonien upgrade --check
@@ -45,64 +39,46 @@ noonien doctor
 # start the MCP server (and nooniend) again
 ```
 
-## Step by step
+**Settings migration.** On the first v2 invocation, v1 config file and environment settings migrate
+automatically into the versioned v2 JSON file (`version: 2`, mode `0600`). An existing v1 config
+file is backed up as `config.json.v1.bak`; an environment-only migration has no config backup. The
+migration runs before every non-help/version CLI command, including `noonien upgrade --check`,
+`doctor` and `status`, and on v2 service starts, so the first v2 command can write or back up
+`config.json` even though `--check` takes no store lock. If you run `--check` while a server is live,
+accept that possible `config.json` rewrite. Afterwards v1 setting environment variables are ignored
+and reported by `status`/`doctor`.
 
-1. **Node 24 or later** is accepted (`engines.node >= 24`); Sequi Company develops and runs CI
-   on the Node 26 baseline. Node 24 works too; upgrade only if you are below 24.
-2. **Your store needs no shard move.** Stop the MCP server and `nooniend` before the first v2
-   invocation, after updating the package and exporting the v1 deployment's setting environment
-   variables (at least `NOONIEN_DIR` and `NOONIEN_NODE_ID`). The automatic settings migration runs
-   before every non-help/version CLI command (including `noonien upgrade --check`, `doctor` and
-   `status`) and on service startup, so that first command may write or back up `config.json`;
-   `upgrade --check` itself takes no store lock and can validate a live store if you accept that
-   possible config rewrite. The default scope still lives at the store root; run `noonien upgrade
-   --check` to validate the layout, then `noonien upgrade` (which takes the exclusive store lock
-   and refuses while a live server or daemon holds the shared lock) to create the `scopes/`
-   container when you use a non-default `scope` setting, and start the MCP server and `nooniend`
-   again afterwards.
-3. **Mixed v1/v2 meshes keep working.** Default-scope shards, operations and routes are unchanged;
-   v1 peers ignore the new metadata operations and continue converging graph content. Metadata
-   (`observation.annotate`, `observation.confirm`, `entity.alias`, purge markers) is replicated
-   normally between v2 peers and preserved by snapshots, though a v1 relay may drop it until
-   upgraded; that loss is not detected automatically. Non-default scopes need the `scopes`
-   capability and are refused for v1 peers. A sealed shared `file`/`s3` area requires every writer
-   on that area to be v2; sealing a node-local store behind `nooniend` keeps mixed meshes
-   compatible.
-4. **The nine tools align with upstream `@modelcontextprotocol/server-memory@2.2.4`.** The
-   behavioural alignments are: `create_entities` deduplicates repeated observations inside one
-   created entity and reports skipped names; `add_observations` collapses duplicates within one
-   request and skips content already present; `create_relations` returns skipped relations plus the
-   official notice; deleting an observation is content-level and removes every occurrence. The nine
-   tools keep their names, official inputs, outputs and messages; additive optional inputs
-   (`limit`/`offset`/`entityTypes`/`observationLimit`/`entityType` on the official reads) do not
-   break drop-in compatibility.
-5. **New opt-in features are configured in different places**:
-   - **Streamable HTTP** is the `server-noonien --transport streamable-http` CLI flag (HTTP policy
-     lives in the `http.*` settings); it is not a settings-file field.
-   - **Settings-file fields in `config.json`**: tool profiles (`profile`, `tools`), encryption at
-     rest (`keyFile` or `keyring:<name>`, with optional `keyring` entries) and active retention
-     (`retention: "enforce"`).
-   - **Quotas** live per scope in `config/quotas.json` under the scope directory, not in
-     `config.json` (see [Operations](operations.md#quotas)).
-   - **Client access** uses any MCP client over stdio or Streamable HTTP; the former
-     `@sequico/noonien-htclient` package is retired in 2.1 and deprecated on npm.
+## Drop-in tools
 
-The v1 environment names in this guide are migration inputs only before `config.json` exists.
-Nothing becomes mandatory for a basic drop-in setup; see
-[Configuration](configuration.md#configuration-file), [Legacy environment reference](configuration-env.md)
-and [Scopes](scopes.md).
+The nine tools align with upstream `@modelcontextprotocol/server-memory@2.2.4`. The behavioural
+alignments are: `create_entities` deduplicates repeated observations inside one created entity and
+reports skipped names; `add_observations` collapses duplicates within one request and skips content
+already present; `create_relations` returns skipped relations plus the official notice; deleting an
+observation is content-level and removes every occurrence. The nine tools keep their names,
+official inputs, outputs and messages; additive optional inputs (`limit`/`offset`/`entityTypes`/
+`observationLimit`/`entityType` on the official reads) do not break drop-in compatibility.
 
-## Extension tools: 1.x/2.0 aliases → 2.1 listed tools
+## New features and where they are configured
 
-The nine drop-in tools are untouched. The 2.1 extension surface lists grouped `find_memory` and
-`edit_memory` (both with a required `action` field), standalone `decide_memory`, `import_graph`,
-`export_graph` and `validate_memory`. The surviving 1.x flat names stay **callable** as deprecated
-aliases (never listed in `tools/list`) and return their legacy result shape, so an existing 1.x
-client that calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name is also
-accepted as a deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use the
-listed form:
+- **Streamable HTTP** is the `server-noonien --transport streamable-http` CLI flag (HTTP policy lives
+  in the `http.*` settings); it is not a settings-file field.
+- **Settings fields**: tool profiles (`profile`, `tools`), encryption at rest (`keyFile` or
+  `keyring:<name>`, with optional `keyring` entries) and active retention (`retention: "enforce"`).
+- **Quotas** live per scope in `config/quotas.json` under the scope directory, not in the settings
+  file (see [Operations](operations.md#quotas)).
+- **Client access** uses any MCP client over stdio or Streamable HTTP (see [Clients](clients.md)).
 
-| Old flat alias        | 2.1 listed tool (legacy route)                           |
+## Extension tools: legacy aliases and listed tools
+
+The nine drop-in tools are untouched. The current 2.x extension surface lists grouped `find_memory`
+and `edit_memory` (both with a required `action` field), standalone `decide_memory`,
+`import_graph`, `export_graph` and `validate_memory`. The surviving 1.x flat names stay **callable**
+as deprecated aliases (never listed in `tools/list`) and return their legacy result shape, so an
+existing 1.x client that calls them keeps working unchanged. The pre-grouping 2.0 `attach_blob` name
+is also accepted as a deprecated alias (it is a 2.0 action, not a 1.x tool). New clients should use
+the listed form:
+
+| Old flat alias        | Listed tool (legacy route)                               |
 | --------------------- | -------------------------------------------------------- |
 | `find_nodes`          | `find_memory` action `find_nodes`                        |
 | `expand_nodes`        | `find_memory` action `expand_nodes`                      |
@@ -117,22 +93,22 @@ listed form:
 | `resolve_conflict`    | `decide_memory` direct (legacy route `noonien_decide`)   |
 | `attach_blob` (2.0)   | `edit_memory` action `attach_blob`                       |
 
-The grouped names `noonien_find`, `noonien_edit` and `noonien_decide` remain callable as
-deprecated unlisted aliases; `decide_memory` is standalone and takes `elements` directly without an
-action selector. `update_observations` stays available only through the deprecated legacy
-grouped/flat names; `update_relations` is the listed `edit_memory` action (its flat alias remains
-callable but deprecated). New code uses `delete_*` + `create_*`/`add_observations`, or
-`edit_memory` structural actions including `update_relations` and `delete_blob`.
+The grouped names `noonien_find`, `noonien_edit` and `noonien_decide` remain callable as deprecated
+unlisted aliases; `decide_memory` is standalone and takes `elements` directly without an action
+selector. `update_observations` stays available only through the deprecated legacy grouped/flat
+names; `update_relations` is the listed `edit_memory` action (its flat alias remains callable but
+deprecated). New code uses `delete_*` + `create_*`/`add_observations`, or `edit_memory` structural
+actions including `update_relations` and `delete_blob`.
 
-The extension tools classify as: `find_memory`, `export_graph` and `validate_memory` are read,
-while `edit_memory`, `decide_memory` and `import_graph` are write. `tools` (and `--tools`) accepts a
+The extension tools classify as: `find_memory`, `export_graph` and `validate_memory` are read, while
+`edit_memory`, `decide_memory` and `import_graph` are write. `tools` (and `--tools`) accepts a
 deprecated name and resolves it to its listed tool.
 
 ## Removed from 1.x
 
-- **`find_duplicates`** is no longer an action or a deprecated alias. Use `find_nodes` or
-  `open_nodes` to inspect candidates and `edit_memory` action `merge_entities` (with `dryRun`
-  first) to merge a pair. The duplicate-pair count is gone from `memory://health` and metrics.
+- **`find_duplicates`** is no longer an action or a deprecated alias. Use `find_nodes` or `open_nodes`
+  to inspect candidates and `edit_memory` action `merge_entities` (with `dryRun` first) to merge a
+  pair. The duplicate-pair count is gone from `memory://health` and metrics.
 - **`noonien merge`** is removed. Use `noonien stats --json` for the merged counts and the MCP
   `read_graph` or `read_history` tools for the graph and operation view.
 - **`noonien query <text>`** is removed. Use the MCP `search_nodes` tool or `find_memory` action
@@ -142,6 +118,8 @@ deprecated name and resolves it to its listed tool.
 - **`noonien blob put`** is removed. Attachments are created through the MCP tool `edit_memory`
   action `attach_blob` (base64 data or the hash of an existing blob) and removed with action
   `delete_blob`; `noonien blob get|list|gc` remain.
+- **`@sequico/noonien-htclient`** is retired and deprecated on npm. Use any MCP client over stdio or
+  Streamable HTTP (see [Clients](clients.md)).
 - The full list of focused-surface removals (non-core auth/plugins, OTel traces, local viewer,
   webhooks, prompts, embedding provider extension, `POST /blobs`, `POST /admin/profile` and removed
   resources) is recorded in the [CHANGELOG](../CHANGELOG.md).
@@ -184,9 +162,5 @@ automatically. Recovery differs by author:
 
 ## Upgrading the CLI and MCP client
 
-Follow the ordered procedure above: stop the MCP server and `nooniend` before the first v2
-invocation, update the installed package, run `noonien upgrade --check` and `noonien upgrade`, then
-start both again, keeping the same `NOONIEN_DIR` and `NOONIEN_NODE_ID` until the first v2 start
-migrates them (the first `noonien` command, including `--check`, may already migrate and write
-`config.json`). The existing client configuration keeps working; the snippets in
-[`clients.md`](clients.md) show the current forms.
+Follow the [upgrade procedure](#upgrade-procedure). The existing client configuration keeps
+working; the snippets in [`clients.md`](clients.md) show the current forms.

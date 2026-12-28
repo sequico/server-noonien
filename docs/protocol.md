@@ -1,10 +1,9 @@
 # The `nooniend` wire protocol
 
-Normative description of the protocol the `nooniend` daemon speaks over the network, as implemented
-in `src/gossip/`. It is the technical reference for interoperability, for reviewing the replication
-design, and for the port and discovery model of the service (see [Port](#port)). The CRDT fold is
-described in [Concepts](concepts.md), scope deployment and certificate grants in
-[Scopes](scopes.md), and daemon configuration in
+Normative description of the protocol the `nooniend` daemon speaks over the network. It is the
+technical reference for interoperability and for the port and discovery model of the service (see
+[Port](#port)). The CRDT fold is described in [Concepts](concepts.md), scope deployment and
+certificate grants in [Scopes](scopes.md), and daemon configuration in
 [`configuration.md`](configuration.md#daemon); configuration is not repeated here.
 
 ## At a glance
@@ -12,7 +11,7 @@ described in [Concepts](concepts.md), scope deployment and certificate grants in
 | Concern                 | Protocol choice                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Transport               | HTTP/1.1 over TCP, optional TLS with client certificates (mTLS, on by default when TLS is configured)                                                                                                                                                                                                                                                                                                                                                                              |
-| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); every peer must use the same port                                                                                                                                                                                                                                                                                                                                                                                              |
+| Default port            | `49778` (`daemon.listen`, default `0.0.0.0:49778`); a portless seed uses the dialer's configured port, so set the same port unless a seed or SRV record names another                                                                                                                                                                                                                                                                                                              |
 | Identity                | Node id (unique per machine), advertised `host:port`, integer version; header `x-noonien-node` + TLS certificate CN                                                                                                                                                                                                                                                                                                                                                                |
 | Discovery               | Static seeds (`daemon.peers`), DNS SRV (`_nooniend._tcp`), Tailscale (`daemon.tailscale`); a `node@host:port` static seed joins directly on the first discovery only, while DNS SRV, Tailscale and bare candidates must answer `GET /info` first                                                                                                                                                                                                                                   |
 | Data model              | Append-only operation log as NDJSON; idempotent, commutative, convergent fold                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -45,8 +44,9 @@ completeness.
 
 ## Transport
 
-- **TCP.** The daemon binds a single, configurable TCP port (`daemon.listen`; see
-  [`configuration.md`](configuration.md#daemon)).
+- **TCP.** The daemon binds a configurable peer-facing TCP port (`daemon.listen`; see
+  [`configuration.md`](configuration.md#daemon)), plus an optional loopback-only listener for the
+  local `/sync` view (see [Local `/sync` listener](#local-sync-listener)).
 - **HTTP/1.1.** Requests and responses use the Node.js `http`/`https` stack; a client uses one request
   per message (no persistent application session, no WebSocket, no multiplexing).
 - **Optional TLS.** When a certificate and key are configured the service speaks **HTTPS**; with
@@ -94,33 +94,36 @@ All routes are read-only except the operations push. Responses are `application/
 `application/x-ndjson` (one operation per line). A `POST /shards/{node}/ops` request body is NDJSON
 and its response is JSON `{"appended","maxSeq"}`.
 
-| Method | Path                         | Response                                                                                                                                                                                                                     |
-| ------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`  | `/health`                    | Liveness: `{"status":"ok"}`.                                                                                                                                                                                                 |
-| `GET`  | `/info`                      | This node's entry (`node`, `address`, `version`, optional `capabilities`/`scopes`), the protocol revision (`protocol`), the advertised `capabilities`, served `scopes` and responder clock `now` milliseconds.               |
-| `GET`  | `/sync`                      | Replication view for one scope: per-peer health, last exchange, clock skew, per-shard acknowledged/local/lag sequences, stable watermark and blockers. Also served on the local loopback listener (see below).               |
-| `GET`  | `/peers`                     | The peer set with live health, the local node included: `{"peers":[{"node","address","version","capabilities?","scopes?","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                           |
-| `GET`  | `/membership`                | The peer set without health, the local node included — the payload nodes gossip: `{"peers":[{"node","address","version","capabilities?","scopes?"}]}`.                                                                       |
-| `GET`  | `/status`                    | Summary: `{"node","version","protocol","uptimeSec","shards","peers":{"total","alive","suspect","dead"}}` (peer counts exclude the local node).                                                                               |
-| `GET`  | `/graph`                     | The whole knowledge graph folded from the replicas on disk through the purge view: `{"entities","relations"}`. Above 50 000 operations it answers `413` and asks for the shards, which serve the same data a page at a time. |
-| `GET`  | `/shards`                    | Per-shard summaries: `{"shards":[{"node","count","maxSeq","generation"}]}`.                                                                                                                                                  |
-| `GET`  | `/shards/digest`             | The shard digest: `{"root","buckets":[{"index","hash","count"}]}`. With `?buckets=1,3,5`, just those buckets' summaries as `{"shards":[…]}`.                                                                                 |
-| `GET`  | `/shards/coverage`           | Per-shard coverage: `{"shards":[{"node","generation","maxSeq","sequenceCount","coverageDigest","contentDigest","ranges"}]}`.                                                                                                 |
-| `GET`  | `/shards/{node}/snapshot`    | Gzip-compressed `application/x-ndjson` exact shard sequence at `(generation, maxSeq)` with checksum/length headers and `Range` byte-offset resume; filtered by scope grant and purge view.                                   |
-| `GET`  | `/shards/{node}/ops?after=N` | The operations of `{node}` after sequence `N`, as `application/x-ndjson` (see below).                                                                                                                                        |
-| `POST` | `/shards/{node}/ops`         | Append operations to `{node}`'s replica (NDJSON request body); answers JSON `{"appended","maxSeq"}`. Accepts only operations authored by `{node}`.                                                                           |
-| `HEAD` | `/blobs/{hash}`              | Blob metadata: `content-type`, `content-length` and `x-noonien-sha256`; `404` when absent.                                                                                                                                   |
-| `GET`  | `/blobs/{hash}`              | Blob bytes with `x-noonien-sha256`; supports single-range `Range` (partial `206`, unsatisfiable `416`).                                                                                                                      |
-| `GET`  | `/metrics`                   | Prometheus metrics (`text/plain; version=0.0.4`).                                                                                                                                                                            |
-| `GET`  | `/watermark`                 | Per-shard stable high-water mark across the contactable peers: `{"<node>": <seq>, …}`.                                                                                                                                       |
+| Method | Path                         | Response                                                                                                                                                                                                                                 |
+| ------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/health`                    | Liveness: `{"status":"ok"}`.                                                                                                                                                                                                             |
+| `GET`  | `/info`                      | Node identity and protocol revision: `node`, `address`, `version`, `protocol`, `capabilities`, `scopes` and responder clock `now` in milliseconds. Current daemons always include `capabilities` and `scopes`; a v1 peer omits `scopes`. |
+| `GET`  | `/sync`                      | Replication view for one scope: per-peer health, last exchange, clock skew, per-shard acknowledged/local/lag sequences, stable watermark and blockers. Also served on the local loopback listener (see below).                           |
+| `GET`  | `/peers`                     | The peer set with live health, the local node included: `{"peers":[{"node","address","version","capabilities?","scopes?","health"}]}`, `health` one of `alive`, `suspect`, `dead`.                                                       |
+| `GET`  | `/membership`                | The peer set without health, the local node included — the payload nodes gossip: `{"peers":[{"node","address","version","capabilities?","scopes?"}]}`.                                                                                   |
+| `GET`  | `/status`                    | Summary: `{"node","version","protocol","uptimeSec","shards","peers":{"total","alive","suspect","dead"}}` (peer counts exclude the local node).                                                                                           |
+| `GET`  | `/graph`                     | The whole knowledge graph folded from the replicas on disk through the purge view: `{"entities","relations"}`. Above 50 000 operations it answers `413` and asks for the shards, which serve the same data a page at a time.             |
+| `GET`  | `/shards`                    | Per-shard summaries: `{"shards":[{"node","count","maxSeq","generation"}]}`.                                                                                                                                                              |
+| `GET`  | `/shards/digest`             | The shard digest: `{"root","buckets":[{"index","hash","count"}]}`. With `?buckets=1,3,5`, just those buckets' summaries as `{"shards":[…]}`.                                                                                             |
+| `GET`  | `/shards/coverage`           | Per-shard coverage: `{"shards":[{"node","generation","maxSeq","sequenceCount","coverageDigest","contentDigest","ranges"}]}`.                                                                                                             |
+| `GET`  | `/shards/{node}/snapshot`    | Gzip-compressed `application/x-ndjson` exact shard sequence at `(generation, maxSeq)` with checksum/length headers and `Range` byte-offset resume; filtered by scope grant and purge view.                                               |
+| `GET`  | `/shards/{node}/ops?after=N` | The operations of `{node}` after sequence `N`, as `application/x-ndjson` (see below).                                                                                                                                                    |
+| `POST` | `/shards/{node}/ops`         | Append operations to `{node}`'s replica (NDJSON request body); answers JSON `{"appended","maxSeq"}`. Accepts only operations authored by `{node}`.                                                                                       |
+| `HEAD` | `/blobs/{hash}`              | Blob metadata: `content-type`, `content-length` and `x-noonien-sha256`; `404` when absent.                                                                                                                                               |
+| `GET`  | `/blobs/{hash}`              | Blob bytes with `x-noonien-sha256`; supports single-range `Range` (partial `206`, unsatisfiable `416`).                                                                                                                                  |
+| `GET`  | `/metrics`                   | Prometheus metrics (`text/plain; version=0.0.4`).                                                                                                                                                                                        |
+| `GET`  | `/watermark`                 | Per-shard stable high-water mark across the contactable peers: `{"<node>": <seq>, …}`.                                                                                                                                                   |
 
 Snapshot responses carry a versioned content-addressed manifest in the
 `x-noonien-snapshot-format` (`noonien-shard-snapshot`), `x-noonien-snapshot-version` (`1`) and
-`x-noonien-snapshot-address` (the compressed body's SHA-256 content address) headers beside the
-node, generation, max sequence, length and digest headers. The same single-range parser serves blob
-and snapshot `Range` headers: one explicit or suffix range, with an end past the body clipped; a
-multi-range or unsupported syntax answers `416` `unsupported range`, and an unsatisfiable range
-answers `416` `range not satisfiable` with `content-range: bytes */<length>`.
+`x-noonien-snapshot-address` (the compressed body's SHA-256 content address) headers beside
+`x-noonien-node`, `x-noonien-generation`, `x-noonien-max-seq`, `x-noonien-length`,
+`x-noonien-sha256` and `x-noonien-compressed-sha256`. A peer that predates the manifest headers is
+still accepted after the body checks. The same single-range parser serves blob and snapshot `Range`
+headers: one explicit or suffix range, with an end past the body clipped; a multi-range or
+unsupported syntax answers `416` `unsupported range`, and an unsatisfiable range answers `416`
+`range not satisfiable` with `content-range: bytes */<length>`. Resumed `206` snapshot responses
+are checked against the partial range and headers before use.
 
 Error statuses are part of the wire contract:
 
@@ -187,8 +190,9 @@ Operation types:
 The total order used to fold (last-writer-wins) is `(hlc, node, seq)`. A missing `hlc` uses
 `legacyHlc(ts)`: the physical milliseconds of `ts` (from `Date.parse`, or `0` if unparseable or
 negative) padded to 15 digits, followed by `:000000` (the same legacy stamp described in
-[Concepts](concepts.md#hybrid-logical-clock-hlc)). Only the six graph operations and their
-tombstones change graph elements; the metadata operation types are folded into side maps
+[Concepts](concepts.md#hybrid-logical-clock-hlc)). Only the six graph operation types (the add and
+delete operations for entities, observations and relations) change graph elements; the metadata
+operation types are folded into side maps
 (element-scoped, scope-scoped or durable purge markers) and never count as elements. They are
 additive and ignorable: a v1 peer skips an unknown metadata type and strips the optional additive
 envelope fields (`actor`, `session`, `tx`, `idempotency`), while v2 peers replicate the metadata
@@ -198,10 +202,11 @@ does not trigger an automatic re-pull when a v1 relay drops metadata or strips e
 
 A `GET /shards/{node}/ops?after=N` response streams **all** matching operations **in sequence order**;
 the cursor `after` is exclusive and defaults to `-1`. The server has no page-limit parameter: it
-streams the whole matching set, and the client enforces its 64 MiB response cap (`OPS_PAGE_BYTES`),
-cuts the page back to the last complete line and resumes with `after=<last complete op seq>` until
-the shard ends. A truncated page that carried no complete operation is an error (`operation larger
-than the page budget`) rather than a silent partial pull.
+streams the whole matching set, and the client enforces its 64 MiB response cap, cuts the page back
+to the last complete line and resumes with `after=<last complete op seq>` until the shard ends. A
+truncated page that carried no complete operation is an error (`operation larger than the page
+budget`) rather than a silent partial pull. Pushed bodies must be clean NDJSON for the named shard:
+malformed or invalid lines and torn tails are refused with `400` and write nothing.
 
 ## Synchronisation
 
@@ -233,31 +238,22 @@ than the page budget`) rather than a silent partial pull.
   `now` (responder wall-clock milliseconds) for clock offset sampling. Every route except `/info`
   accepts the optional `scope` query parameter; malformed values are `400`, ungranted or unserved
   scopes `403`, each naming the scope (see [Scopes](scopes.md)). `GET /sync` is served on the peer
-  listener like the other routes, and the daemon additionally opens a loopback-only `/sync`
-  listener that never binds beyond loopback:
-  - **Local `/sync` listener.** Enabled by default (`daemon.local.status`, default `true`), bound to
-    `daemon.local.listen` (default `127.0.0.1:0`). Only `GET /sync` exists: an unknown path answers
-    `404`, any other method on `/sync` answers `405`, and the caller must send the per-start token
-    in the `x-noonien-local-token` header (a query-string token is not accepted); a missing or wrong
-    token answers `403`. An optional `?scope=` must be served by the daemon, otherwise `403`. The
-    per-start `url`, `token`, `pid`, `startedAt` and `scopes` live in a runtime file outside the
-    store (`0700` directory, `0600` file, removed on close): `daemon.local.stateFile` if set, else
-    `<daemon.local.stateDir | $XDG_RUNTIME_DIR/noonien | ~/.local/state/noonien>/<store-id>/daemon.json`,
-    where `<store-id>` is the first 16 hex characters of the SHA-256 of the canonical store identity
-    (`file:<absolute dir>`, `s3:<endpoint>:<bucket>:<prefix>` or `memory`). See
-    [`configuration.md`](configuration.md#daemon) and
-    [Operations](operations.md#mesh-health).
+  listener like the other routes.
 
-  Snapshot responses carry the manifest headers `x-noonien-snapshot-format`
-  (`noonien-shard-snapshot`), `x-noonien-snapshot-version` (`1`) and
-  `x-noonien-snapshot-address` (the compressed body's SHA-256 content address), beside
-  `x-noonien-node`, `x-noonien-generation`, `x-noonien-max-seq`, `x-noonien-length`,
-  `x-noonien-sha256` and `x-noonien-compressed-sha256`; a peer without the manifest headers is still
-  accepted after the body checks. Snapshot and blob `GET` support a single `Range` (including suffix
-  ranges and a clipped end past the body, with `416` on unsupported/multi-range or unsatisfiable
-  ranges) and return `x-noonien-sha256`. Pushed bodies must be clean NDJSON for the named shard:
-  malformed/invalid lines or torn tails are refused with `400` and write nothing, and resumed `206`
-  snapshot responses are checked against the partial range and headers before they are used.
+## Local `/sync` listener
+
+The daemon also opens a loopback-only `/sync` listener that never binds beyond loopback. It is
+enabled by default (`daemon.local.status`, default `true`) and bound to `daemon.local.listen`
+(default `127.0.0.1:0`). Only `GET /sync` exists: an unknown path answers `404`, any other method on
+`/sync` answers `405`, and the caller must send the per-start token in the
+`x-noonien-local-token` header (a query-string token is not accepted); a missing or wrong token
+answers `403`. An optional `?scope=` must be served by the daemon, otherwise `403`. The per-start
+`url`, `token`, `pid`, `startedAt` and `scopes` live in a runtime file outside the store (`0700`
+directory, `0600` file, removed on close): `daemon.local.stateFile` if set, else
+`<daemon.local.stateDir | $XDG_RUNTIME_DIR/noonien | ~/.local/state/noonien>/<store-id>/daemon.json`,
+where `<store-id>` is the first 16 hex characters of the SHA-256 of the canonical store identity
+(`file:<absolute dir>`, `s3:<endpoint>:<bucket>:<prefix>` or `memory`). See
+[`configuration.md`](configuration.md#daemon) and [Operations](operations.md#mesh-health).
 
 ## Limits
 
@@ -312,10 +308,9 @@ and a named error, including connections above the concurrency cap.
 
 ## Port
 
-The service listens on **49778**, a number selected by us from the dynamic range (49152-65535).
-Nothing assigns it and nothing has to: the expected deployment is a private network — Tailscale,
-or another VPN, with the port reachable only over it — where every peer is configured with the
-port instead of looking it up, so a number reserved by an authority buys nothing. The number is
-part of the mesh configuration, not of the service: a seed that names no port takes the
-**dialer's** configured `daemon.listen` port (a DNS SRV record names one, with the configured port
-as fallback), so the same number must be set on every node.
+The default port is **49778**. The expected deployment is a private network (Tailscale or another
+VPN) where the port is reachable only over it and every peer is configured with the port instead of
+looking it up. The port is part of the mesh configuration: a static seed that names no port takes
+the **dialer's** configured `daemon.listen` port, while a DNS SRV record supplies its own port with
+the configured port as fallback, and an explicit `node@host:port` seed can name a different port.
+Configure the same port on every node unless a seed or SRV record names another.

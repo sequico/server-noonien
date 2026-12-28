@@ -1,7 +1,7 @@
 {
   "name": "server-noonien",
   "version": "2.1.1",
-  "description": "Shared agent memory with safe transactions: a serverless, conflict-free drop-in for the MCP memory knowledge graph across your machines, with scopes, attachments, history and provenance, better retrieval, transactional writes, verified deletion, stronger security and one JSON settings file.",
+  "description": "Shared agent memory with safe transactions: a serverless, conflict-free MCP knowledge graph that converges across machines.",
   "mcpName": "io.github.sequico/server-noonien",
   "license": "MPL-2.0",
   "type": "module",
@@ -25,7 +25,8 @@
     "crdt",
     "local-first",
     "agents",
-    "opencode"
+    "multi-machine",
+    "peer-to-peer"
   ],
   "author": "Sequi Company (https://sequi.company)",
   "funding": "https://github.com/sponsors/sequico",
@@ -55,7 +56,8 @@
     "bench": "node --expose-gc scripts/bench.mjs",
     "fuzz": "node scripts/fuzz.mjs",
     "test:mesh": "node scripts/mesh-smoke.mjs",
-    "docs:check": "node scripts/docs-check.mjs",
+    "docs:check": "node scripts/docs-check.mjs && node scripts/public-docs.mjs --check",
+    "docs:sync": "node scripts/public-docs.mjs --sync",
     "release:check": "node scripts/release-check.mjs",
     "mcpb": "node scripts/mcpb.mjs",
     "prepack": "npm run build",

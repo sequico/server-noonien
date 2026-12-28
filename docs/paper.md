@@ -17,7 +17,7 @@
 > © 2026 Sequi Company. This document is licensed under the [Creative Commons Attribution 4.0
 > International License (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/); the full text is
 > in [`LICENSE`](LICENSE). The project's source code is under the Mozilla Public License 2.0
-> instead; see `NOTICE`.
+> instead; see [`../NOTICE`](../NOTICE).
 >
 > **Citations** are author–year in the text, so they read the same on GitHub and in the PDF; the
 > full entries are in [`references.bib`](references.bib), which pandoc turns into the reference
@@ -39,33 +39,36 @@ folder or an object store) or peer-to-peer through a companion anti-entropy daem
 server.
 
 Our contribution is **tombstone collection gated on what a peer could have known, not on a live
-barrier**. In a convergent store a deletion is a tombstone, not a removal, because dropping a
-tombstone while a concurrent add it beats — an add whose author had folded the element — still
-exists revives the deleted element. Every system we know gates collection on some *stability
-condition*: causal stability ("every replica has seen it") or a time grace — Cassandra's
+barrier**. In a convergent store a deletion is a tombstone, not a removal. Dropping a tombstone while
+a concurrent add it beats still exists revives the deleted element; the adds that matter are those
+authored by a replica that had folded the element. Every system we know gates collection on some
+*stability condition*: causal stability ("every replica has seen it") or a time grace — Cassandra's
 `gc_grace_seconds` (Apache Cassandra 2026), Kafka's `delete.retention.ms` (Apache Kafka 2026),
-`git gc` prune expiry (Git project 2026). Both fail under our deployment — a machine may be offline
-for months — the first because "every replica has seen it" is not knowable, the second because it
-either keeps tombstones forever or lets the deletion **resurrect** (the "zombie"). We gate instead
-on **what a peer could have known**: a durable per-peer **knowledge frontier** (a per-author
-high-water mark) permits collecting, *at once*, exactly the elements an away peer never folded, and
-freezes the rest — with no barrier over the past and no timer on the data. The liveness it does need
-is a *stable round over the live set*: every still-reachable peer exchanged with, and none holding
-anything this node lacks. Liveness is not fully autonomous: a peer that is both unreachable and
-unverifiable — never reached, or holding operations this node cannot read — blocks collection until
-an operator explicitly departs it, so the timer a grace-based system puts on the data is displaced
-onto that decision, not eliminated, and we say so plainly. We then make the gate's state **bounded**
-without weakening it: an expired peer's frontier is folded into one durable **retired frontier**
-(the elementwise maximum — the *comparison* the peer provided, not a snapshot of its outcome), and
-an unreadable frontier becomes a durable **blanket**. Expiry therefore changes only *where* the
-protection is stored, never *which* elements are guarded, so no **causal** resurrection is possible:
-an operation is never undone by a replica that had folded the element. Because the gate reads its
-proof from the log, the rewrite that reclaims space keeps, for every element it cannot yet clear,
-the operation a retained off-mesh peer's frontier could cover — the retention rule of §5 — and no
-revival follows from it. An evaluation on a three-node deployment exercises propagation and
-convergence, same-element races, large-scale deletion and space reclamation, and two off-line
-windows in which a peer is frozen out and later rejoins; the merge and collection invariants are
-also covered by property-based tests.
+`git gc` prune expiry (Git project 2026). Both fail under our deployment, where a machine may be
+offline for months: "every replica has seen it" is not knowable, and a time grace either keeps
+tombstones forever or lets the deletion **resurrect** (the "zombie"). We gate instead on **what a
+peer could have known**: a durable per-peer **knowledge frontier** (a per-author high-water mark)
+permits collecting, *at once*, exactly the elements an away peer never folded, and freezes the rest,
+with no barrier over the past and no timer on the data.
+
+The liveness this needs is a *stable round over the live set*: every still-reachable peer exchanged
+with, and none holding anything this node lacks. Liveness is not fully autonomous: a peer that is
+both unreachable and unverifiable (never reached, or holding operations this node cannot read)
+blocks collection until an operator explicitly departs it. The timer a grace-based system puts on
+the data is therefore displaced onto that decision, not eliminated.
+
+We then make the gate's state **bounded** without weakening it: an expired peer's frontier is folded
+into one durable **retired frontier** (the elementwise maximum: the *comparison* the peer provided,
+not a snapshot of its outcome), and an unreadable frontier becomes a durable **blanket**. Expiry
+therefore changes only *where* the protection is stored, never *which* elements are guarded, so no
+**causal** resurrection is possible: an operation is never undone by a replica that had folded the
+element. Because the gate reads its proof from the log, the rewrite that reclaims space keeps, for
+every element it cannot yet clear, the operation a retained off-mesh peer's frontier could cover
+(the retention rule of §5), and no revival follows from it.
+
+An evaluation on a three-node deployment exercises propagation and convergence, same-element races,
+large-scale deletion and space reclamation, and two off-line windows in which a peer is frozen out
+and later rejoins; the merge and collection invariants are also covered by property-based tests.
 
 **Keywords:** conflict-free replicated data types, eventual consistency, tombstone collection,
 garbage collection, knowledge graph, multi-agent memory, local-first, Model Context Protocol.
@@ -83,9 +86,9 @@ merging it.
 
 The alternatives are worse for the audience we target: a hosted memory service (data leaves the
 machines, an account is required) or a server/database (something to run and operate). The problem
-is not retrieval quality; it is that shared agent memory is a **distributed-systems** problem —
-replication, convergence, and the safe reclamation of deleted data — and it is normally solved by
-centralising the state. Recent work treats multi-agent memory as an architecture and governance
+is not retrieval quality; it is that shared agent memory is a **distributed-systems** problem
+(replication, convergence, and the safe reclamation of deleted data), normally solved by centralising
+the state. Recent work treats multi-agent memory as an architecture and governance
 problem (Yu et al. 2026; Margalit et al. 2026) and surveys the mechanism space (Du 2026), but the
 consistency and reclamation core is inherited from distributed systems, not from retrieval.
 
@@ -95,8 +98,8 @@ with:
 1.  **Per-node shards.** Each machine authors exactly one append-only shard, `<node>.jsonl`. A shard
     has a single writer by construction, so there is no file to contend on and the transport can
     never produce a conflict copy.
-2.  **A convergent fold.** The graph is a state-based CRDT (Shapiro et al. 2011) — an
-    LWW-Element-Set whose elements are decided by the total order `(HLC, node, seq)` — so merging is
+2.  **A convergent fold.** The graph is a state-based CRDT (Shapiro et al. 2011), an
+    LWW-Element-Set whose elements are decided by the total order `(HLC, node, seq)`, so merging is
     idempotent, commutative, associative and convergent: any two nodes that have seen the same
     operations hold the identical graph, in any order.
 3.  **A transport of choice.** `file`/`s3` converge through a shared area that already exists; the
@@ -110,7 +113,8 @@ clock order and the fold. §3 describes the anti-entropy engine (reconciliation,
 compaction) and its convergence argument. §4 is the contribution: barrier-free tombstone collection,
 the metadata-bounding retention policy, and the soundness argument. §5 records the
 evidence-retention rule the collection rewrite respects. §6 evaluates the system on a real
-three-node deployment and reports the test suite. §7 relates the work to prior art, §8 states the
+three-node deployment and reports the evaluation and the automated test suite. §7 relates the work
+to prior art, §8 states the
 limitations and open problems, §9 concludes. Appendix A gives the reproduction recipe.
 
 ## 2. System model and data model
@@ -153,11 +157,11 @@ read twice (or corrupted) is deduplicated by `id`, and two *different* operation
 one. `seq` is the durable per-shard high-water mark: it is recovered from the shard on restart and
 bumped by every append, including the `shard.compact` metadata, so it never regresses (§3.5).
 
-Two element-algebra details are load-bearing for collection. First, an `observation.add` carries a
+Two element-algebra details matter for collection. First, an `observation.add` carries a
 **slot**, the occurrence ordinal of its content on the entity, so duplicate contents (which the
 reference server preserves) are distinct elements and survive the fold; older operations without a
-slot read as slot `0`. Second, an `observation.delete` is **content-level** — it removes every
-occurrence of a content — so it is keyed at a reserved slot `-1`, *apart* from the per-occurrence
+slot read as slot `0`. Second, an `observation.delete` is **content-level** (it removes every
+occurrence of a content), so it is keyed at a reserved slot `-1`, *apart* from the per-occurrence
 adds; a later add at a real slot therefore cannot shadow the delete during compaction, and grouping
 by content (§2.4) is what keeps the delete attached to a surviving occurrence.
 
@@ -171,9 +175,8 @@ Ordering must survive clock skew and must let a node that has *observed* a claim
 ordered strictly after it. The order is `(hlc, node, seq)` with `hlc` a **Hybrid Logical Clock**
 (Kulkarni et al. 2014), encoded as a fixed-width, lexicographically sortable string
 `PPPPPPPPPPPPPPP:CCCCCC` (15-digit physical milliseconds, 6-digit counter) so that a plain string
-comparison is the temporal comparison. Physical milliseconds overflow the counter (one million
-stamps in the same millisecond) by bumping the physical component, as the standard algorithm
-prescribes.
+comparison is the temporal comparison. If the counter overflows (one million stamps in the same
+millisecond), the physical component is bumped, as the standard algorithm prescribes.
 
 The clock has two operations. `next()` returns a stamp strictly greater than any issued or observed
 before, advancing physical time when the wall clock moves forward and otherwise incrementing the
@@ -188,8 +191,8 @@ clock steps back (NTP, a restored snapshot, a manual `date`).
 ### 2.4 The fold
 
 A read folds every operation of every shard into a knowledge graph. The fold is a pure function of
-the operation **set** — it depends on neither the order shards are read nor the order of lines —
-which is exactly the CRDT convergence property.
+the operation **set**: it depends on neither the order shards are read nor the order of lines, which
+is exactly the CRDT convergence property.
 
 - Entities and relations are **LWW registers**: the operation with the greatest `(HLC, node, seq)`
   wins and remembers whether it makes the element present. The winner is present iff it is an
@@ -356,9 +359,9 @@ an add still exists anywhere revives the element. Collection must therefore remo
 when no replica that could re-deliver a *causally aware* competing operation — one authored after
 folding the element — is left unaccounted for. The two failure modes are symmetric: collect too
 eagerly and a returning peer that had folded the element **resurrects** deleted data; collect too
-conservatively and tombstones (and the operations they shadow) accumulate forever, and — the failure
-that actually bites — **collection stops**, because the safe-to-forget set includes exactly the
-peers that have been gone the longest.
+conservatively and tombstones (and the operations they shadow) accumulate forever and, worse,
+**collection stops**, because the safe-to-forget set includes exactly the peers that have been gone
+the longest.
 
 ### 4.2 Prior gates, and why they fail here
 
@@ -396,12 +399,12 @@ element may still have written on it, so a later, smaller report must not erase 
 
 The frontier answers the per-element question through a simple structural invariant.
 
-**Invariant 4.1 (authorship implies prior knowledge of the element's dependencies).** The operations
-do not require the same knowledge of `e`. A **tombstone** (`*.delete`) is authored only after the
-node has folded some operation on `e` — it must see the element to name it. An **add** (`*.create`,
-`*.add`) is authored after the node has folded the *identities `e` depends on* — nothing at all for
-an entity, the entity for an observation, both endpoints for a relation — and **not** necessarily
-`e` itself: a node that knows `E` can add an observation on `E` it has never seen, and a node can
+**Invariant 4.1 (authorship implies prior knowledge of the element's dependencies).** Operations on
+an element `e` do not all require the same prior knowledge. A **tombstone** (`*.delete`) is authored
+only after the node has folded some operation on `e`; it must see the element to name it. An **add**
+(`*.create`, `*.add`) requires folding only the *identities `e` depends on* (nothing for an entity,
+the entity for an observation, both endpoints for a relation), and **not** necessarily `e` itself: a
+node that knows `E` can add an observation on `E` it has never seen, and a node can
 mint a name it has never seen. Consequently a frontier that covers **no** operation of `e` rules out
 a competing *tombstone* from that peer, but not a competing *add*.
 
@@ -510,9 +513,9 @@ The sound form materialises the comparison itself. After a retention window `NOO
 Then the peer's live record is dropped and it is removed from retained membership. Retiring is
 **semantically invisible**: the per-element decisions are unchanged, because the gate asks "is *any*
 frontier covering this operation?" and the elementwise maximum is exactly the union of the peers'
-per-element decisions. What changes is only where the thresholds live. Two consequences are
-first-class: `M` covers future deletions because the comparison is kept rather than a snapshot of
-its outcome; and `M` is **permanent** (a maximum cannot be un-merged), so a node must be departed
+per-element decisions. What changes is only where the thresholds live. Two consequences follow: `M`
+covers future deletions because the comparison is kept rather than a snapshot of its outcome; and
+`M` is **permanent** (a maximum cannot be un-merged), so a node must be departed
 *before* its window expires for its contribution to be lifted.
 
 `M` cannot over-reach: only *accounted* peers are merged, so `M` $\subseteq$ `local` always holds,
@@ -575,8 +578,7 @@ that never folded the element may still mint a coincident one, a concurrent gene
 decides.
 
 The remaining source of unbounded state is the claimed-but-unreachable peers kept as blanks (no
-frontier, no knowledge); its only bound is a membership policy or a forfeiture decision (§8). We
-record this openly rather than hide it.
+frontier, no knowledge); its only bound is a membership policy or a forfeiture decision (§8).
 
 ### 4.9 The claim-not-served rule
 
@@ -697,12 +699,13 @@ read-only HTTP API (`/graph`, `/shards`, `/peers`, `/metrics`). The metrics are 
 | `bytes_sent_total` / `bytes_received_total` | wire bytes (payload + digest traffic) | `/metrics` |
 | `rounds_total` | anti-entropy rounds elapsed | `/metrics` |
 
-The suite is ten tests on release 1.0.0. The concurrent-merge tests run the daemons with
-push-on-change disabled, so a write reaches the peers only at the next periodic round and a genuine
-race is possible. The two off-line tests stop `node3`'s overlay route (an owner-operated action), so
-the writes happen while it cannot receive them. §6.3–6.6 report the ten tests (§6.4 are sanity
-checks of the fold, explicitly not evidence for the gate); §6.7 adds the time-resolved measurements,
-§6.8 summarises the suite and §6.9 states what the evaluation does and does not establish.
+The evaluation comprises ten workloads on release 1.0.0. The concurrent-merge workloads run the
+daemons with push-on-change disabled, so a write reaches the peers only at the next periodic round
+and a genuine race is possible. The two off-line workloads stop `node3`'s overlay route (an operator
+action), so the writes happen while it cannot receive them. §6.3–6.6 report the ten workloads (§6.4
+are sanity checks of the fold, explicitly not evidence for the gate); §6.7 adds the time-resolved
+measurements; §6.8 summarises the automated test suite; and §6.9 states what the evaluation does and
+does not establish.
 
 ### 6.2 Workloads
 
@@ -836,8 +839,8 @@ retains the 2000 elements of the new set that were never deleted.
 
 ### 6.7 Propagation, throughput and cost
 
-The time-resolved measurements come from two further runs on the same deployment (the suite above
-measures correctness and state, not latency). A writer emits batched tool calls; peers converge as
+The time-resolved measurements come from two further runs on the same deployment (the ten workloads
+above measure correctness and state, not latency). A writer emits batched tool calls; peers converge as
 operations land, not after the batch completes (Table 8).
 
 **Table 8.** Propagation and invalidation latency.
@@ -890,7 +893,8 @@ properties: **compacting preserves the folded graph**, and **collecting after pr
 folded graph**. The gossip layer adds a property test that reconciliation converges from any
 generated shard set even when only a subset of pairs reconciles each round, and deterministic
 daemon-level tests for a suspended round (the case of §5) and for a stale generation being replaced.
-The rest of the suite is deterministic and drives the real code: the fold, the shard log and the
+The rest of the automated test suite is deterministic and drives the real code: the fold, the shard
+log and the
 seven operations (including the incremental shard cache, HLC ordering and cross-shard compaction),
 the migration from an official `memory.jsonl`, the nine-tool contract over an in-memory transport,
 the daemon's HTTP routes — digest, ops, health, peers, membership, status, graph, metrics, watermark
@@ -903,8 +907,7 @@ The ten workloads are a **correctness** evaluation, not a comparative one. P06�
 collection returns the authored shard to its live size (space reclamation), and P09/P10 show that
 the gate freezes exactly the elements a retained off-mesh peer had folded and collects the ones it
 never saw — per element, in the same round, with no revival on rejoin. They do not establish the
-*advantage* over the prior families by measurement, in two respects we record rather than paper
-over.
+*advantage* over the prior families by measurement, in two respects.
 
 - **No grace comparator.** We did not run a grace-time gate (a tombstone dropped after a fixed
   window) against the same P09/P10 scenario. Its failure is the design's own premise — once a
@@ -913,13 +916,12 @@ over.
   had folded (`frozen_elements = 4000`) while physically collecting the 1000 it never saw, a
   per-element decision a single time grace cannot express — it would freeze both sets until the
   window, or drop both. A measured head-to-head remains to be run.
-- **No metadata-growth measurement.** §4.6 bounds the durable knowledge by construction — live peers
+- **No metadata-growth measurement.** §4.6 bounds the durable knowledge by construction: live peers
   $O(\text{peers within the window} \times \text{authors})$, the retired frontier
-  $O(\text{authors this
-  node holds})$, blankets $O(\text{unaccounted retired nodes})$ — and the suite's retention tests
-  check that the merge is elementwise and never regresses, but the evaluation does not measure the
-  retained set, $|M|$ or the durable file footprint over a churn scenario with and without the
-  window. That measurement is future work too.
+  $O(\text{authors this node holds})$, blankets $O(\text{unaccounted retired nodes})$. The automated
+  test suite's retention tests check that the merge is elementwise and never regresses, but the
+  evaluation does not measure the retained set, $|M|$ or the durable file footprint over a churn
+  scenario with and without the window. That measurement is future work too.
 
 Both are gaps in the *evidence*, not in the model: the soundness of §4 is argued from the model and
 checked by tests, and what is measured here is correctness on the deployment.
@@ -1001,17 +1003,17 @@ knowledge frontier — decidable for a peer we have talked to, and kept decidabl
 over the past, and puts no timer on the data. Bounding the metadata with a **retired frontier** (the
 comparison, not its outcome) and a durable **blanket** makes expiry semantically invisible, so the
 policy can be on by default and no causal resurrection is possible. The one human decision left is
-the peer that is both unreachable and unverifiable, which blocks collection until it is departed; we
-state it as the boundary of the liveness rather than hide it. The evaluation on a three-node
-deployment confirms propagation and convergence, deterministic same-element merges, and per-element,
-barrier-free collection and space reclamation across two off-line windows, with the merge and
-collection invariants also covered by property-based tests.
+the peer that is both unreachable and unverifiable, which blocks collection until it is departed;
+this is the boundary of the liveness guarantee. The evaluation on a three-node deployment confirms
+propagation and convergence, deterministic same-element merges, and per-element, barrier-free
+collection and space reclamation across two off-line windows, with the merge and collection
+invariants also covered by property-based tests.
 
 ## Appendix A. Reproducing the evaluation
 
 The automated suite is the reproducibility artifact:
 
-``` sh
+```sh
 git clone https://github.com/sequico/server-noonien.git
 cd server-noonien && npm install
 npm run gate     # Biome + tsc + Vitest (incl. the CRDT and rewrite-safety property tests) + build

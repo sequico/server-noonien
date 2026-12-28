@@ -10,7 +10,7 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 ## Unreleased
 
-- **README badges**: refreshed the header badge row with a consistent centered flat-square style, live workflow/package/download badges and compact registry and directory badges replacing the stale large card.
+- **Public documentation**: refreshed the README badge row and rewrote the public guides and references for snapshot accuracy, concise technical prose, corrected protocol/configuration/tool contracts, removed internal planning notes and fan lore, and made README links npm-safe. The release workflow now verifies the packed README and synchronized npm, MCP Registry and MCPB metadata from `docs/publication.json`; `npm run docs:sync` updates those metadata fields and `npm run docs:check` validates the snapshot.
 
 ## 2.1.1 (2026-12-28)
 

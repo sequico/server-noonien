@@ -29,8 +29,8 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
   fallback), `days`, `cost`, `lastVerified` (the newest verification marker with its node) and
   `warnings`. Add `?days=<n>` to set the review/unconfirmed window (default 30 days; for example
   `memory://health?days=60`); `staleEntities` always uses the 90-day untouched window.
-  `noonien stats --health --json` returns the same full health object beside the stats, while its
-  plain-text form prints the headline health counts.
+  `noonien stats --health --json` returns the same full health object beside the stats, while the
+  default text output prints the headline health counts.
 - `/metrics` on the Streamable HTTP server requires the `memory:read` scope when bearer
   authentication is enabled. It serves the tool and per-request server series
   (`noonien_mcp_tool_calls_total`, `noonien_mcp_tool_seconds`, `noonien_mcp_server_create_total`,
@@ -58,7 +58,7 @@ noonien export --out /var/backups/noonien --keep 14 --verify --with-blobs
   --json` reports shards, operations, `foldMilliseconds`, the `checkpoint` status including
   `behind`, per-shard `shardsDetail` (generation and last compaction time), `hygiene` and
   `warnings` beside the health findings. A shard count near the daemon ceiling raises a health
-  warning suggesting scopes.
+  warning that recommends scopes.
 
 ### Mesh health
 
@@ -66,10 +66,11 @@ The daemon serves `/sync` on its peer listener, where the request must name a sc
 serves and the client certificate grants (an absent `scope` means `default`); when TLS/mTLS is
 configured it requires the daemon TLS material and, under mTLS, a client certificate whose CN is
 the peer node id and whose URI SAN grants the scope. It also keeps a loopback-only `/sync` listener
-(`daemon.local.status: false` disables it; default `127.0.0.1:0`) with a per-start random token in a
-runtime file outside the store (`daemon.local.stateFile`, base directory `daemon.local.stateDir`).
-The runtime file is a mode `0600` file inside a mode `0700` directory and holds `url` and `token`;
-call `${url}/sync?scope=<scope>` with the header `x-noonien-local-token: <token>`:
+(`daemon.local.status`, enabled by default; `daemon.local.listen` defaults to `127.0.0.1:0`) with a
+per-start random token in a runtime file outside the store (`daemon.local.stateFile`, base directory
+`daemon.local.stateDir`). The runtime file is a mode `0600` file inside a mode `0700` directory and
+holds `url`, `token`, `pid`, `startedAt` and `scopes`; call `${url}/sync?scope=<scope>` with the
+header `x-noonien-local-token: <token>`:
 
 ```sh
 STATE_FILE=<daemon.local.stateFile>
@@ -88,7 +89,8 @@ visible operation and the peers whose acknowledged sequence covers it.
 ## Backup, export, restore and verify
 
 Every JSON export declares `format: "noonien-snapshot"`, `formatVersion: 1` and a `foldDigest`
-over the normalized logical graph plus metadata. See [`export-format.md`](export-format.md).
+over the normalized logical graph, metadata and the sorted blob hash list. See
+[`export-format.md`](export-format.md).
 
 - `noonien export --out <dir> [--format json|md] [--keep <n>] [--verify] [--with-blobs]`
 - `noonien verify-backup <file> [--json]` verifies a snapshot without restoring it into the scope.
@@ -107,8 +109,7 @@ bundled blobs are written with ordinary file permissions. Protect snapshots with
 encrypted storage. A snapshot may contain facts erased later from the store; copies exported
 outside the store cannot be certified. Markdown is a human view only, not restorable or
 verifiable, and `--verify` refuses `--format md`. `--with-blobs` embeds base64 copies of the
-referenced blob bytes, duplicating their size inside the snapshot and potentially growing it
-strongly.
+referenced blob bytes, duplicating their size inside the snapshot and making it much larger.
 
 - `verify-backup` accepts JSON snapshots. A snapshot with `foldDigest` is checked for a matching
   digest, its bundled blobs are verified by SHA-256 (when `blobs` is present, every `blobHashes`
@@ -131,7 +132,7 @@ strongly.
   shared lock only while recording its marker, after verification. `upgrade` (without `--check`)
   and `reseal` take the exclusive lock on `file` only; `s3` and `memory` have no store lock, so
   stop writers manually. Read-only `stats`, `review`, `audit`, `status`, `quota` and `doctor` take
-  no lock (the automatic first-start v1 settings migration may still write `config.json` once).
+  no lock.
 
 ## Retention and verified deletion
 
@@ -144,7 +145,7 @@ acknowledgements are needed before a purge marker is complete.
 `observation:<entity>:<content>`, `content:<content>`, `key:<entity>:<key>` and
 `relation:<from>|<to>|<type>`. A bare argument containing `": "` is a content target, a bare
 `<from>|<to>|<type>` is a relation target, and any other bare argument is an entity name.
-Without `--apply` (including `--dry-run`) the command prints the plain-text plan and writes nothing
+Without `--apply` (including `--dry-run`) the command prints the text plan and writes nothing
 to the store; `--json` is honored only with `--status` and `--apply`. `--apply` writes a
 contentless `purge.marker` in the node's `-daemon` shard, scrubs the author's shards, records
 redaction proofs and a `purge.ack` (with `--json`, the apply report omits the target labels). It
@@ -190,9 +191,8 @@ lines, or the full JSON object with limits, remaining capacity, over-quota entri
   optional `ca`, policy) when configured. `--json` emits the repair report plus
   `replicas: { pulled, skipped }`.
 - `noonien doctor [--json]` verifies the store without taking the shared lock. It does not modify
-  authored shards, the derived checkpoint `state/<node>/checkpoint.json` or configuration; on the
-  first v2 invocation with legacy settings automatic v1 settings migration still writes the config
-  file once. It reports corrupt locations, orphan relations, incomplete transactions, idempotency
+  authored shards, the derived checkpoint `state/<node>/checkpoint.json` or configuration. It
+  reports corrupt locations, orphan relations, incomplete transactions, idempotency
   conflicts, unmoved shards, checkpoint status (including a same-generation older checkpoint as
   behind), per-shard compaction generation and last compaction time, hygiene findings and warnings;
   JSON includes `hygiene` and `warnings`. It exits `1` on parse
@@ -204,28 +204,28 @@ lines, or the full JSON object with limits, remaining capacity, over-quota entri
   store lock on `file` only and writes a starter config file (mode `0600`) at the effective config
   path when none exists (an explicit `NOONIEN_CONFIG_FILE` must already exist; empty disables the
   file); on `s3` and `memory` there is no lock, so stop writers manually. `--check` writes no store
-  data, scope container or starter config and takes no exclusive lock (the automatic first-start
-  migration may still write the config file once).
+  data, scope container or starter config and takes no exclusive lock. See
+  [Scopes](scopes.md#upgrade) for the layout rules.
 
 ### Sealing and reseal
 
-`keyFile` seals the store backend (shards, state/config objects, blobs, quarantine and daemon
-peer-knowledge files) with AES-256-GCM; exports are not sealed. A key file holds a 32-byte key as
-base64, hex or raw bytes (the `keyFile` setting also accepts `keyring:<name>`).
+`keyFile` seals the store backend at rest with AES-256-GCM; exports are not sealed. Key sources,
+legacy records and sealing semantics are in [Scopes](scopes.md#sealing-at-rest). To seal a plaintext
+store or rotate the key:
 
-1. Take a verified backup first (`noonien export ... --verify`) and protect it; then stop writers.
+1. Take a verified backup first (`noonien export ... --verify`) and protect it; then stop
+   `server-noonien` and `nooniend`.
 2. Run `noonien reseal --new-key-file <new-key>` while `keyFile` still points at the old key (for a
    plaintext store, set `keyFile` to the key and pass the same path as `--new-key-file`). It
-   re-encrypts every scope's shards and objects and the daemon peer-knowledge files.
-3. On `file` it takes the exclusive store lock and refuses concurrent writers; on `s3` and `memory`
-   there is no lock, so stop writers manually and switch everything together. Re-running is safe:
-   shards and objects already under the new key are skipped. While the store is mixed old/new,
-   readers with either key fail on the other set until the rerun completes and the configuration is
-   switched.
-4. After reseal succeeds, put the new key at the configured `keyFile` path or repoint `keyFile` to
+   re-encrypts every scope's shards and objects and the daemon peer-knowledge files. On `file` it
+   takes the exclusive store lock and refuses concurrent writers; on `s3` and `memory` there is no
+   lock, so stop writers manually and switch everything together. Re-running is safe: data already
+   under the new key is skipped. While the store is mixed old/new, readers with either key fail on
+   the other set until the rerun completes.
+3. After reseal succeeds, put the new key at the configured `keyFile` path or repoint `keyFile` to
    the new key file before restarting the services. Distribute the new key to every node before
    writers resume.
-5. Verify with `noonien doctor` after restart.
+4. Verify with `noonien doctor` after restart.
 
 ## Revert, sessions and audit
 
@@ -259,42 +259,28 @@ and optional `actor` and `session`; `--since` is inclusive (operations at or aft
 
 ## Snapshot bootstrap
 
-A v2 daemon advertises the `snapshots` capability and serves `GET /shards/{node}/snapshot` as a
-gzip-compressed exact NDJSON sequence of the shard at its generation and max sequence, filtered by
-the scope grant and the purge view, with byte-range resume and a versioned, content-addressed
-manifest (`noonien-shard-snapshot`, version `1`, address = compressed SHA-256) carried in response
-headers and verified against the body (node, generation, maxSeq, length, checksums, address,
-format/version); peers predating the manifest still must pass the body checks. A daemon replaces a
-replica from a snapshot when it is corrupt, empty/stale (joining) or lags a newer compaction
-generation, then catches up the tail through the normal paged route; a generation moved mid-transfer
-restarts the snapshot once, then falls back to paged pulls. Corrupt foreign replicas are replaced
-only from a peer that holds that shard with operations, never repaired locally. Snapshot transfer
-carries no blobs: referenced blobs are pulled by hash through the `blobs` capability afterwards.
-Snapshots are built on demand and cached per `(scope, node)`, invalidated when the generation,
-maxSeq, operation count or purge signature changes (bounded entries and bytes).
+A v2 daemon advertises the `snapshots` capability and serves `GET /shards/{node}/snapshot` (see
+[Protocol](protocol.md#messages) for the route, manifest headers and byte-range rules). A daemon
+replaces a replica from a snapshot when it is corrupt, empty or stale (joining), or when it lags a
+newer compaction generation, then catches up the tail through the normal operations route. If the
+generation moves mid-transfer, it restarts the snapshot once and then falls back to paged pulls.
+Corrupt foreign replicas are replaced only from a peer that holds that shard with operations, never
+repaired locally. Snapshot transfer carries no blobs: referenced blobs are pulled by hash through
+the `blobs` capability afterwards.
 
 ## Performance choices
 
-- **Daemon `/metrics`** keeps one read-only health graph per served scope backed by the replica's
-  decoded operations (no second full-text decode), releases the fold/materialized-graph view after
-  each refresh, and reuses health/quota for a short window. Attachment metadata triggers eager,
-  bounded-concurrency blob fetches with in-flight deduplication and periodic reconciliation.
-- **Peer snapshots** are built as a versioned content-addressed artifact (manifest + compressed
-  body) and cached per `(scope, node)`; the cache entry is reused only while generation, maxSeq,
-  operation count and purge signature match (bounded entries and bytes), and byte-range resume
-  reuses the compressed body and digest.
-- **S3 listings** use the metadata already returned by ListObjects (size/ETag/LastModified) instead
-  of a HEAD per object; shard listing uses one listing pass when the backend provides it.
-- **Streamable HTTP** answers requests as JSON (`enableJsonResponse`) so large JSON-RPC responses
-  are compressed with Brotli or gzip above 1 KiB when the client accepts it; SSE streams (when
-  requested) are compressed through a streaming transform without a size threshold.
-- **Search** caches the tokenised BM25 index per graph version and operation array, so repeated
-  queries only score the index.
-- **Fold materialisation** is memoised on the fold state and shared across `readState`,
-  `graphWithMetadata` and metadata views; graph versions are cached per unchanged operation array.
+- **Daemon `/metrics`** reuses health and quota results for a short window and fetches referenced
+  blob metadata with bounded concurrency.
+- **S3 listings** use the metadata already returned by `ListObjects` (size/ETag/LastModified)
+  instead of a HEAD per object; shard listing uses one listing pass when the backend provides it.
+- **Streamable HTTP** compresses JSON responses with Brotli or gzip above 1 KiB when the client
+  accepts it, and compresses SSE streams without a size threshold.
+- **Repeated searches and graph views** avoid recomputing the search index and the fold when the
+  operation set is unchanged.
 - **Per-request HTTP servers** are counted and timed on `/metrics` as
-  `noonien_mcp_server_create_total` and `noonien_mcp_server_create_seconds` so the cost of creating
-  one per stateless request is observable.
+  `noonien_mcp_server_create_total` and `noonien_mcp_server_create_seconds`, making the cost of
+  stateless request handling observable.
 
 ## Limits, cancellation and hygiene
 

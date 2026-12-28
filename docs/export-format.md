@@ -54,8 +54,8 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --idemp
 }
 ```
 
-- **Format and version.** `format` is `noonien-snapshot`; `formatVersion` is `1` for this build.
-  A file with neither `format` nor `formatVersion` is read as the legacy unversioned snapshot shape
+- **Format and version.** `format` is `noonien-snapshot`; `formatVersion` is `1`. A file with
+  neither `format` nor `formatVersion` is read as the legacy unversioned snapshot shape
   (`{ "entities": [...], "relations": [...] }`), with `format` `"unversioned"`, version `0` and empty
   metadata. A file carrying a different `format` is refused with `unknown snapshot format …;
   expected noonien-snapshot`, and an unknown or non-numeric `formatVersion` with `unsupported
@@ -96,8 +96,7 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --idemp
 - **Fold digest.** `foldDigest` is SHA-256 over the normalized logical state (canonical graph plus
   sorted metadata maps with logical fields and cleared-field tombstones, plus the sorted blob hash
   list). Replay envelope identity, node, scope and time are excluded, so a snapshot restored on
-  another node, scope or time has the same digest. `verify-backup` checks it and restores into a
-  temporary empty store before comparing digests.
+  another node, scope or time has the same digest.
 
 ## Restore, import and verification
 
@@ -107,27 +106,30 @@ noonien restore /var/backups/noonien/graph-2026-01-01T00-00-00-000Z.json --idemp
 - **Restore and import check bundled blob hashes, not `foldDigest`.** Both verify each bundled blob's
   SHA-256 against its `hash` and store the blobs before replaying attachment links (`restore
   --dry-run` stores nothing). Neither compares `foldDigest`, so run `verify-backup` first when
-  authenticity matters. `verify-backup` is the command that checks `foldDigest` by restoring the
-  snapshot into a temporary empty store and comparing digests.
+  authenticity matters.
 - **Blobs without `--with-blobs`.** Attachment links are still restored, but the referenced blobs are
   absent from the snapshot; after restore `memory://health` reports them in `missingBlobs` until the
   blobs come from a peer or another source, and a later export lists the same hashes again.
 - **Blob size cost.** `--with-blobs` stores blob bytes as base64 inside JSON, duplicating the blob
   content outside the blob store and inflating the snapshot size to roughly 4/3 of the blob bytes
   plus JSON overhead.
-- **Unverified edge in `verify-backup`.** On a legacy snapshot or a versioned snapshot without
-  `foldDigest`, verification returns `ok: true, verified: false` with reason `snapshot has no
-  foldDigest (legacy unverified)` and short-circuits before checking bundled blobs (its digest check
-  runs before the blob check). Exit status is still `0`; `--json` shows `verified: false`. A
-  versioned snapshot whose `foldDigest` does not match its content fails with `ok: false, verified:
-  false`. Unknown versions are refused with the message above before verification.
+- **Verification with `verify-backup`.** It accepts JSON snapshots only (Markdown is refused). For
+  a snapshot with `foldDigest`, it checks the digest, verifies bundled blobs by SHA-256, and
+  restores into a temporary empty store to confirm the restored fold digest matches. A versioned
+  snapshot whose `foldDigest` does not match its content fails with `ok: false, verified: false`;
+  an unknown `formatVersion` is refused with the message above before verification.
+- **Snapshots without `foldDigest`.** A legacy snapshot or any JSON snapshot without `foldDigest`
+  is reported as unverified: `ok: true, verified: false` with reason `snapshot has no foldDigest
+  (legacy unverified)`. Exit status is still `0`, `--json` shows `verified: false`, and bundled
+  blobs are not checked in this case.
 - **Markdown view.** `--format md` renders a deterministic human view: header (format, version,
   exported time, fold digest), `Entities` (each entity's type, observations, annotations,
   confirmations, attachments and per-entity history), `Relations`, `Aliases` (when present),
   `Purges` (when purge metadata is present) and `History` (with a note when compacted generations
-  are present). Clears and conflict settles are not rendered as metadata sections — those side-map
-  entries are JSON-only; operations that carry them still appear as history lines when retained.
-  Markdown is not an input to `restore` or `verify-backup`, and `--verify` with Markdown is refused.
+  are present). Clears and conflict settles are not rendered as metadata sections; those side-map
+  entries are JSON-only, though operations that carry them still appear as history lines when
+  retained. Markdown is not an input to `restore` or `verify-backup`, and `--verify` with Markdown
+  is refused.
 - **Marker.** Each node records its last export, retained snapshot paths and last verification in
   `state/<node>/export.json` (a `--dry-run` export updates nothing). `export --verify` records a
   verification result too, and `verify-backup` updates the marker with `ok`, `unverified` or

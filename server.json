@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sequico/server-noonien",
   "title": "server-noonien",
-  "description": "Shared agent memory with safe transactions: conflict-free MCP knowledge graph across machines",
+  "description": "Shared agent memory with safe transactions: a serverless, conflict-free MCP knowledge graph that converges across machines.",
   "websiteUrl": "https://github.com/sequico/server-noonien",
   "repository": {
     "url": "https://github.com/sequico/server-noonien",

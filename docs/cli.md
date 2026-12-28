@@ -30,17 +30,20 @@ configuration file or running migration, and `noonien help <command>` or
   `alias add/remove` (retries return the stored result and refuse a different payload); other
   commands refuse the flag. `--dry-run` is accepted where documented.
   HTTP extension write calls (`edit_memory`/`decide_memory`/`import_graph` and their deprecated
-  aliases) accept `Idempotency-Key`/`X-Idempotency-Key` and `X-Dry-Run`; official tools ignore those
-  headers.
-- **Write safety and locking**: read-only `stats`, `review`, `audit`, `status`, `quota` and
-  `doctor` take no store lock. On the `file` backend, store-touching commands (`export`, `import`,
-  `restore`, `forget --apply`, `compact`, `repair`, `revert`, `alias`, `blob` subcommands) take the
-  shared store lock; `verify-backup` takes it only while recording its marker, after verification.
-  `upgrade` (without `--check`) and `reseal` take the exclusive lock on `file` only; on `s3` and
-  `memory` there is no lock, so stop writers manually. `forget` and `revert` default to a no-write
-  plan or dry run and require `--apply` to write. `--dry-run` never writes store or client-config
-  data and is mutually exclusive with `--apply`. The automatic first-start v1 settings migration
-  runs before every non-help/version command and may write `config.json` once.
+  aliases) accept `Idempotency-Key`/`X-Idempotency-Key` and `Dry-Run`/`X-Dry-Run`; official tools
+  ignore those headers.
+- **Write safety and locking**:
+  - Read-only `stats`, `review`, `audit`, `status`, `quota` and `doctor` take no store lock.
+  - On the `file` backend, store-touching commands (`export`, `import`, `restore`,
+    `forget --apply`, `compact`, `repair`, `revert`, `alias`, `blob` subcommands) take the
+    shared store lock; `verify-backup` takes it only while recording its marker, after
+    verification.
+  - `upgrade` (without `--check`) and `reseal` take the exclusive lock on `file` only; on `s3`
+    and `memory` there is no lock, so stop writers manually.
+  - `forget` and `revert` default to a no-write plan or dry run and require `--apply` to write.
+    `--dry-run` never writes store or client-config data and is mutually exclusive with `--apply`.
+  - The automatic first-start v1 settings migration runs before every non-help/version command
+    and may write `config.json` once.
 - **Sessions and actors**: CLI-authored operations use actor
   `{ kind: "cli", subject: <os user>, transport: <hostname> }`. `--session <id>` stamps authored
   operations with that session id on general commands; without it each invocation gets a fresh
@@ -575,16 +578,32 @@ options. Unknown arguments are refused instead of starting the daemon.
 Examples (written in `config.json`; v1 setting variables are first-start
 migration inputs only):
 
-```text
-{ "version": 2, "dir": "~/.noonien", "nodeId": "node1",
-  "daemon": { "tailscale": true } }
-{ "version": 2, "dir": "/srv/noonien", "nodeId": "node1",
-  "daemon": { "peers": ["10.0.0.2:49778"] } }
-{ "version": 2,
-  "daemon": { "listen": "0.0.0.0:49778", "advertise": "node1:49778",
-              "tls": { "cert": "/etc/noonien/daemon.crt",
-                       "key": "/etc/noonien/daemon.key",
-                       "ca": "/etc/noonien/ca.crt" } } }
+```json
+{ "version": 2, "dir": "~/.noonien", "nodeId": "node1", "daemon": { "tailscale": true } }
+```
+
+```json
+{
+  "version": 2,
+  "dir": "/srv/noonien",
+  "nodeId": "node1",
+  "daemon": { "peers": ["10.0.0.2:49778"] }
+}
+```
+
+```json
+{
+  "version": 2,
+  "daemon": {
+    "listen": "0.0.0.0:49778",
+    "advertise": "node1:49778",
+    "tls": {
+      "cert": "/etc/noonien/daemon.crt",
+      "key": "/etc/noonien/daemon.key",
+      "ca": "/etc/noonien/ca.crt"
+    }
+  }
+}
 ```
 
 The daemon serves the HTTP/JSON routes in [Wire protocol](protocol.md) and

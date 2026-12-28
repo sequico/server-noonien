@@ -23,7 +23,7 @@ respawns the server.
 
 ### Configuration paths
 
-These are the paths `src/clients.ts` uses on Linux, macOS and Windows:
+`noonien setup` uses these paths on Linux, macOS and Windows:
 
 - **Claude Desktop** — Linux `~/.config/Claude/claude_desktop_config.json`; macOS
   `~/Library/Application Support/Claude/claude_desktop_config.json`; Windows
@@ -63,8 +63,8 @@ noonien setup --print            # print only the JSON snippet
   only the client's native configuration shape. Deprecated server aliases and the `memory` entry
   name are not written by `setup`.
 
-The snippets below are the single copy of the client configurations; the setup table in the code is
-checked against this document. Getting started points here instead of duplicating them.
+The snippets below show the configuration for each supported client; differences are only the
+client's native configuration shape.
 
 `server-noonien --transport streamable-http` serves the same memory at `http://127.0.0.1:3001/mcp`
 (legacy and modern protocol eras; the modern revision is `2026-07-28`) for clients that connect over
@@ -185,7 +185,8 @@ or add this snippet:
 
 ## After connecting
 
-Restart or reload the client after editing its configuration, then verify the connection:
+Restart or reload the client after editing its configuration, then verify the connection as described
+in [Getting started](getting-started.md#verify-the-connection):
 
 - The `noonien` server appears connected, and its tool list contains the 15 listed tools:
   `create_entities`, `create_relations`, `add_observations`, `delete_entities`,
@@ -194,8 +195,7 @@ Restart or reload the client after editing its configuration, then verify the co
   `validate_memory` (deprecated aliases remain callable but unlisted).
 - Reading the resource `memory://guide` returns the markdown field guide.
 - Calling the tool `read_graph` with `{}` returns `{"entities":[],"relations":[]}` on a new memory
-  (or the seeded graph after an import/migration), as JSON text in `content` and as
-  `structuredContent`.
+  (or the seeded graph after an import/migration), in `content` and `structuredContent`.
 
 ```json
 { "name": "read_graph", "arguments": {} }

@@ -14,11 +14,9 @@ client already runs the process under the local user account.
 | Exact tool list                 | `profile: "custom"`, `tools: ["read_graph", "find_memory"]`               |
 | Apply a changed config file     | `SIGHUP` or `POST /admin/reload` with `memory:admin`                      |
 
-These are fields of the single v2 settings file (config.json); see
-[Configuration](configuration.md) for the file location, full precedence and reloadable subset.
-`server-noonien --config <path>`, `--profile` and `--tools` override the file for that process.
-The v1 `NOONIEN_*` environment variables are migration inputs only: on the first v2 start they are
-written into the settings file (config.json) and ignored afterwards.
+These are fields of the settings file; see [Configuration](configuration.md) for the file location,
+full precedence and reloadable subset. `server-noonien --config <path>`, `--profile` and `--tools`
+override the file for that process.
 
 **Scopes authorize, profiles expose**: effective tools are
 `tools(profile) ∩ tools(token.scopes)`. The three scopes are `memory:read` (read tools, resources,
@@ -99,9 +97,9 @@ Exact exposure and transport rules:
   with `401` and an `auth_failure` structured log entry until it is fixed; replace the file
   atomically (write a temporary file and rename). A missing or malformed file at startup fails the
   server load, and at reload refuses the reload with the previous settings kept.
-- `auth.token` and non-empty `keyring` values in the settings file (config.json) mark the file as
-  secret-bearing: it must also be mode `0600` or loading refuses it. `keyFile` is separate and is
-  not subject to the `tokensFile` or settings-file permission rule.
+- `auth.token` and non-empty `keyring` values in the settings file mark the file as secret-bearing:
+  it must also be mode `0600` or loading refuses it. `keyFile` is separate and is not subject to
+  the `tokensFile` or settings-file permission rule.
 
 The actor recorded on operations is the authenticated subject; stdio `clientInfo` is advisory.
 
@@ -141,9 +139,8 @@ above).
 ```
 
 The `profile` and `tools` settings choose the deployment profile; `--profile` and `--tools`
-override them on `server-noonien`, and the v1 environment variables with the same meaning are
-migration inputs only. A reload emits `notifications/tools/list_changed` to open sessions as
-described in [`configuration.md`](configuration.md). A deprecated extension name (a grouped
+override them on `server-noonien`. A reload emits `notifications/tools/list_changed` to open
+sessions as described in [`configuration.md`](configuration.md). A deprecated extension name (a grouped
 `noonien_*` name or a flat 1.x/2.0 alias) in a custom profile resolves to its listed tool
 (`noonien_find`/`find_nodes` → `find_memory`, `noonien_edit`/`update_observations` → `edit_memory`,
 `noonien_decide`/`resolve_conflict` → `decide_memory`). Deprecated alias calls are never listed and

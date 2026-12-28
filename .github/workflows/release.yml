@@ -157,6 +157,14 @@ jobs:
               exit 1
             }
           done
+      # npm renders the packed README on the package page. Verify the snapshot metadata
+      # across npm, the MCP Registry descriptor and the MCPB manifest, and prove the
+      # README shipped to npm is byte-identical to the repository snapshot.
+      - name: Verify the public documentation snapshot
+        run: |
+          node scripts/public-docs.mjs --check
+          tarball=$(ls server-noonien-*.tgz)
+          tar -xOf "$tarball" package/README.md | cmp - README.md
       # The tree was already gated on the Release PR head; publish the built package
       # without rerunning lifecycle scripts. Access and provenance come from
       # `publishConfig`, so no flag can drift here.
@@ -181,6 +189,8 @@ jobs:
           # No cache in a release job: a poisoned cache must never reach a published artifact.
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the public documentation snapshot
+        run: node scripts/public-docs.mjs --check
       - name: Build the MCPB bundle
         run: npm run mcpb
       - name: Attach the MCPB bundle to the GitHub Release

@@ -2,35 +2,32 @@
 
 ## At a glance
 
-- Every `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` setting variable here — except the
-  runtime pointer `NOONIEN_CONFIG_FILE` — is a **v1 migration input**: on the first v2 start (or
-  `noonien upgrade`), an unversioned v1 config file and these environment values are merged with
+- Every `NOONIEN_*`, `NOONIEND_*` and `MEMORY_FILE_PATH` setting variable here, except the
+  runtime pointer `NOONIEN_CONFIG_FILE`, is a **v1 migration input**. On the first v2 start (or
+  `noonien upgrade`), an unversioned v1 settings file and these environment values are merged with
   v1 precedence (`env > file > defaults`) and written atomically into the single v2 settings file
-  (config.json) (`version: 2`, mode `0600`). When a v1 config file exists it is backed up as
-  `config.json.v1.bak`; an environment-only migration creates the v2 file without a backup.
-- Once the v2 settings file (config.json) exists, these environment variables are **not** read as
-  runtime values or aliases; `status`/`doctor` report a named migration hint when they are still
-  present. The settings file (config.json) is the single runtime settings source; field meanings,
-  defaults and full precedence (CLI flags > settings file > defaults) are in
+  (`version: 2`, mode `0600`). An existing v1 file is backed up as `config.json.v1.bak`; an
+  environment-only migration creates the v2 file without a backup.
+- Migration runs before every non-help/version CLI command (including `upgrade --check`, `status`
+  and `doctor`) and on first invocation of `server-noonien` or `nooniend`; see
+  [Configuration file location](configuration.md#configuration-file-location) for path resolution,
+  disabling and missing-path rules.
+- Once the v2 settings file exists, these environment variables are **not** read as runtime values
+  or aliases; `status`/`doctor` report a named migration hint when they are still present. Field
+  meanings, defaults and precedence (CLI flags > settings file > defaults) are in
   [`configuration.md`](configuration.md).
-- `NOONIEN_CONFIG_FILE=""` (explicit empty value) disables the settings file: no v2 file is read
-  or created, recognised legacy `NOONIEN_*` variables resolve at runtime with v1 precedence, and
-  the migration hint is suppressed. An explicit non-empty `NOONIEN_CONFIG_FILE` path that does not
-  exist fails migration/startup (`configuration file ... does not exist`); an environment-only
-  migration cannot create it. `server-noonien --config <path>` is equivalent to setting
-  `NOONIEN_CONFIG_FILE` for that process.
 - Dynamic names (`NOONIEN_KEYRING_<name>`) are **migration-only** overrides: they migrate into the
   `keyring` object as literal values and are not read as runtime environment variables once the v2
   settings file exists; edit `keyring.<name>` in the settings file instead (which overrides the OS
   keyring).
-- The shared/server table and the daemon table below list v1 defaults and meaning; boolean variables
-  accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` (case-insensitive), and
+- The shared/server table and the daemon table below list v1 defaults and meaning. Boolean
+  variables accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` (case-insensitive).
   `MEMORY_FILE_PATH` selects the official `server-memory` file auto-imported on first start by the
-  MCP server transports (stdio and Streamable HTTP) and migrates into `memoryFilePath`; it is
-  ignored once the v2 JSON exists.
+  MCP server transports (stdio and Streamable HTTP). It migrates into `memoryFilePath` and is
+  ignored once the v2 settings file exists.
 
 ```sh
-# A v1 environment-only deployment migrates itself into config.json on first start
+# A v1 environment-only deployment migrates itself into the v2 settings file on first start
 NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1 \
 NOONIEN_BACKEND=file NOONIEN_PROFILE=full \
 server-noonien
@@ -38,11 +35,11 @@ server-noonien
 
 ## Runtime file pointer
 
-`NOONIEN_CONFIG_FILE` selects the settings file (an explicit empty value disables the file) and is
-the only runtime configuration variable. It is honoured in v2 as well and is not migrated into the
-JSON file. `server-noonien --config <path>` is equivalent. See
-[`configuration.md`](configuration.md) for the effective path resolution and the disabled-file and
-missing-path behaviour.
+`NOONIEN_CONFIG_FILE` selects the settings file and is the only runtime configuration variable. It
+is honoured in v2 and is not migrated into the JSON file. An explicit empty value disables the
+file. `server-noonien --config <path>` is equivalent. See
+[Configuration file location](configuration.md#configuration-file-location) for path resolution
+and disabled-file and missing-path behaviour.
 
 ## Shared and server variables
 
@@ -106,15 +103,15 @@ requirements are in [`configuration.md`](configuration.md) and [`scopes.md`](sco
 | `NOONIEND_PEERS`                         | —                        | Static seed list.                                                                               |
 | `NOONIEND_DNS_SRV`                       | —                        | DNS SRV discovery domain.                                                                       |
 | `NOONIEND_TAILSCALE`                     | off                      | Discover seeds from `tailscale status`.                                                         |
-| `NOONIEND_DISCOVER_INTERVAL`             | `300`                    | Discovery refresh seconds.                                                                      |
+| `NOONIEND_DISCOVER_INTERVAL`             | `300`                    | Discovery refresh seconds (0 reads discovery once at startup).                                  |
 | `NOONIEND_INTERVAL`                      | `30`                     | Anti-entropy interval seconds.                                                                  |
 | `NOONIEND_PUSH`                          | on                       | Reconcile on local shard change.                                                                |
 | `NOONIEND_FANOUT`                        | `0`                      | Peers sampled per round (0 = all).                                                              |
-| `NOONIEND_DIGEST_MIN_SHARDS`             | `32`                     | Digest threshold.                                                                               |
+| `NOONIEND_DIGEST_MIN_SHARDS`             | `32`                     | Digest threshold (0 always uses the digest when the peer supports it).                          |
 | `NOONIEND_CHANNELS`                      | off                      | Separate membership channel.                                                                    |
 | `NOONIEND_RELAY`                         | —                        | Relay/super-peer node ids.                                                                      |
 | `NOONIEND_GC`                            | on                       | Collect tombstones under the safety gate.                                                       |
-| `NOONIEND_FORGET_AFTER`                  | `15552000`               | Retirement window in seconds.                                                                   |
+| `NOONIEND_FORGET_AFTER`                  | `15552000`               | Retirement window in seconds (0 never retires a peer).                                          |
 | `NOONIEND_SUSPECT_AFTER`                 | `3`                      | Failures before suspect.                                                                        |
 | `NOONIEND_DEAD_AFTER`                    | `6`                      | Failures before dead.                                                                           |
 | `NOONIEND_DEAD_RETRY`                    | `300`                    | Seconds before retrying a dead peer.                                                            |

@@ -97,24 +97,19 @@ Properties required and tested:
   land on their own sequences rather than stranding each other's operations from every peer.
   `noonien import` authors its own `<node>-import` shard, so it runs online too; it only ever adds, so
   pruning it needs no knowledge and can lose nothing (see _CLI_).
-- Reads fold all shards; normal writes append only to the local shard. Reading is **incremental**:
-  each shard is decoded once and cached against a cheap fingerprint (mtime + inode, a version
-  counter, or an object ETag), so a read re-parses only the shards that changed and the folded graph
-  is memoized — an unchanged read costs one fingerprint poll per shard. A malformed shard line is
-  skipped and reported once per source and set of lines, with how many lines it covered and which
-  lines they are, so a concurrent append never fails a whole read and corruption is visible without
-  flooding stderr: the
-  same corruption in the same shard is said once, not once a round for a peer that keeps pushing the
-  same body, and a rewrite that would erase an unreadable line refuses and names it. A last line a
-  crash cut short is closed before the next append — a fragment that is not JSON is dropped, a
-  complete line is kept — so a torn line never swallows the operation that follows it. The
-  per-shard fold state and its metadata side maps are checkpointed at
-  `state/<node>/checkpoint.json` as a derived acceleration cache: writes update the in-memory
-  fold through the authored-shard write-through path and mark the checkpoint dirty, which
-  maintenance, compaction or graceful shutdown flushes so a crash replays the shard tail; as-of
-  and historical reads bypass the current-state checkpoint and fold the retained log at the
-  requested cut. When `keyFile` is set, shards, checkpoints, state, configuration, blobs,
-  quarantine and daemon peer knowledge are sealed with AES-256-GCM.
+- Reads fold all shards; normal writes append only to the local shard. Each shard is decoded once
+  and cached against a cheap fingerprint (see
+  [Concepts](concepts.md#storage-reads-and-checkpoints)), so a read re-parses only changed shards
+  and the folded graph is memoized. A malformed shard line is skipped and reported once per source
+  and set of lines, with its count and line numbers; a rewrite that would erase an unreadable line
+  refuses and names it. A last line cut short by a crash is closed before the next append: a
+  non-JSON fragment is dropped and a complete line is kept. The per-shard fold state and metadata
+  side maps are checkpointed at `state/<node>/checkpoint.json` as a derived acceleration cache:
+  writes update it in memory and mark it dirty, maintenance, compaction or graceful shutdown
+  flushes it, and a crash replays the shard tail; as-of and historical reads bypass the
+  current-state checkpoint and fold the retained log at the requested cut. When `keyFile` is set,
+  shards, checkpoints, state, configuration, blobs, quarantine and daemon peer knowledge are sealed
+  with AES-256-GCM.
 - **Compaction** — online and via `noonien compact`: rewrite a node's shard keeping, per element,
   only the operations no later one shadows, as a compare-and-swap that re-reads and retries on a
   conflict. Each compaction stamps a `shard.compact` metadata operation (never a graph element)
@@ -139,9 +134,9 @@ shards peer to peer, needing only IP reachability.
 ### Gossip sync — `nooniend`
 
 A companion daemon that replicates the shard directory **peer to peer**, so `server-noonien` keeps the
-`file` backend on a local directory with a full replica and needs no shared area. It is the
-project's headline feature: [`README.md`](../README.md) documents how to run and configure it; this
-section records the design decisions and the reasons for them.
+`file` backend on a local directory with a full replica and needs no shared area.
+[`README.md`](../README.md) documents how to run and configure it; this section records the design
+decisions and their rationale.
 
 The transport is **underlay-agnostic**: it only needs IP reachability between peers, so it runs over
 any VPN (WireGuard, Tailscale, OpenVPN, Netbird, ZeroTier, ...) or a plain LAN, with no dependency
@@ -161,15 +156,15 @@ on a specific provider.
   certificate's common name to a node id, so a peer may only push the shards it owns while reads
   stay open to any authenticated peer — which is what lets a node relay. A VPN's own encryption is
   welcome but not relied on. Without TLS the daemon trusts the underlay.
-- **Bind `0.0.0.0:PORT` (configurable), limited by the host firewall / the VPN** — portable across
-  any underlay; the exposure is contained by the firewall, as on the hosts today.
+- **Bind `0.0.0.0:PORT` (configurable), limited by the host firewall or VPN** — portable across
+  any underlay; the exposure is contained by the network boundary.
 - **No consensus; eventual delivery only** — operations are idempotent and the fold is commutative,
   so anti-entropy needs no ordering and no coordinator, only that the deltas eventually arrive.
 - **Repair and relay** — a node whose own shards are lost or truncated recovers them from any
   peer's replica, re-appending operations that already belong to it; a node serves every replica it
   holds, so an offline peer keeps converging through any online one.
-- **Compaction generation and snapshot replacement** — the owner bumps a per-shard generation on
-  every compaction, announced in `/shards`; a peer that sees a newer generation replaces its replica
+- **Compaction generation and snapshot replacement** — the compacting node bumps a per-shard
+  generation on every compaction, announced in `/shards`; a peer that sees a newer generation replaces its replica
   with the compacted shard (a snapshot, then deltas), so replicas converge to the compacted content
   and the high-water mark stays unambiguous for recovery.
 - **Efficiency: delta transfer by `seq`, indexed per shard** — each shard is decoded once into an id
@@ -206,73 +201,48 @@ on a specific provider.
 - **Verified entries** — an entry learned from a node's own `/info` (or an operator seed) is
   authoritative and cannot be overridden by gossip; an address that serves a different node than the
   entry claims is dropped.
-- **Physical deletion as a per-element, knowledge-gated collection** — a delete is a tombstone, so
-  the log keeps it unless something removes it, and removing it while a concurrent add that folded
-  the element still exists would revive it. `nooniend` prunes the shadowed operations of the shard
-  it owns, then drops a surviving tombstone once no peer off the mesh could causally contest its
-  element. Two conditions gate it per peer: the peer's durable knowledge frontier (persisted per
-  peer in `.nooniend-peers.json`) must be a subset of what this node already holds — a peer holding
-  any operation this node lacks could hold a relayed operation on the element — and it must cover no
-  operation of the element, so only a peer that folded it is a possible competitor; a peer that
-  never folded it can still mint a coincident element, which the fold decides as a concurrent
-  genesis. An element that appeared while a peer was away is collectable at once; one the peer knew
-  stays frozen until it returns or is departed. The evidence the gate reads is the operation the
-  peer knew, which may be on another node's shard (a delete by one node of an element another
-  created), so the node that authored it keeps it too: no node prunes a shadowed operation on an
-  element a retained off-mesh peer's frontier covers. A peer still reachable but not exchanged with
-  suspends collection, and a suspended round drops nothing at all — neither a tombstone nor the
-  operation that proves a peer knew the element; forgetting a peer (the membership TTL) does not
-  unblock it, but `daemon.revoked` and `daemon.departed` do. Single-node needs no gate, so it
-  collects immediately — the official server's physical deletion, without giving up convergence in a
-  mesh. Without the daemon collection needs the operator's promise (`gc`: this directory is
-  written by this node alone) and a directory that proves it — a peer that is absent or not yet
-  synced leaves no trace — so the server's maintenance and `noonien compact` prune only
-  until it is declared, and refuse when the declaration is contradicted by another node's shard.
-  **Why the server cannot borrow the daemon's guard:** the decision needs the per-author frontiers of
-  every peer (`Collection.peers`) and this node's own high-water marks, while the daemon's
-  `/watermark` reports one stable high-water mark per shard — enough to say how far a peer has got,
-  not which author could still hold an unseen operation on an element. A guard built from it would
-  answer "safe" where it cannot know, so the guard stays the daemon's and the server keeps its
-  promise.
-  Where a daemon owns the directory it holds the peer knowledge and collects, so it is the only
-  writer that maintains the shard: the server and `noonien compact` keep their whole view there,
-  because a shadowed operation is the evidence the daemon's gate reads. The daemon replicates a
-  **directory**, so a non-`file` `backend` is refused. How long each peer has been away and
-  how many elements stay frozen are exposed as metrics.
+- **Physical deletion as knowledge-gated collection** — a delete is a tombstone; removing it while
+  a concurrent add exists would revive the element. `nooniend` prunes shadowed operations on the
+  shard it owns, then drops a surviving tombstone once no off-mesh peer could causally contest its
+  element. The gate reads each peer's durable knowledge frontier (persisted in
+  `.nooniend-peers.json`): the frontier must be a subset of what this node holds and must cover no
+  operation of the element. A reachable peer that has not been exchanged with suspends collection
+  for the round, and a suspended round drops neither tombstones nor the operations that prove a peer
+  knew the element. Collection requires a stable round over the live set; `daemon.departed` drops a
+  node's authorship from the gate, while membership TTL expiry does not. A single-node mesh needs no
+  gate and collects immediately. The full rules are in
+  [Concepts](concepts.md#deletion-and-collection).
+
+  The server cannot borrow the daemon's guard: per-author frontiers are needed to know which author
+  could still hold an unseen operation on an element, whereas `/watermark` reports one stable
+  high-water mark per shard. Without the daemon, server maintenance and `noonien compact` prune
+  shadowed operations and keep tombstones until the operator declares `gc` (this directory is
+  written by this node alone) and no other node's shard contradicts it. Where a daemon owns the
+  directory, it is the only writer that maintains the shard; the server and `noonien compact` keep
+  their whole view there because shadowed operations are the evidence the gate reads. The daemon
+  replicates a directory, so it refuses non-`file` backends. Away time and frozen elements are
+  exposed as metrics.
 - **Bootstrap adapters: static seed, DNS SRV and Tailscale** — a static list always works; DNS SRV
   is the most provider-neutral discovery where a zone exists; Tailscale needs no configuration on
   that mesh. Adapters are re-read on a timer; a bare candidate joins the mesh only once it answers
   `/info`, so a device that does not run the daemon is never adopted, while a static
   `node@host:port` seed names its node id explicitly and enters membership directly on the first
   discovery. Adding Netbird, ZeroTier or Kubernetes later is local.
-- **Bounded retention: retire a silent peer without weakening the gate** — the durable metadata a
-  collection depends on grows with the peers that vanish, and the peers gone the longest are exactly
-  the ones that must be remembered. After `daemon.forgetAfter` (default 180 days) a peer is
-  **retired**, which moves _where_ the protection lives and never _which_ elements are guarded: an
-  **accounted** peer (its frontier is a subset of what this node holds) is merged into a durable
-  **retired frontier**, one elementwise maximum per author, which is exactly the union of the
-  per-element decisions it and its fellow retirees would have made — over one map bounded by the
-  shards this node holds, not one map per peer; an **unaccounted** peer leaves a durable
-  **blanket**, the same "it could hold anything" that gated it while it was live. A peer record the
-  daemon cannot parse leaves a blanket too: the protection is unknown, and reading it as "this peer
-  holds nothing" would unblock instead of conservatively blocking — the durable record is also
-  synced before it is renamed and an unreadable one stops the daemon, empty included. Nothing is
-  forfeited by retiring, so the window can be on by default and `daemon.revoked`/`daemon.departed` stay
-  the only forfeiture (a maximum cannot be un-merged, so a node must be departed before its window
-  expires). Two details make it sound: the _comparison_ is kept rather than the elements it once
-  covered — a per-element pin computed at expiry would miss a tombstone created **after** the expiry
-  — and a frontier that claims an author this node cannot serve is never recorded, so a peer cannot
-  freeze the mesh with a claim it cannot back. A claimed node that was never reached has nothing to
-  materialise and gates nothing while it stays silent: it holds nothing this node pushed, and every
-  operation it can answer causally is authored by a node that gates for itself. What remains of
-  liveness is stated too: collection needs a **stable
-  round over the live set** — every still-reachable retained peer exchanged with, none holding
-  anything this node lacks — while over the peer history it needs no barrier, which is exactly what
-  the durable frontier buys. A `daemon.fanout` cap excludes `daemon.gc` for that reason. And
-  the one place a human decision remains is stated too: a peer that is both unreachable and
-  unverifiable — one holding operations this node cannot read — blocks collection until the operator
-  departs it, so the window bounds metadata
-  without removing the decision.
+- **Bounded retention: retire a silent peer without weakening the gate** — durable collection
+  metadata grows with vanished peers. After `daemon.forgetAfter` silence (default 180 days) a peer
+  is **retired**, moving its protection into durable form without changing which elements are
+  guarded. An **accounted** peer (its frontier is a subset of local state) merges into one durable
+  **retired frontier**, an elementwise maximum per author bounded by this node's shards. An
+  **unaccounted** peer leaves a durable **blanket** ("could hold anything"); an unparseable peer
+  record also leaves a blanket and is synced before rename. Retiring forfeits nothing, so the window
+  is on by default; `daemon.revoked`/`daemon.departed` remain the only forfeiture, and a node must
+  be departed before its window expires because a maximum cannot be un-merged. Protection is stored
+  as frontiers rather than per-element pins, so a tombstone created after expiry is still covered,
+  and a frontier claiming an author this node cannot serve is never recorded. Collection still
+  needs a stable round over the live set, which is why `daemon.fanout` excludes `daemon.gc`. A peer
+  that is unreachable and unverifiable blocks collection until the operator departs it: the window
+  bounds metadata without removing that decision. See
+  [Concepts](concepts.md#deletion-and-collection).
 
 ## Tool surface
 
@@ -304,9 +274,10 @@ settle or `key: value` write is a tombstone of what it replaces plus an add of w
 they introduce no operation type and leave the nine unchanged. Deprecated grouped names
 (`noonien_find`, `noonien_edit`, `noonien_decide`) and flat 1.x/2.0 aliases stay callable (never
 listed in `tools/list`), including legacy-only `update_observations`. `read_graph` and
-`search_nodes` take optional paging
-(and a single-type filter) beside the official server's own `entityTypes` and `observationLimit`,
-all of which default to the official behaviour.
+`search_nodes` also accept optional additive inputs: `limit`/`offset` on `read_graph` and
+`offset`/`entityType` on `search_nodes`, beside the official inputs (`entityTypes` and
+`observationLimit` on `read_graph`, `limit` and `observationLimit` on `search_nodes`, and
+`observationLimit` on `open_nodes`), all defaulting to the official behaviour.
 
 Two decisions shape this surface:
 
@@ -354,54 +325,33 @@ peer-to-peer replication daemon; it takes no operational arguments (only the hel
 
 ## Testing
 
-- Property-based tests for the CRDT laws (idempotence, commutativity, associativity, convergence)
-  and that compaction preserves the merged graph.
-- Unit tests for the fold, the shard log, the graph and metadata operations, incremental and
-  checkpointed reads, HLC ordering, scopes and layout, search/BM25, blobs, sealing, export/restore
-  and the maintenance commands.
-- Integration tests over the real serving entry (stdio and Streamable HTTP, both protocol eras)
-  asserting the nine-tool drop-in contract, the listed extension tools and deprecated grouped and
-  flat aliases, resources, progress and logging.
-- Conformance against pinned `@modelcontextprotocol/server-memory`; migration round-trips from an
-  official `memory.jsonl`; the mixed v1/v2 mesh matrix, snapshot bootstrap, blob replication and
-  fault injection; parser/route fuzzing, benchmark thresholds and the multi-process mesh smoke/soak.
-- Gossip: unit tests for the replica store, membership, bootstrap, configuration (including the
-  membership TTL forget and the revocation list), the seeded sampler and the shard digest; a
-  property test that reconciliation converges from any generated set of shards — including when only
-  a subset of pairs reconciles each round; the digest path converges and falls back to the list for
-  a peer without the capability; a newer compaction generation replaces a stale replica, and
-  propagates through a fanout-capped mesh within a round budget; integration tests over the real
-  HTTP service — health, info, digest, coverage, ops, snapshots, blobs, sync, peers, status, graph,
-  metrics and watermark routes — and over TLS with per-peer certificates.
-- `npm run docs:check` keeps every registered tool, resource template, CLI command, capability,
-  route, setting environment variable and client id aligned with the code and checks relative links
-  and anchors; `npm run test` verifies that the client snippets equal the shipped setup snippets.
+- Property tests cover the CRDT laws (idempotence, commutativity, associativity, convergence) and
+  that compaction preserves the merged graph.
+- Unit and integration tests cover the fold, shard log, metadata operations, incremental and
+  checkpointed reads, HLC ordering, scopes, retrieval, blobs, sealing, export/restore, maintenance,
+  the real serving entry on both protocol eras and transports, the nine-tool drop-in contract,
+  extension tools, aliases and resources.
+- Conformance, mesh and gossip tests cover the pinned official server, migration round-trips, mixed
+  v1/v2 compatibility, reconciliation convergence, membership, bootstrap, digest fallback,
+  compaction generations, snapshots, blob replication, TLS routes, fault injection, fuzzing and
+  benchmark thresholds.
+- `npm run docs:check` keeps registered tools, resources, CLI commands, capabilities, routes,
+  environment variables and client ids aligned with the code and checks links and anchors.
+  [`CONTRIBUTING.md`](../CONTRIBUTING.md) describes the full gate and workflow.
 
 ## Documentation
 
-`README.md` and the guides under `docs/` are the project's snapshot documentation: they describe
-how things are, without history or before/after diffs, and are revised alongside the code.
-`CHANGELOG.md` is the one historical log, kept concise by hand with grouped bullets of user-visible
-changes per release; release
-highlights ([`whatsnew_v2.md`](whatsnew_v2.md)), upgrade guides
-([`migration.md`](migration.md), [`configuration-env.md`](configuration-env.md)), frozen reports
-([`paper.md`](paper.md), [`benchmark_v2.md`](benchmark_v2.md)) and forward-looking plans
-([`wayforward/`](wayforward/)) are the deliberate exceptions.
-`README.md` is the user-facing overview: what server-noonien is, the three commands, sharing across
-machines, the configuration summary, how the CRDT and compaction work, drop-in compatibility and
-security. Each guide under `docs/` opens with a quick summary and continues with a detailed reference
-and examples: [Getting started](getting-started.md), [MCP tools and resources](mcp-tools.md),
-[CLI reference](cli.md), [Recipes](recipes.md), [Concepts](concepts.md),
-[Configuration](configuration.md), [Authentication](authentication.md),
-[Scopes and deployment](scopes.md), [Operations](operations.md), [Client setup](clients.md),
-[Export format](export-format.md), [Migration](migration.md) and the
-[legacy environment reference](configuration-env.md).
-This document is the architecture and the design decisions behind it, the tool surface, the CLI,
-distribution, testing and the current state; the [wire protocol](protocol.md) and the frozen
-[technical report](paper.md) complete it, and work that is explicitly forward-looking lives under
-[`docs/wayforward/`](wayforward/) and is not duplicated here. The one index of every document is
-[`docs/README.md`](README.md); the package is also self-documenting from the binaries
-(`--help`, `noonien help <command>`, `nooniend --help`) and in-band at `memory://guide`.
+`README.md` and the guides under `docs/` are snapshot documentation: they describe the current state
+without history or before/after diffs and are revised alongside the code. `CHANGELOG.md` is the one
+historical log, kept by hand with concise grouped bullets of user-visible changes per release.
+Release highlights ([`whatsnew_v2.md`](whatsnew_v2.md)), upgrade guides ([`migration.md`](migration.md),
+[`configuration-env.md`](configuration-env.md)), frozen reports ([`paper.md`](paper.md),
+[`benchmark_v2.md`](benchmark_v2.md)) and forward-looking plans ([`wayforward/`](wayforward/)) are
+the deliberate exceptions. [`docs/README.md`](README.md) is the single index of every document;
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) describes the contribution and documentation rules. This
+document covers architecture, design decisions, the tool surface, CLI, distribution, testing and
+the current state; the [wire protocol](protocol.md) completes it. The binaries are self-documenting
+(`--help`, `noonien help <command>`, `nooniend --help`) and the server serves `memory://guide`.
 
 ## Current state
 
@@ -463,7 +413,7 @@ distribution, testing and the current state; the [wire protocol](protocol.md) an
   adaptive topology uses fanout-capped sampling with a seeded RNG and opt-in relays, a fixed-size
   digest above a threshold, a membership channel split and a conservative stable watermark. The
   forward plan beyond one island (partial replication, snapshot publication, federation) is in
-  [`wayforward/v3.md`](wayforward/v3.md#g8--scaling-beyond-one-island-100010000-nodes).
+  [`wayforward/v3.md`](wayforward/v3.md#scaling-beyond-one-island-100010000-nodes).
 - **Packaging** — npm metadata and three commands (`server-noonien`, `noonien`, `nooniend`) on the
   public npm registry. CI runs the gate on Node 26 and Node 24 (`engines >= 24`), runs the
   guarantees job (fuzz, benchmarks, mesh smoke) on the Node 26 baseline, and verifies the packed

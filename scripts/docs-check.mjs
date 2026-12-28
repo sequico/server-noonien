@@ -248,7 +248,7 @@ function headingSlug(heading) {
     .replace(/`/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/[^\p{L}\p{N}_\s-]/gu, "")
     .replace(/\s/g, "-")
 }
 

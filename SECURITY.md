@@ -20,9 +20,9 @@ a way to make the server or daemon read or write outside its shard directory, ex
 code, lose or corrupt shard data, or accept replication from an unauthorised peer.
 
 Out of scope: the underlay network and its credentials (a VPN, a shared mount, an object store, the
-gossip TCP port), the effect of running the gossip daemon without TLS (it trusts the underlay), and
-the MCP client's own configuration, and the sync tool's own behaviour in a shared area (its latency,
-and the conflict copies it may leave — noonien neither verifies nor retransmits).
+daemon's replication port); the effect of running `nooniend` without TLS, since it trusts the
+underlay; the MCP client's own configuration; and the sync tool's behaviour in a shared area (its
+latency and any conflict copies it leaves — noonien neither verifies nor retransmits them).
 
 Three assumptions the collection gate makes explicit, and does not defend against:
 
@@ -55,20 +55,24 @@ The package spawns external processes only through `execFile`, never a shell:
 
 No tool input or peer-supplied string ever reaches a command line, so the calls carry no injection
 path. The MCP server (`server-noonien`) imports neither the daemon nor the Tailscale adapter. A
-static source scanner flags the `node:child_process` import itself (`MTC-SRC-002` in mcprush's
-trust report for the listing): that is the capability, not a vulnerability.
+static scanner may flag the `node:child_process` import itself; that is the capability, not a
+vulnerability.
 
 ## Runtime and authentication
 
-- **Node 24 or later** is supported (`engines.node >= 24`); the development and CI baseline is Node 26.
+- **Node 24 or later** is supported (`engines.node >= 24`).
 - The stdio server and CLI are local processes under the host's operating-system permissions.
-- The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/reload`) is off by default and binds
-  loopback; exposing it requires bearer authentication (`auth.mode = "bearer"`) and TLS when
-  non-loopback (or an explicit trusted TLS-terminating proxy); list extra browser or alternate-host
-  origins in `http.allowedOrigins` when they are used. Bearer tokens authorize `memory:read`,
-  `memory:write` and `memory:admin`; tool profiles only narrow the tools the scopes already allow.
-  Refused tool calls and authentication failures are logged structurally. Foreign browser origins
-  and foreign Host headers are refused, and no CORS headers are sent.
+- The Streamable HTTP transport (`/mcp`, `/metrics`, `/admin/reload`) is off by default: when
+  enabled with `auth.mode = "off"`, it binds `127.0.0.1:3001` only. A non-loopback bind with
+  `auth.mode = "off"` is refused unless `http.allowInsecure: true` is set; that flag exposes every
+  route without authentication and is intended only for trusted private networks. With
+  `auth.mode = "bearer"`, a non-loopback bind requires TLS (`http.tls`) or `http.behindProxy: true`
+  behind a trusted TLS-terminating proxy; `http.allowInsecure` does not relax bearer mode. List
+  extra browser or alternate-host origins in `http.allowedOrigins` when they are used. Bearer
+  tokens authorize `memory:read`, `memory:write` and `memory:admin`; tool profiles only narrow the
+  tools the scopes already allow. Refused tool calls and authentication failures are logged
+  structurally. Foreign browser origins and foreign Host headers are refused, and no CORS headers
+  are sent.
 
 ## Encryption at rest and TLS
 
@@ -88,19 +92,20 @@ trust report for the listing): that is the capability, not a vulnerability.
 
 ## Purge and erasure limits
 
-`noonien forget` erases covered operations from authored shards, checkpoints and quarantine and
-records opaque digests/markers/acks. `--apply` also removes unreferenced blobs where local
-collection is permitted (`memory`, `s3`, a daemon-less `file` store with `gc: true` and no other
-node's shard, or the daemon's gated collection after `blobs.graceMs` in a daemon-owned directory);
-a daemon-less `file` store with `gc: false` keeps them until collection is allowed. Applying a
-pending purge marker or enforced retention erases any attachment blobs the node still holds for
-the purged operations immediately when no remaining operation references them, regardless of that
-gate and grace window.
-The purge view hides covered content in every read, search, export and doctor surface even before
-replicas are replaced. Erasure cannot reach copies already exported outside the store, or revoked
-or unreachable nodes; completion is certified only by acknowledgements from reachable replicas and
-the blob-absence acks recorded for collected blobs. Exported snapshot paths are reported as
-warnings.
+- `noonien forget` erases covered operations from authored shards, checkpoints and quarantine and
+  records opaque digests, markers and acks. `--apply` also removes unreferenced blobs where local
+  collection is permitted (`memory`, `s3`, a daemon-less `file` store with `gc: true` and no other
+  node's shard, or the daemon's gated collection after `blobs.graceMs` in a daemon-owned directory);
+  a daemon-less `file` store with `gc: false` keeps them until collection is allowed.
+- Applying a pending purge marker or enforced retention erases any attachment blobs the node still
+  holds for the purged operations immediately when no remaining operation references them,
+  regardless of that gate and grace window.
+- The purge view hides covered content in every read, search, export and doctor surface even before
+  replicas are replaced.
+- Erasure cannot reach copies already exported outside the store, or revoked or unreachable nodes;
+  completion is certified only by acknowledgements from reachable replicas and the blob-absence acks
+  recorded for collected blobs. `noonien forget` reports a warning for each path recorded by an
+  export marker, because a snapshot exported outside the store may still contain purged content.
 
 ## Supported versions
 

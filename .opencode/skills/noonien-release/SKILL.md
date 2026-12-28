@@ -17,15 +17,21 @@ require the owner's approval.
 2. Before triggering the Release workflow, cut the top heading of `CHANGELOG.md` by hand to the
    version release-please will compute, formatted `## X.Y.Z (YYYY-MM-DD)`. release-please has
    `skip-changelog: true` and never edits this file; the preflight rejects `## Unreleased`.
+   Keep `docs/publication.json` in sync with the public snapshot and run `npm run docs:sync` when
+   it changes; `npm run docs:check` verifies that README links are npm-safe and that `package.json`,
+   `server.json` and `mcpb/manifest.json` descriptions agree.
 3. Trigger the **Release** workflow manually (`workflow_dispatch`, the "Run workflow" button). It
    does everything else itself: release-please opens or refreshes the Release PR, the workflow gates
-   its head (`npm run gate`) and runs the **release preflight** (`npm run release:check`: every
-   versioned artifact and packed tarball agrees, every `bin` is in the tarball, the changelog's top
-   heading is exactly the version going out with its date), then merges it, then release-please tags
-   `vX.Y.Z` and creates the GitHub Release, and the same run publishes `server-noonien` to npm
-   with provenance. Ordinary pushes to `main` run CI only and never release. The former standalone
-   client package `@sequico/noonien-htclient` is retired in 2.1, removed from the release workflow
-   and deprecated on npm.
+   its head (`npm run gate`, including the public-docs snapshot check) and runs the **release
+   preflight** (`npm run release:check`: every versioned artifact and packed tarball agrees, every
+   `bin` is in the tarball, the changelog's top heading is exactly the version going out with its
+   date), then merges it, then release-please tags `vX.Y.Z` and creates the GitHub Release, and the
+   same run publishes `server-noonien` to npm with provenance. The publish job verifies that the
+   packed README matches the repository and that the npm, MCP Registry and MCPB metadata match the
+   snapshot; the MCPB job verifies the same metadata before packing. Ordinary pushes to `main` run
+   CI only and never release. The former standalone client package
+   `@sequico/noonien-htclient` is retired in 2.1, removed from the release workflow and deprecated on
+   npm.
 4. Nothing else to do: the `npm` environment has no required reviewers, so the publish runs
    automatically; no standalone client package is published.
 5. After the npm publish has succeeded, **deprecate only older minor and patch versions within the
@@ -63,9 +69,11 @@ require the owner's approval.
 - `release-please-config.json` — release-please configuration (no leading dot).
 - `.release-please-manifest.json` — the last released version; release-please maintains it.
 - `CHANGELOG.md` — the release history, concise hand-written grouped bullets per release.
-- `.github/workflows/release.yml` — release-please and npm publish.
+- `.github/workflows/release.yml` — release-please, npm publish, MCP Registry and MCPB attachment.
 - `scripts/release-check.mjs` — the release preflight (`npm run release:check`), including bin
   targets, packed files and changelog heading.
+- `scripts/public-docs.mjs` and `docs/publication.json` — the canonical public snapshot metadata
+  and its `--sync`/`--check` verification for npm, the MCP Registry, MCPB and README links.
 - `docs/wayforward/v3.md` — the forward-looking plan after shipped v2.
 
 ## Rules
@@ -99,3 +107,8 @@ require the owner's approval.
   match).
 - Gates run once on the tree being released; do not rerun passing gates after an unrelated docs-only
   change.
+- Public directory sync after publishing: npm, the MCP Registry and the MCPB bundle are updated by
+  the Release workflow from the verified snapshot. Glama re-scans the repository on every commit;
+  TensorBlock metadata lives in `TensorBlock/awesome-mcp-servers` and needs its entry updated when
+  `docs/publication.json` changes; mcprush reads the repository and npm package and can be checked
+  after the release. No directory credentials are stored in this repository or workflow.

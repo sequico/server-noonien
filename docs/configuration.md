@@ -2,33 +2,28 @@
 
 ## At a glance
 
-- **The settings file (config.json) is the single runtime settings source**
-  (`$NOONIEN_CONFIG_FILE`, otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
-  `~/.config/noonien/config.json`). It carries the `version: 2` format marker and groups every
-  setting into core identity/storage/profile fields and the `limits`, `blobs`, `auth`, `http`,
-  `keyring`, `s3` and `daemon` sections. `server-noonien --config <path>` is equivalent to setting
-  `NOONIEN_CONFIG_FILE` for that process.
-- **Precedence**: CLI operation flags > settings file (config.json) > defaults. v1 setting
-  environment variables are not read as runtime values or aliases once a v2 settings file exists.
-- **Seamless automatic v1 migration**: every v2 entry point (stdio server, HTTP server, daemon,
-  one-shot CLI) detects an unversioned v1 config file and/or recognised v1 environment variables,
-  merges them with v1 precedence (`env > file > defaults`), writes the canonical v2 JSON atomically
-  with mode `0600`, and continues. An existing unversioned v1 config file is backed up as
+- **The settings file is the single runtime settings source**: one versioned JSON file carrying
+  the `version: 2` format marker and grouping every setting into core identity/storage/profile
+  fields plus the `limits`, `blobs`, `auth`, `http`, `keyring`, `s3` and `daemon` sections. See
+  [Configuration file location](#configuration-file-location) for its path, `--config`, disabling
+  and missing-path rules.
+- **Precedence**: CLI operation flags > settings file > defaults. v1 setting environment variables
+  are not read as runtime values or aliases once a v2 settings file exists.
+- **Automatic v1 migration**: migration runs before every non-help/version CLI command (including
+  `upgrade --check`, `status` and `doctor`) and on first invocation of `server-noonien` or
+  `nooniend`. It detects an unversioned v1 settings file and/or recognised v1 environment
+  variables, merges them with v1 precedence (`env > file > defaults`), writes the canonical v2 JSON
+  atomically with mode `0600`, and continues. An existing unversioned file is backed up as
   `config.json.v1.bak`; an environment-only migration creates the v2 file without a backup. Once
   the v2 JSON exists, v1 environment variables are ignored and `status`/`doctor` report a named
   migration hint.
-- **`NOONIEN_CONFIG_FILE=""`** (explicit empty value) disables the settings file: no v2 file is
-  read or created, recognised legacy `NOONIEN_*` environment variables resolve at runtime with v1
-  precedence, and the migration hint is suppressed. An explicit non-empty `NOONIEN_CONFIG_FILE`
-  path that does not exist fails migration/startup (`configuration file ... does not exist`); an
-  environment-only migration cannot create it.
-- **Unknown fields and wrong types fail at load** with the field path; a settings file (config.json)
-  holding `auth.token` or `keyring` values must be mode `0600`.
+- **Unknown fields and wrong types fail at load** with the field path; a settings file holding
+  `auth.token` or `keyring` values must be mode `0600`.
 - **Reload without restart**: `SIGHUP` or `POST /admin/reload` reapplies profile, limits/hygiene,
-  HTTP auth/origin policy and runtime policy from the settings file (config.json). Restart-only
-  fields (`backend`, `dir`, `nodeId`, `scope`, `s3`, `compactAfter`, `compactBytes`, `gc`,
-  `keyFile`, `http.host`/`port` and TLS) are rejected atomically; `daemon.*` is read only by
-  `nooniend`, which has no reload.
+  HTTP auth/origin policy and runtime policy from the settings file. Restart-only fields
+  (`backend`, `dir`, `nodeId`, `scope`, `s3`, `compactAfter`, `compactBytes`, `gc`, `keyFile`,
+  `http.host`/`port` and TLS) are rejected atomically; `daemon.*` is read only by `nooniend`,
+  which has no reload.
 - **Old environment names are migration inputs only** and are listed in
   [`configuration-env.md`](configuration-env.md).
 
@@ -42,10 +37,9 @@ server-noonien --config ~/.config/noonien/config.json
 
 ## Configuration file location
 
-Settings live in one structured JSON file:
+The settings file path is:
 
-- `$NOONIEN_CONFIG_FILE` when set (an explicit empty value disables the file; a leading `~` is
-  expanded);
+- `$NOONIEN_CONFIG_FILE` when set (a leading `~` is expanded);
 - otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
   `~/.config/noonien/config.json`.
 
@@ -53,33 +47,41 @@ Settings live in one structured JSON file:
 
 Every field is optional and falls back to its default; the `version: 2` marker is written by
 migration and by `noonien upgrade`. The file is validated at load: an unknown field or a wrong
-value type fails with the field path instead of being ignored. A settings file (config.json) that
-carries `auth.token` or `keyring` values must be mode `0600`. CLI operation flags override the
-settings file (config.json); v1 environment variables are migration inputs only and are ignored at
-runtime once the v2 JSON exists (see [`configuration-env.md`](configuration-env.md)).
+value type fails with the field path instead of being ignored. A settings file that carries
+`auth.token` or `keyring` values must be mode `0600`. CLI operation flags override the settings
+file; v1 environment variables are migration inputs only and are ignored at runtime once the v2
+JSON exists (see [`configuration-env.md`](configuration-env.md)).
 
-When the file is disabled by an explicit empty `NOONIEN_CONFIG_FILE`, no file is read or created
-and the recognised legacy `NOONIEN_*` variables apply at runtime with v1 precedence; no migration
-hint is reported. An explicit non-empty `NOONIEN_CONFIG_FILE` path that does not exist fails
-startup and migration with `configuration file <path> does not exist`; an environment-only
-migration cannot create an explicitly named missing path.
+An explicit empty `NOONIEN_CONFIG_FILE` disables the settings file: no file is read or created,
+recognised legacy `NOONIEN_*` variables resolve at runtime with v1 precedence, and the migration
+hint is suppressed. An explicit non-empty `NOONIEN_CONFIG_FILE` path that does not exist fails
+migration and startup with `configuration file <path> does not exist`; an environment-only
+migration writes only when the effective path is the default derived path and cannot create an
+explicitly named missing path.
 
-`noonien upgrade` writes a starter settings file (config.json, mode `0600`) at the effective
-configuration path when none exists (the resolved settings-file path, not an assumed default);
-`noonien upgrade --check` reports without creating scope containers or a starter config (the
-one-time automatic v1 settings migration still writes the config file on first start), and an
-explicit `NOONIEN_CONFIG_FILE` path must already exist. `noonien upgrade` takes an exclusive store
-lock only on the `file` backend; on `s3` and `memory` there is no lock or live-writer detection, so
-stop writers (`server-noonien` and `nooniend`) manually before running it. `noonien doctor` does
-not modify authored shards, configuration or the derived checkpoint during the check.
+Migration runs before every non-help/version CLI command (including `upgrade --check`, `status` and
+`doctor`) and on first invocation of `server-noonien` or `nooniend`. It merges an unversioned v1
+settings file and/or recognised v1 environment variables (`env > file > defaults`) into the
+canonical v2 JSON, written atomically with mode `0600`. An existing unversioned file is backed up
+as `config.json.v1.bak`; an environment-only migration creates the v2 file without a backup. The
+doctor check itself does not modify authored shards, the settings file or the derived checkpoint,
+but the migration that runs before it can write the settings file once.
 
-A running server reads the settings file (config.json) at startup; one-shot CLI commands read it
-on each invocation. To apply a changed file to a running server without restarting, send `SIGHUP`
-(stdio and Streamable HTTP) or `POST /admin/reload` (Streamable HTTP, `memory:admin` scope, returns
-`200` with a report or `400` with `{ "error": ... }`). A refused reload leaves the previous settings
-in force atomically: `SIGHUP` logs `config reload failed: ...` to stderr and keeps the old settings;
-`POST /admin/reload` answers `400` and keeps the old settings. The reload re-reads the settings file
-(config.json) and applies the non-bind subset:
+`noonien upgrade` writes a starter settings file (mode `0600`) at the effective configuration path
+when none exists, and creates the scope container when a non-default scope is configured.
+`noonien upgrade --check` reports without writing scope containers, a starter config or taking a
+store lock (the one-time automatic migration still runs first and may write the settings file), and
+an explicit `NOONIEN_CONFIG_FILE` path must already exist. `noonien upgrade` takes an exclusive
+store lock only on the `file` backend; on `s3` and `memory` there is no lock or live-writer
+detection, so stop writers (`server-noonien` and `nooniend`) manually before running it.
+
+A running server reads the settings file at startup; one-shot CLI commands read it on each
+invocation. To apply a changed file to a running server without restarting, send `SIGHUP` (stdio
+and Streamable HTTP) or `POST /admin/reload` (Streamable HTTP, `memory:admin` scope, returns `200`
+with a report or `400` with `{ "error": ... }`). A refused reload leaves the previous settings in
+force atomically: `SIGHUP` logs `config reload failed: ...` to stderr and keeps the old settings;
+`POST /admin/reload` answers `400` and keeps the old settings. The reload re-reads the settings
+file and applies the non-bind subset:
 
 - **Tool profile** — `profile` and `tools` (existing legacy sessions get
   `notifications/tools/list_changed` and refreshed tools);
@@ -203,9 +205,9 @@ validated by a strict schema (unknown fields and wrong value types fail as malfo
   fingerprint is re-read when a request authenticates. Editing it to a missing, mispermissioned or
   malformed file makes bearer requests fail closed with `401` and an `auth_failure` structured log
   until fixed; replace it atomically (write a temporary file and rename) rather than in place.
-- The settings file (config.json) itself must be mode `0600` when it carries `auth.token` or
-  `keyring` values. `auth.tokensFile` has its own mode-`0600` enforcement; `keyFile` is separate
-  and is not subject to that rule.
+- The settings file itself must be mode `0600` when it carries `auth.token` or `keyring` values.
+  `auth.tokensFile` has its own mode-`0600` enforcement; `keyFile` is separate and is not subject
+  to that rule.
 - `keyring` values: see [`keyring`](#keyring).
 
 ### `http`
@@ -247,16 +249,17 @@ this section at startup and has no reload.
 - `peers` — static seed list (string or string array).
 - `dnsSrv` — DNS SRV discovery domain.
 - `tailscale` (`false`) — discover seeds from `tailscale status`.
-- `discoverInterval` (`300`) — discovery refresh seconds.
+- `discoverInterval` (`300`) — discovery refresh seconds (`0` reads discovery once at startup).
 - `interval` (`30`) — anti-entropy interval seconds.
 - `push` (`true`) — reconcile on local shard change.
 - `fanout` (`0`) — peers sampled per round (`0` = all); a cap excludes `gc`, so the daemon refuses
   the combination.
-- `digestMinShards` (`32`) — digest threshold.
+- `digestMinShards` (`32`) — shard count at or above which the digest is exchanged (`0` always
+  uses the digest when the peer supports it).
 - `channels` (`false`) — separate membership channel.
 - `relay` — relay/super-peer node ids (string array).
 - `gc` (`true`) — collect tombstones under the safety gate.
-- `forgetAfter` (`15552000`) — retirement window in seconds.
+- `forgetAfter` (`15552000`) — retirement window in seconds (`0` never retires a peer).
 - `suspectAfter` (`3`) / `deadAfter` (`6`) — failed exchanges before suspect/dead.
 - `deadRetry` (`300`) — seconds before retrying a dead peer.
 - `membershipTtl` (`604800`) — seconds before forgetting a dead peer.
@@ -280,22 +283,20 @@ this section at startup and has no reload.
 
 ## Environment variables and v1 migration
 
-The only runtime environment pointer is `NOONIEN_CONFIG_FILE` (the settings-file path;
-`server-noonien --config <path>` is its CLI equivalent). An explicit empty value (`""`) disables
-the settings file: no v2 file is read or created, recognised legacy `NOONIEN_*` variables resolve
-at runtime with v1 precedence, and the migration hint is suppressed. An explicit non-empty path
-that does not exist fails migration/startup; an environment-only migration cannot create it and
-writes only when the effective path is the default derived path.
+The only runtime environment variable is `NOONIEN_CONFIG_FILE`, the settings-file path
+(`server-noonien --config <path>` is its CLI equivalent). Path resolution, disabling with an
+explicit empty value, missing-path failure and migration timing are described under
+[Configuration file location](#configuration-file-location).
 
 Every v1 setting variable in [`configuration-env.md`](configuration-env.md) — `NOONIEN_*`,
-`NOONIEND_*` and `MEMORY_FILE_PATH` — is a **migration input** for the automatic first-start
-migration, not a runtime alias: `MEMORY_FILE_PATH` migrates into `memoryFilePath`, and after the v2
-settings file (config.json) exists they are ignored and reported by `status`/`doctor`. The dynamic
-`NOONIEN_KEYRING_<name>` variables are likewise migration-only and become literal `keyring.<name>`
-entries; they are not read as runtime overrides once the v2 file exists.
+`NOONIEND_*` and `MEMORY_FILE_PATH` — is a **migration input**, not a runtime alias:
+`MEMORY_FILE_PATH` migrates into `memoryFilePath`. Once the v2 settings file exists they are
+ignored and reported by `status`/`doctor`. Dynamic `NOONIEN_KEYRING_<name>` variables are
+migration-only and become literal `keyring.<name>` entries; they are not read as runtime overrides
+once the v2 file exists.
 
-v1 settings migration happens automatically at startup. Non-setting process variables (`HOME`,
-`XDG_CONFIG_HOME`, S3 credential chain, `USER`, `HOSTNAME`, ...) keep their normal meaning.
+Non-setting process variables (`HOME`, `XDG_CONFIG_HOME`, S3 credential chain, `USER`,
+`HOSTNAME`, ...) keep their normal meaning.
 
 ```sh
 # v2 settings live in config.json

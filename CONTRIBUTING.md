@@ -1,10 +1,11 @@
 # Contributing
 
-Thanks for your interest in server-noonien. This is the short version; the project rules in
-[`AGENTS.md`](AGENTS.md) are the authoritative ones. Read [`README.md`](README.md) for usage and
-[`docs/plan.md`](docs/plan.md) for the design, and follow the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md). By
-contributing you agree that your contributions are licensed under the [Mozilla Public License
-2.0](LICENSE).
+Thanks for your interest in server-noonien. Read [`README.md`](README.md) for usage,
+[`docs/plan.md`](docs/plan.md) for the design, and follow the
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md). Coding and repository conventions for human and automated
+contributors are in [`AGENTS.md`](AGENTS.md); this guide is the canonical contributor workflow. By
+contributing you agree that your contributions are licensed under the
+[Mozilla Public License 2.0](LICENSE).
 
 ## Ground rules
 
@@ -23,13 +24,13 @@ npm run gate       # audit + check + typecheck + test + build + docs:check
 ```
 
 `npm run gate` must pass with **zero errors, zero warnings and zero residual issues** on the tree
-that is pushed. It is not run after every change: work is committed in finished units and judged by
-a review as it goes, while the gate runs once before a push (and before a release) — see
-[`AGENTS.md`](AGENTS.md), which is authoritative. The six commands are `npm run audit`
-(`npm audit --audit-level=high`), `npm run check` (Biome), `npm run typecheck` (tsc), `npm run test`
-(Vitest), `npm run build` (tsc → `dist/`) and `npm run docs:check` (tool/env/link accuracy). The same
-audit and the same commands run in CI, so a dependency advisory fails there even if it was not run
-by hand. Node 24 or later is supported; the development and CI baseline is Node 26 (`.nvmrc`).
+that is pushed. Do not run it after every change: commit work in finished units and judge each
+change by reading and review as it goes; run the gate once before a push and once before a release.
+The six commands are `npm run audit` (`npm audit --audit-level=high`), `npm run check` (Biome),
+`npm run typecheck` (tsc), `npm run test` (Vitest), `npm run build` (tsc → `dist/`) and
+`npm run docs:check` (tool/env/link accuracy). The same audit and commands run in CI, so a
+dependency advisory fails there even if it was not run by hand. Node 24 or later is supported; the
+development and CI baseline is Node 26 (`.nvmrc`).
 
 ## Making a change
 
@@ -53,19 +54,16 @@ capabilities, routes, environment variables, client ids, links and anchors; `npm
 snippet equality), verifies the packed tarball ships the entry points, and lints and security-checks
 the workflows. The `guarantees` job (fuzzing, benchmark thresholds and the mesh smoke selection)
 runs on the Node 26 baseline. The PR title must be a Conventional Commit because a squash merge
-uses it and release-please versions from it.
+uses it and release-please versions from it. Keep a pull request focused, and describe what changed
+and why. Report security problems privately as described in [`SECURITY.md`](SECURITY.md), never in a
+public issue.
 
-Releases are automated: never run `npm publish` by hand and never create a tag or a GitHub Release.
-The manual **Release** workflow opens, gates and merges the Release PR, tags the version, publishes
-`server-noonien` to npm with Trusted Publishing and to the MCP Registry, and attaches the
-built MCPB bundle to the GitHub Release. After publishing, only older minor/patch versions of the same
-major line are deprecated; older major lines stay installable and undeprecated
-(v1 stays available when v2 ships, v2 when v3 ships). `CHANGELOG.md` is written by hand: concise
-grouped bullets of user-visible changes per release, pending changes under **Unreleased**, then the
-top heading hand-cut to
-`## X.Y.Z (YYYY-MM-DD)` for the version release-please will compute before the Release workflow is
-triggered (`npm run release:check` rejects `Unreleased` and checks that the versioned artifacts, the
-packed tarballs and the changelog heading agree before the merge). Workflow and release-config
-changes need the owner's approval. Report security problems privately as described in
-[`SECURITY.md`](SECURITY.md), never in a public issue. Keep a pull request focused, and describe
-what changed and why.
+Releases are automated with release-please: never run `npm publish` by hand and never create a tag
+or a GitHub Release. A manual **Release** workflow run handles the release (Release PR, version
+tag, GitHub Release, npm and MCP Registry publication, and the MCPB bundle). `CHANGELOG.md` stays
+hand-written: pending changes go under `Unreleased`, and before a release the maintainer turns that
+heading into `## X.Y.Z (YYYY-MM-DD)` for the version release-please will compute; release-please
+bumps the versioned artifacts from Conventional Commits. Changes to `.github/workflows/` and the
+release configuration need maintainer approval. The step-by-step release procedure is in the
+project's release skill
+([`.opencode/skills/noonien-release/SKILL.md`](.opencode/skills/noonien-release/SKILL.md)).

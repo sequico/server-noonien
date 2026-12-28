@@ -6,6 +6,9 @@
 > [`README.md`](../README.md), [`docs/plan.md`](plan.md) and the guides under [`docs/`](README.md);
 > the historical log lives in [`CHANGELOG.md`](../CHANGELOG.md).
 
+**Current status.** The standalone `@sequico/noonien-htclient` package exercised in the 2.0.1
+snapshot was retired in 2.1.0; use any MCP client over stdio or Streamable HTTP.
+
 ## At a glance
 
 - **Scope**: `server-noonien 2.0.1` on Node.js 26.15.1, four Linux hosts with `node1`–`node4` on a
@@ -43,7 +46,7 @@ report; no production store was modified.
 | node3 | Debian GNU/Linux 13 | 7.3.9-2-liquorix  | Intel Core i5-8250U |            8 |  7.5 GiB | 216.8 GiB |
 | node4 | Ubuntu 26.04.1 LTS  | 7.0.0-56-generic  | AMD EPYC            |            4 |  7.7 GiB | 178.5 GiB |
 
-The panel combines four evidence layers:
+The panel combines four parts:
 
 1. **Cost model** — deterministic in-memory and `file`-backend cases at 20,000 and 50,000 operations
    (fold, import, read-after-write, checkpoint write/load, shard/checkpoint/heap footprint),
@@ -127,13 +130,13 @@ All four nodes finished the stress run with `doctor` clean: 8,405 operations, 0 
 lines, 0 orphan relations and a matching checkpoint. After 500 deletions, `compact` pruned only
 shadowed operations (about 7 KiB per shard) because tombstones await the collector's gate.
 
-**What the numbers mean.** Current-state reads benefit from the incremental fold and checkpoint:
-a 2,000-entity graph is read in 13.8–92.1 ms and compressed from 228 KiB to 13.8 KiB (gzip) or
-6.4 KiB (Brotli). Bulk mutation is fast (150–947 entities/s, 142–471 relations/s on the fastest to
-slowest host). The write path still decodes the changed shard and persists the derived checkpoint on
-each MCP write: read-after-write grows with the retained log between 20k and 50k operations, and
-400 concurrent single-observation writes on a 6k–8.4k-operation shard reach only 1.8–8.3 qps. Keep
-write-heavy graphs compact, page reads, and partition independent memories with scopes.
+Current-state reads benefit from the incremental fold and checkpoint: a 2,000-entity graph is read in
+13.8–92.1 ms and compressed from 228 KiB to 13.8 KiB (gzip) or 6.4 KiB (Brotli). Bulk mutation is
+fast (150–947 entities/s, 142–471 relations/s across hosts). The write path still decodes the changed
+shard and persists the derived checkpoint on each MCP write: read-after-write grows with the retained
+log between 20k and 50k operations, and 400 concurrent single-observation writes on a
+6k–8.4k-operation shard reach only 1.8–8.3 qps. Keep write-heavy graphs compact, page reads, and
+partition independent memories with scopes.
 
 #### Response compression
 
@@ -150,7 +153,7 @@ Snapshot sizes are identical across nodes; the wall-clock differences track CPU 
 
 ### Four-node mesh stress and resilience
 
-All four isolated daemons and servers ran over the tailnet on dedicated test ports.
+All four isolated daemons and servers ran over a private overlay network on dedicated test ports.
 
 | Metric                   | Result                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -200,14 +203,13 @@ Final mesh status per node:
 | node3 |           8 |            17,756 |                    0/0/0 |          4299 / 3998 |        9,436 |             17,755 |   8,280,553 | 387,316 KiB | 180,692 KiB |
 | node4 |           8 |            17,756 |                    0/0/0 |          4299 / 3998 |        9,436 |             17,755 |   8,280,574 | 379,888 KiB | 177,120 KiB |
 
-**What the mesh numbers mean.** A four-node full-mesh island converges in about a second for a
-4,000-entity workload; blob replication and purge propagation complete in single-digit to low-double
-digit seconds, and a node that was offline or whose replica was corrupted rejoins without manual
-intervention. As expected for a full-replication AP island, every node stores the whole graph
-(~8.3–8.5 MB here) and holds the full log in memory (~180–285 MB for the server, ~380–392 MB for the
-daemon at this size). The compaction result confirms the documented behavior: in a daemon-owned
-directory the daemon owns tombstone collection, so `noonien compact` keeps the shards whole and
-records a new generation.
+A four-node full-mesh island converges in about a second for a 4,000-entity workload; blob
+replication and purge propagation complete in single-digit to low-double digit seconds, and a node
+that was offline or whose replica was corrupted rejoins without manual intervention. As expected
+for a full-replication AP island, every node stores the whole graph (~8.3–8.5 MB here) and holds
+the full log in memory (~180–285 MB for the server, ~380–392 MB for the daemon at this size). In a
+daemon-owned directory the daemon owns tombstone collection, so `noonien compact` keeps the shards
+whole and records a new generation.
 
 ## Effectiveness — v2 feature validation
 
@@ -233,7 +235,7 @@ binaries, each in an isolated temporary store and port set. Total suite time was
 
 - **CLI and adoption (3)** — `server-noonien`, `noonien` and `nooniend` help/version surfaces, all
   documented CLI commands, `noonien setup` snippet and dry-run/apply backup behaviour; v1→v2 JSON
-  settings migration (existing file backed up as `.v1.bak`, environment-only migration, mode `0600`,
+  settings migration (existing file backed up as `config.json.v1.bak`, environment-only migration, mode `0600`,
   legacy environment ignored afterwards, validation of unknown fields and secret-bearing file
   permissions); `memoryFilePath` first-start auto-import, idempotent restart and `noonien import` of
   official JSONL with missing-endpoint and duplicate reporting.
@@ -273,15 +275,17 @@ binaries, each in an isolated temporary store and port set. Total suite time was
   and restore idempotency on retry/conflict.
 - **Security (1)** — AES-256-GCM sealing at rest of shards, blobs and metadata, wrong-key refusal,
   `reseal` rotation and idempotence, keyring literal override and secret-bearing config `0600`.
-- **Mesh and daemon (3)** — local daemon routes (`/health`, `/status`, `/peers`, `/membership`,
-  `/shards`, `/digest`, `/coverage`, `/watermark`, `/graph`, `/blobs`, `/sync`, `/metrics`), local
+- **Mesh and daemon (3)** — local daemon routes (`/info`, `/health`, `/status`, `/peers`,
+  `/membership`, `/shards`, `/shards/digest`, `/shards/coverage`, `/watermark`, `/graph`, `/blobs`,
+  `/sync`, `/metrics`), local
   state file `0600`, `noonien status` live and fallback views, gzip snapshot route with manifest
   headers and byte-range reassembly; mTLS daemon with certificate URI scope grants, `team` scope
   replication, refusal of ungranted/missing certificates and revoked peers, non-default scope
   refusal without mTLS; empty-daemon snapshot bootstrap converging the full graph.
 - **SDK (1)** — standalone `@sequico/noonien-htclient` HTTP client (typed tools, resources, history,
-  versions, health, quota, as-of, diff, conflicts) and in-process admin client (graph access,
-  export/verify, status, audit, review, quota, forget plan/apply).
+  versions, health, quota, as-of, diff, conflicts; retired in 2.1.0, so current users reach the
+  server through any MCP client over stdio or Streamable HTTP) and in-process admin client (graph
+  access, export/verify, status, audit, review, quota, forget plan/apply).
 
 The in-repo Vitest suite remains the exhaustive unit, property, conformance and fault-injection
 layer; this panel is the black-box, cross-host evidence on the shipped binaries.
@@ -365,9 +369,9 @@ npm run gate        # audit, check, typecheck, test, build and docs-check
 ```
 
 The four-host measurements and the 32-scenario feature panel were collected on isolated temporary
-stores and dedicated ports on `node1`–`node4` using the installed `server-noonien 2.0.1` binaries;
-no production data or service was modified. `npm run bench` prints the cost-model cases and budgets
-and exits non-zero if a budget is exceeded; `npm run gate` covers the full repository verification.
+stores and dedicated ports on `node1`–`node4` using the installed `server-noonien 2.0.1` binaries.
+`npm run bench` prints the cost-model cases and budgets and exits non-zero if a budget is exceeded;
+`npm run gate` covers the full repository verification.
 Health, metrics, cost signals and operator procedures for a running deployment are documented in
 [Operations](operations.md) and [Concepts](concepts.md); the frozen 1.0.0 technical report in
 [`paper.md`](paper.md) covers the CRDT model and tombstone-collection proof.

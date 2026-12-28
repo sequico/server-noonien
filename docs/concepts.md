@@ -49,11 +49,12 @@ observations and incident relations.
 
 The graph representation of the official server is unchanged: entities carry
 observations, relations are triples. The nine drop-in tools accept every input
-the official server accepts and preserve its outputs and messages; additive
-optional inputs on the official reads — `limit`/`offset`/`entityTypes`/
-`observationLimit` on `read_graph`, `limit`/`offset`/`entityType`/
-`observationLimit` on `search_nodes`, and `observationLimit` on `open_nodes` —
-do not break drop-in compatibility. Extension tools add everything else.
+the official server accepts and preserve its outputs and messages. Official
+read inputs are `entityTypes` and `observationLimit` on `read_graph`, `limit`
+and `observationLimit` on `search_nodes`, and `observationLimit` on
+`open_nodes`. Additive optional inputs (`limit`/`offset` on `read_graph` and
+`offset`/`entityType` on `search_nodes`) do not break drop-in compatibility.
+Extension tools add everything else.
 
 ## Operations and the CRDT fold
 
@@ -86,8 +87,12 @@ both endpoints are present.
 `add_observations` collapses duplicates within one request and skips content
 already present; deleting an observation is content-level and removes every
 occurrence; skipped entities/relations are reported with notices. The nine tool
-names, official inputs, outputs and messages stay drop-in exact; the additive
-optional read inputs above do not change that contract.
+names, outputs and messages stay drop-in exact. `read_graph` keeps the official
+`entityTypes`/`observationLimit` inputs and adds only optional `limit`/`offset`;
+`search_nodes` keeps the official `limit`/`observationLimit` inputs and adds
+only optional `offset`/`entityType`; `open_nodes` keeps its official
+`observationLimit`. Those additive inputs do not change the compatibility
+contract.
 
 **Editing** uses only those six graph operations plus metadata operations:
 rename/retype tombstones the old entity and observations, creates the new entity
@@ -120,9 +125,7 @@ display and filtering.
 
 ## Metadata side maps
 
-Metadata operation types are additive, not graph elements; v1 peers ignore
-unknown metadata operations and strip additive envelope fields, while v2 peers
-replicate them:
+Metadata operation types are additive and are not graph elements:
 
 - **Element-scoped**: `observation.annotate` (`source`, `expiresAt`),
   `observation.confirm`, `observation.metadata.clear` (per-field
@@ -172,8 +175,9 @@ rewrites; on `s3`, conditional writes guarded by a version token retry under
 contention; an object store rewrites the whole shard object per append.
 
 Reads are incremental: each shard is decoded once and cached by a cheap
-fingerprint (file mtime/ctime/inode/size, in-memory counter or S3 ETag) and the
-fold is memoized, so an unchanged read costs one stat per shard. A local append
+fingerprint (file mtime/ctime/inode/size, an in-memory counter, or the S3
+version token/ETag plus byte length) and the fold is memoized, so an unchanged
+read costs one stat per shard. A local append
 updates the authored-shard cache in place and carries its operation delta to the
 fold, so a write does not re-read the shard; any mismatch or external change
 falls back to the full decode. Malformed lines
@@ -249,26 +253,30 @@ a daemon owns the directory (`.nooniend-peers.json` present), it is the only
 writer that maintains the shard; server maintenance and `noonien compact` keep
 the whole view because shadowed operations are the evidence the gate reads.
 
-**Verified deletion (`forget`)** is distinct from tombstone collection: it
+**Verified deletion (`forget`)** is distinct from tombstone collection. It
 writes a contentless `purge.marker` with salted digests, scrubs matching
-operations, removes unreferenced blobs where local collection is allowed
-(`memory`, `s3`, or a daemon-less `file` store with `gc: true` and no other
-node's shard; a daemon-owned directory is collected by the daemon after
-`blobs.graceMs`, and a daemon-less `file` store with `gc: false` keeps them
-until collection is allowed), leaves `purge.redacted` proofs and records
-`purge.ack` acknowledgements — the local node writes its own ack, and each peer
-writes its own ack when it applies the pending marker — and hides covered
-operations immediately in every view (folds, history, changes, search,
-conflicts, exports, doctor) even before replicas are compacted. `noonien forget
---status` reports marker acknowledgement (`markerAckStatus`, `pendingNodes`) and
-deferred blob collection (`pendingBlobs`, `blobCollectionDeferred`,
-`pendingBlobAgeMs`, `blobGraceMs`) separately; the combined `status` remains
-`pending` while either is incomplete. Applying
-a pending purge marker or enforced retention erases any attachment blobs the
-node still holds for the purged operations immediately when no remaining
-operation references them, regardless of that collection gate and grace window.
-Copies exported outside the store cannot be certified; the export markers under
-`state/<node>/export.json` list retained snapshots, `memory://health` reports
+operations, leaves `purge.redacted` proofs, and records `purge.ack`
+acknowledgements: the local node writes its own ack, and each peer writes its
+own when it applies the pending marker. Covered operations are hidden
+immediately in every view (folds, history, changes, search, conflicts, exports,
+doctor), even before replicas are compacted.
+
+Unreferenced blobs are removed where local collection is allowed: `memory`,
+`s3`, or a daemon-less `file` store with `gc: true` and no other node's shard.
+A daemon-owned directory is collected by the daemon after `blobs.graceMs`; a
+daemon-less `file` store with `gc: false` keeps them until collection is
+allowed. Applying a pending purge marker or enforced retention erases any
+attachment blobs the node still holds for the purged operations immediately
+when no remaining operation references them, regardless of that collection gate
+and grace window.
+
+`noonien forget --status` reports marker acknowledgement (`markerAckStatus`,
+`pendingNodes`) and deferred blob collection (`pendingBlobs`,
+`blobCollectionDeferred`, `pendingBlobAgeMs`, `blobGraceMs`) separately; the
+combined `status` remains `pending` while either is incomplete.
+
+Copies exported outside the store cannot be certified. The export markers under
+`state/<node>/export.json` list retained snapshots; `memory://health` reports
 the last verification and warns when purge markers coexist with retained
 snapshots (see [CLI reference](cli.md) and
 [Operations](operations.md#retention-and-verified-deletion)).
@@ -303,11 +311,11 @@ snapshots (see [CLI reference](cli.md) and
 
 ## Quotas
 
-- **Quotas**: `config/quotas.json` bounds entities, relations, observations,
-  bytes, authored operations per window (`windowMs`) and optional soft warnings.
-  Local authored writes over a limit are refused; peer operations are never
-  refused and cleanup is allowed. `memory://quota` and `noonien quota` show
-  usage (see [Operations](operations.md#quotas)).
+`config/quotas.json` bounds entities, relations, observations, bytes, authored
+operations per window (`windowMs`) and optional soft warnings. Local authored
+writes over a limit are refused; peer operations are never refused and cleanup
+is allowed. `memory://quota` and `noonien quota` show usage (see
+[Operations](operations.md#quotas)).
 
 ## Scopes and encryption
 
@@ -326,7 +334,7 @@ shards, objects, checkpoints, state, config, blobs, quarantine and daemon peer
 knowledge. v2 authenticated context binds ciphertext to the key id, its location
 and its scope, so a wrong key or ciphertext moved to another key, location or
 scope fails loudly; plaintext is refused while legacy v1 sealed records (which
-use the old key-id-only AAD) still decrypt. A sealed shared area requires every
+use the old key-id-only associated data, AAD) still decrypt. A sealed shared area requires every
 writer to be v2; a node-local sealed store behind `nooniend` stays compatible
 with v1 peers because the daemon decrypts ordinary operations for transfer over
 TLS/mTLS. `noonien reseal` seals a plaintext store or re-encrypts under a new key under an

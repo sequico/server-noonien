@@ -1,14 +1,14 @@
 # Getting started
 
-Connect an MCP client to one shared, conflict-free knowledge graph in minutes,
-then share it across machines when you need to.
+This guide connects an MCP client to one shared, conflict-free knowledge graph,
+then covers sharing it across machines.
 
-New to `server-noonien` v2? Read [What's new in v2](whatsnew_v2.md) for the highlights, then
+New to `server-noonien` v2? Read [What's new in v2](whatsnew_v2.md) for the overview, then
 [Migration](migration.md) if you are upgrading from 1.x.
 
 ## At a glance
 
-1. **Install** `server-noonien` (Node.js >= 24; development/CI baseline Node 26).
+1. **Install** `server-noonien` (Node.js >= 24).
 2. **Connect a client**: `noonien setup` detects Claude Desktop, Claude Code,
    Cursor, VS Code, Zed, Windsurf or OpenCode; or use the snippets in
    [Client setup](clients.md).
@@ -29,11 +29,7 @@ Every binary documents itself: `server-noonien --help`, `noonien help <command>`
 
 ## Prerequisites and installation
 
-- **Node.js**: `engines.node >= 24`; `server-noonien` develops and runs CI on
-  Node 26 (`.nvmrc`). The repository sets `engine-strict=true` in `.npmrc`, so
-  `npm install` inside a checkout refuses Node older than 24; a global install
-  outside this repository enforces it only when the user's npm has
-  `engine-strict` enabled, but Node 24+ is always required.
+- **Node.js**: Node.js 24 or later is required (`engines.node >= 24`).
 - **Tools and shell**: the verification steps use `curl`; `jq` is optional for
   formatting JSON. The shell examples and the systemd unit target Linux/POSIX
   shells; on macOS or Windows use the per-platform client configuration paths in
@@ -66,10 +62,10 @@ noonien setup --print            # print the JSON snippet only
 
 Supported ids: `claude-desktop`, `claude-code`, `cursor`, `vscode`, `zed`,
 `windsurf`, `opencode`. An existing entry is kept unless `--force`; a malformed
-client JSON is refused instead of overwritten. The single copy of every client
-snippet, with per-platform configuration paths, is in [Client setup](clients.md);
-use `noonien setup --print` to print the shipped snippet for a detected client
-(or the generic one when none is detected).
+client JSON is refused instead of overwritten. Client snippets, with per-platform
+configuration paths, are in [Client setup](clients.md); use `noonien setup --print`
+to print the snippet for a detected client (or the generic one when none is
+detected).
 
 Every client spawns `server-noonien` over stdio. `dir` defaults to `~/.noonien`;
 a leading `~` is expanded even inside the JSON settings file. Give each machine
@@ -80,14 +76,14 @@ JSON file (`version: 2`, `$NOONIEN_CONFIG_FILE`, otherwise
 Precedence is CLI operation flags > JSON settings > defaults.
 
 The `NOONIEN_DIR=~/.noonien` environment block that `noonien setup` writes into
-a stdio snippet is a first-start migration input only: on the first v2 start,
+a stdio snippet is a first-start migration input only. On the first v2 start,
 recognised v1 setting environment variables (`NOONIEN_*`, `NOONIEND_*`,
-`MEMORY_FILE_PATH`) and an unversioned v1 config file are migrated
-automatically into `config.json` with mode `0600` (an existing v1 config file is
-backed up as `.v1.bak`; an environment-only migration has no config backup).
-Once `config.json` exists those variables are ignored and reported by
-`status`/`doctor`; adding or changing v1 environment variables afterwards has
-no effect — edit `config.json` instead.
+`MEMORY_FILE_PATH`) and an unversioned v1 config file migrate automatically
+into `config.json` with mode `0600`; an existing v1 config file is backed up as
+`<path>.v1.bak` (for example `config.json.v1.bak`), while an environment-only
+migration has no config backup. After that, those variables are ignored and
+reported by `status`/`doctor`; edit `config.json` instead. See
+[Configuration](configuration.md#environment-variables-and-v1-migration).
 
 ### Verify the connection
 
@@ -102,8 +98,9 @@ client so it respawns the server, then confirm:
    remain callable but are not listed.
 2. Reading the resource `memory://guide` returns the markdown field guide.
 3. Calling `read_graph` with `{}` returns `{"entities":[],"relations":[]}` on a
-   new memory, or the seeded graph after an import or migration. The tool result
-   carries this value as JSON text in `content` and as `structuredContent`.
+   new memory, or the seeded graph after an import or migration. The result
+   carries this object in `content` and `structuredContent`; envelope differences
+   across tools are described in [MCP tools and resources](mcp-tools.md#at-a-glance).
 
 ### Streamable HTTP
 
@@ -127,9 +124,11 @@ Connect any MCP client and call the drop-in tools. Each JSON block below is a
 client sends in an MCP `tools/call` request, not a full JSON-RPC envelope (over
 HTTP, wrap it in
 `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"...","arguments":{...}}}`).
-The server returns JSON text in `content` and the same value as
-`structuredContent`; grouped extension tools require an `action` field and echo
-it back.
+The server returns JSON text in `content` and structured data in
+`structuredContent`; the two envelopes differ for some tools (for example
+`create_entities`, `create_relations`, delete tools and grouped calls). Grouped
+extension tools require an `action` field and echo it back. See the result
+envelope rules in [MCP tools and resources](mcp-tools.md#at-a-glance).
 
 ```json
 {
@@ -278,15 +277,15 @@ per deployment.
 A v1 environment-only deployment can supply those settings once on its first
 v2 start instead — for example
 `NOONIEN_DIR=~/.noonien NOONIEN_NODE_ID=node1 NOONIEND_TAILSCALE=true nooniend`.
-That environment form is a first-start migration input only: it is written into
-`config.json` (mode `0600`) on that start, and adding or changing `NOONIEN_*` /
-`NOONIEND_*` variables after `config.json` exists is ignored (reported as a
-migration hint by `status`/`doctor`). See
+That form is a first-start migration input only; after `config.json` exists,
+changes to `NOONIEN_*`/`NOONIEND_*` variables are ignored. See
 [Configuration](configuration.md) and
 [v1 environment migration](configuration-env.md).
 
-Under systemd, create a user unit whose `ExecStart` is the absolute path printed
-by `command -v nooniend`; discovery, storage and TLS settings come from
+#### Systemd user unit
+
+Create a user unit whose `ExecStart` is the absolute path printed by
+`command -v nooniend`; discovery, storage and TLS settings come from
 `config.json`. Set `Environment=NOONIEN_CONFIG_FILE=/path/to/config.json` under
 `[Service]` only to point the daemon at a different settings file.
 
@@ -444,8 +443,8 @@ NOONIEN_NODE_ID=node1 server-noonien`, or `NOONIEN_BACKEND=s3
 NOONIEN_S3_BUCKET=my-bucket NOONIEN_S3_PREFIX=noonien/ NOONIEN_NODE_ID=node1
 server-noonien`); after `config.json` exists they are ignored, so edit the JSON
 file instead. These shared-area backends are for the MCP server only:
-`nooniend` requires `backend: "file"` and refuses to start with `"s3"` or
-`"memory"`.
+`nooniend` requires `backend: "file"` and refuses `"s3"` or `"memory"`. See
+[Configuration](configuration.md) and [v1 environment migration](configuration-env.md).
 
 The `s3` backend uses conditional writes (the bucket must honour `If-Match` /
 `If-None-Match`); `file` works with any syncer. A shared area has no safe
@@ -479,11 +478,13 @@ See [Scopes and deployment](scopes.md).
   (`npm install -g server-noonien@latest`), stop the MCP server and `nooniend`,
   and keep the v1 deployment's setting environment variables (at least
   `NOONIEN_DIR` and `NOONIEN_NODE_ID`) exported for the first v2 invocation; run
-  `noonien upgrade --check` and `noonien upgrade` (which takes the exclusive
-  store lock), then start the MCP server and `nooniend` again; no shard move is
-  needed. Surviving deprecated flat extension names still work, but new clients
-  should call the listed extension tools; see [Migration](migration.md) for the
-  ordered procedure.
+  `noonien upgrade --check` and `noonien upgrade`, then start the MCP server and
+  `nooniend` again; no shard move is needed. On the `file` backend `noonien
+  upgrade` takes the exclusive store lock and refuses while a server or daemon
+  holds it; on the `s3` and `memory` backends there is no lock, so stop all
+  writers manually before running it. Surviving deprecated flat extension names
+  still work, but new clients should call the listed extension tools; see
+  [Migration](migration.md) for the ordered procedure.
 
 ## Everyday checks
 

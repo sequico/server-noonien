@@ -1,21 +1,27 @@
 # Recipes
 
-Copy-paste examples for the tasks users and agents perform most often. Each
-recipe starts with the goal and the commands or tool calls; the reference for
+Task-oriented examples for the work users and agents do most often. Each recipe
+starts with its goal and the commands or tool calls it needs; the reference for
 every option is in [MCP tools and resources](mcp-tools.md) and
 [CLI reference](cli.md).
 
+JSON examples use the MCP request shape `{ "name": "<tool>", "arguments": { ... } }`.
+Shorter calls in the text use `tool { field: value }`, where the object is the
+call's `arguments` object; for example,
+`find_memory { action: "find_nodes", query: "redis port" }`.
+
 Runtime setup is the versioned JSON settings file (`$NOONIEN_CONFIG_FILE`,
 otherwise `$XDG_CONFIG_HOME/noonien/config.json`, falling back to
-`~/.config/noonien/config.json`; see [Configuration](configuration.md)).
-Environment-variable examples below use v1 setting names as **first-start
-migration inputs only**: on the first v2 start they are migrated into
-`config.json` — including `dir`, `nodeId`, `scope`, `backend`, `s3.*`,
-`keyFile`, `gc`, `retention`, `limits.*`, `blobs.*`, `auth.*`, `http.*`,
-`daemon.*` and the other v1 settings — and ignored once the v2 file exists. On
-an existing v2 install edit the matching JSON fields; the only runtime CLI
-overrides are `server-noonien --profile`, `--tools`, `--config` and
-`--transport`.
+`~/.config/noonien/config.json`); see [Configuration](configuration.md).
+Environment-variable examples below use v1 setting names as first-start
+migration inputs only: the first v2 start migrates them into `config.json` and
+later starts ignore them. On an existing v2 install edit the JSON fields
+directly; the only runtime CLI overrides are `server-noonien --profile`,
+`--tools`, `--config` and `--transport`. See
+[Configuration](configuration.md#environment-variables-and-v1-migration) for
+migration behavior and
+[Legacy environment reference](configuration-env.md) for the full v1 variable
+list.
 
 ## At a glance
 
@@ -72,7 +78,7 @@ everything in `~/.noonien` and the node id is the hostname.
 
 ## Agent workflow: remember, find, update, cite
 
-**Goal**: an agent maintains facts without reading external docs.
+**Goal**: maintain, search, update and cite facts using only the MCP surface.
 
 1. Read the in-band guide once: `memory://guide`.
 2. Search with ranked retrieval:
@@ -85,14 +91,8 @@ everything in `~/.noonien` and the node id is the hostname.
 6. Cite provenance: `find_memory { action: "read_history", entityNames: ["Redis"] }`
    shows node, time, actor and session; `memory://knowledge-graph?meta=1`
    shows metadata and versions.
-7. Watch for changes: subscribe to `memory://changes?entity=Redis`. Before the
-   first notification, call `find_memory { action: "read_changes" }` (no
-   arguments reads the inclusive last five minutes) or an initial explicit
-   lookback and save the returned `until`. On each notification call
-   `read_changes` with that saved `until` as `since` and a fresh explicit
-   `until` (or read
-   `memory://changes?since=<savedUntil>&until=<now>&entity=Redis`); the result
-   returns normalized cursors for the next call.
+7. Watch for changes with a resumable cursor and subscriptions; see
+   [Watch changes](#watch-changes).
 
 ## Sharing across machines: peer to peer on a tailnet
 
@@ -113,11 +113,12 @@ On each host write `config.json` with the same store `dir` and a unique
 
 `nooniend` replicates a shard directory, so `backend` must be `file`; it refuses
 `s3` and `memory`. `daemon.tailscale: true` derives candidate addresses from
-`tailscale status`; a bare candidate joins only after answering `/info` with its
-own node id (a `node@host:port` static seed in `daemon.peers` names its id
-explicitly and enters membership directly). With no Tailscale, give one seed
-(`"peers": ["node1.tailnet.example:49778"]`) on one node; membership
-propagates. Use the same port on every node (`49778` by default).
+`tailscale status`; a bare candidate joins only after the daemon queries its
+`/info` and reads the node id from the answer (a `node@host:port` static seed in
+`daemon.peers` names its id explicitly and enters membership directly). With no
+Tailscale, give one seed (`"peers": ["node1.tailnet.example:49778"]`) on one
+node; membership propagates. Use the same port on every node (`49778` by
+default).
 
 Under systemd, complete the fresh-install migration before enabling the unit:
 the unit reads only the default config file and carries no v1 migration
@@ -178,6 +179,8 @@ shown under [Monitoring](#monitoring).
 
 ### Enabling mTLS on the mesh
 
+**Goal**: secure the daemon peer mesh with client certificates and scope grants.
+
 Each node has a certificate whose **common name is its node id**; the
 certificate also needs a SAN for the address peers dial and any scope grants. URI
 scope grants are an exact allowlist: with no URI grant the certificate serves
@@ -220,10 +223,13 @@ file before the daemon starts), and restart it:
 ```
 
 The v1 `NOONIEND_TLS_*` names are first-start migration inputs only and are
-ignored once `config.json` exists. The daemon serves HTTPS and verifies peer certificates against the CA; the
-client always verifies the peer certificate too. `daemon.tls.minVersion` and
-`daemon.tls.ciphers` tighten TLS policy. `daemon.revoked` and
-`daemon.departed` require mTLS identities to take effect.
+ignored once `config.json` exists. With `requireClient: true`, the daemon serves
+HTTPS and verifies peer certificates against the CA; the client always verifies
+the peer certificate too. `daemon.tls.minVersion` and `daemon.tls.ciphers`
+tighten TLS policy. `daemon.revoked` and `daemon.departed` require mTLS
+identities to take effect. See
+[Scopes and deployment](scopes.md#tls-certificates-mtls-and-scopes) for the full
+TLS and scope-grant rules.
 
 ## Shared folder with the `file` backend
 
@@ -242,7 +248,7 @@ id:
 ```
 
 Use Syncthing, Dropbox, a git working tree or a shared mount. Shards are
-append-only `<node>.jsonl` files. `FileBackend` recognizes only safe
+append-only `<node>.jsonl` files. The file backend recognizes only safe
 `<node>.jsonl` names; syncer conflict copies with spaces or parentheses (for
 example `node1 (conflicted copy).jsonl`) are ignored, while a safe-named copy is
 treated as a separate shard and folded. Give every device and daemon a unique
@@ -283,13 +289,14 @@ shards compacted and page reads.
 
 Automatic adoption: set `memoryFilePath` in `config.json` to
 `/path/to/memory.jsonl` (or set the legacy `MEMORY_FILE_PATH` before the first
-start, as a migration input) and start the MCP server in an empty scope. The
+start, as a migration input) and start the MCP server in a fresh scope. The
 server imports the file into `<node>-import` once, records its hash in
 `state/<node>/import.json`, never modifies the source and does not re-import an
-unchanged file. Auto-import is refused by ANY non-import, user-authored shard
-— including this node's own base `<node>.jsonl` shard and any other node's
-shard; only this node's one-off `-import`, `-restore` and `-daemon` shards may
-already exist. When refused, run `noonien import` manually.
+unchanged file. Auto-import proceeds only when the scope holds no authored shard
+other than this node's one-off `<node>-import`, `<node>-restore` and
+`<node>-daemon` shards. Any other authored shard blocks it, including this
+node's base `<node>.jsonl` and any peer shard; when blocked, run
+`noonien import` manually.
 
 Manual:
 
@@ -312,7 +319,7 @@ explicitly with `decide_memory`.
 
 **Goal**: combine two names that refer to the same thing.
 
-1. `open_nodes { names: ["nooniend", "noonien daemon"] }` — inspect both.
+1. `open_nodes { names: ["nooniend", "noonien daemon"] }` to inspect both.
 2. Preview:
    `edit_memory { action: "merge_entities", merges: [{ from: "noonien daemon", into: "nooniend" }], dryRun: true }`.
 3. Apply without `dryRun`. Observations union, relations repoint, metadata copies,
@@ -324,8 +331,8 @@ explicitly with `decide_memory`.
 **Goal**: decide what stands when two authors wrote the same element.
 
 1. `find_memory { action: "read_conflicts" }` (the deprecated flat
-   `read_conflicts` alias is also callable) — lists element, authors, values
-   and timestamps.
+   `read_conflicts` alias is also callable) lists element, authors, values and
+   timestamps.
 2. Decide:
    `decide_memory { elements: [{ entityName: "Ada", content: "role: lead", keep: true }] }`.
    The `conflict.settle` marker hides the conflict while it is newer than the
@@ -334,6 +341,8 @@ explicitly with `decide_memory`.
    `decide_memory` (the legacy `resolve_conflict` alias remains callable).
 
 ## Reviewing stale facts
+
+**Goal**: find expired, unconfirmed and contested facts and clean them up.
 
 ```sh
 noonien review --days 30            # expired/unconfirmed/contested
@@ -384,7 +393,9 @@ noonien export --out /var/backups/noonien --keep 14 --verify
 
 - Snapshots are plaintext JSON even from a store sealed with `keyFile`, and may
   contain facts erased later. Keep backup files mode `0600` in encrypted
-  storage, and destroy or rotate snapshots after verified deletion.
+  storage, and destroy or rotate snapshots after verified deletion; see
+  [Operations](operations.md#backup-export-restore-and-verify) for the full
+  export and verification contract.
 - Referenced blob hashes are always in `blobHashes`; `--with-blobs` adds the
   base64 payloads and verifies their SHA-256. This duplicates each blob's bytes
   inside the snapshot (base64 expands them by about a third). Without it, one
@@ -432,9 +443,9 @@ old snapshots and backups, and prune provider version history where possible.
 Exported snapshots outside the store cannot be certified:
 `state/<node>/export.json` markers list retained snapshots, `memory://health`
 reports last verification and warns when purge markers coexist with them.
-Snapshots are plaintext JSON even from a sealed store and can contain facts
-erased after they were taken or blob bytes; protect them accordingly and
-re-verify after deletion.
+Snapshots are plaintext and can retain facts or blob bytes erased later; protect
+and re-verify them as described in
+[Backup, verify and restore](#backup-verify-and-restore).
 
 Automatic expiry: set `retention: "enforce"` so maintenance purges facts past
 their `expiresAt`; without it expired
@@ -442,10 +453,13 @@ facts are flagged only.
 
 ## Scopes for projects and teams
 
+**Goal**: isolate a project or team in its own scope with mTLS-granted access.
+
 ```sh
-# Fresh install on every node that needs the "team" scope (mTLS required; node1
-# is this node — use each node's own unique id), with no services running. This
-# first v2 invocation migrates the v1 settings into config.json once:
+# Fresh install on every node that needs the "team" scope (mTLS required;
+# node1 is this node, so use each node's own unique id). Run with no services
+# active: the first v2 invocation migrates the v1 environment into config.json
+# once and validates the layout without creating scope containers.
 export NOONIEN_SCOPE=team NOONIEN_DIR=/srv/noonien NOONIEN_NODE_ID=node1
 export NOONIEND_SCOPES=default,team
 export NOONIEND_TAILSCALE=true   # or NOONIEND_PEERS=... for a static seed
@@ -455,8 +469,8 @@ export NOONIEND_TLS_CA=/etc/noonien/ca.crt
 noonien upgrade --check
 
 # Create scopes/team/. On the file backend upgrade takes the exclusive store
-# lock (stop writers first); on s3 there is no store lock, so stop every
-# writer manually before running upgrade.
+# lock; on s3 there is no store lock. Run it with no server, daemon or CLI
+# writer active.
 noonien upgrade
 ```
 
@@ -469,10 +483,15 @@ subjectAltName=DNS:node1,IP:100.64.0.10,URI:urn:noonien:scope:default,URI:urn:no
 Add each node's own dial address to the SAN; URI grants are the exact set of
 scopes the certificate may access, so `default` stays listed alongside `team`.
 
+With `config.json` as the single runtime source (the v1 environment above is
+ignored once it exists), start the server and the daemon in separate terminals
+or services:
+
 ```sh
-# config.json is the single runtime source; the v1 exports above are ignored
-# once it exists. Start both services.
 server-noonien
+```
+
+```sh
 nooniend
 ```
 
@@ -481,6 +500,9 @@ and collection gate; the default scope stays at the root. See [Scopes and
 deployment](scopes.md).
 
 ## HTTP server with bearer auth, TLS and a read-only token
+
+**Goal**: serve MCP over HTTPS with a full-access admin token and a read-only
+client token.
 
 ```json
 {
@@ -533,20 +555,21 @@ token scopes and profiles.
 
 ## Watch changes
 
+**Goal**: follow new and changed entities with a resumable cursor and
+subscriptions.
+
 First obtain a cursor: call `find_memory { action: "read_changes" }` with no
 arguments (or an initial lookback) and save the returned `until`. Subscribe to
 `memory://changes?entity=Redis` (legacy `resources/subscribe` or a modern
 `subscriptions/listen` stream); on each notification call `read_changes` with
 that saved `until` as `since` and a fresh explicit `until`, then save the new
 `until` (or read `memory://changes?since=<savedUntil>&until=<now>&entity=Redis`).
-
-Window semantics: without `until`, the window is inclusive and starts five
-minutes before `since` (or before now when `since` is omitted) to absorb clock
-skew. With `until`, the window is the HLC-physical half-open `(since, until]`
-with no overlap; `until` alone defaults `since` to five minutes before `until`,
-and the response returns exact normalized cursors.
+Window and cursor semantics are defined under
+[`read_changes`](mcp-tools.md#read_changes).
 
 ## Quotas
+
+**Goal**: cap scope size, bytes and write rate.
 
 The quotas file lives at `config/quotas.json` under the active scope directory
 (`<dir>/config/quotas.json` for `default`, `<dir>/scopes/<name>/config/quotas.json`
@@ -572,6 +595,8 @@ always accepted and cleanup is allowed. Check with `noonien quota --json` or
 `memory://quota`.
 
 ## Attachments
+
+**Goal**: attach, read and remove binary blobs on observations.
 
 ```json
 {
@@ -599,6 +624,8 @@ directory with no other node's shard.
 
 ## Audit and revert
 
+**Goal**: inspect who changed what and undo an entity change or a session.
+
 ```sh
 noonien audit --session <id> --json
 noonien revert --entity Ada --to 2026-01-01T00:00:00.000Z
@@ -616,6 +643,8 @@ precondition; dry-run exits 1 when changes are pending.
 
 ## Monitoring
 
+**Goal**: read replication and server metrics, health and status.
+
 Plain HTTP daemon listener (mTLS off):
 
 ```sh
@@ -623,8 +652,8 @@ curl -s http://127.0.0.1:49778/metrics | grep '^noonien_gossip_'
 curl -s 'http://127.0.0.1:49778/sync?scope=default' | jq
 ```
 
-With mTLS, use HTTPS and the daemon certificate flags (`--cacert`, `--cert`,
-`--key`):
+With mTLS (`daemon.tls.requireClient: true`), use HTTPS and the daemon
+certificate flags (`--cacert`, `--cert`, `--key`):
 
 ```sh
 curl -s --cacert /etc/noonien/ca.crt \

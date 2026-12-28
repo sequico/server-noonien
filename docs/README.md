@@ -2,11 +2,10 @@
 
 <p align="center"><img src="cover.png" width="720" alt="server-noonien v2 — shared, serverless, conflict-free memory for AI agents"></p>
 
-This directory is the reference set for `server-noonien` 2.x. The guides and
-reference pages open with a short **At a glance** summary for scanning and
-continue with detailed sections and concrete examples for implementation work.
-The in-binary help and the MCP server's own field guide carry the same contract
-for agents that never open a file.
+This directory is the reference set for `server-noonien` 2.x. Pages that need a
+quick overview open with a short **At a glance** summary, then continue with
+detailed sections and concrete examples. The in-binary help and the MCP server's
+own field guide carry the same contract for agents that never open a file.
 
 ## Start here
 
@@ -28,23 +27,23 @@ for agents that never open a file.
 
 ## Reading paths
 
-| If you want to...                           | Read in this order                                                                                                           |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Give an agent shared memory in five minutes | [README quick start](../README.md#quick-start) -> [Getting started](getting-started.md) -> [Clients](clients.md)             |
-| Learn the whole tool surface                | [MCP tools and resources](mcp-tools.md) -> [Concepts](concepts.md) -> [Recipes](recipes.md)                                  |
-| Run the CLI in scripts or maintenance jobs  | [CLI reference](cli.md) -> [Operations](operations.md) -> [Export format](export-format.md)                                  |
-| Replicate across machines or scopes         | [Getting started](getting-started.md) -> [Configuration](configuration.md) -> [Scopes](scopes.md) -> [Protocol](protocol.md) |
-| Expose the server over HTTP with auth       | [Authentication](authentication.md) -> [Configuration](configuration.md) -> [Operations](operations.md)                      |
-| Upgrade from 1.x or the official server     | [Migration](migration.md) -> [What's new in v2](whatsnew_v2.md) -> [Recipes](recipes.md)                                     |
-| Understand the CRDT and collection gate     | [Concepts](concepts.md) -> [Plan](plan.md) -> [Technical report](paper.md)                                                   |
-| Evaluate performance and compare tools      | [Benchmark report](benchmark_v2.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                      |
+| If you want to...                          | Read in this order                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Give an agent shared memory                | [README quick start](../README.md#quick-start) -> [Getting started](getting-started.md) -> [Clients](clients.md)             |
+| Learn the whole tool surface               | [MCP tools and resources](mcp-tools.md) -> [Concepts](concepts.md) -> [Recipes](recipes.md)                                  |
+| Run the CLI in scripts or maintenance jobs | [CLI reference](cli.md) -> [Operations](operations.md) -> [Export format](export-format.md)                                  |
+| Replicate across machines or scopes        | [Getting started](getting-started.md) -> [Configuration](configuration.md) -> [Scopes](scopes.md) -> [Protocol](protocol.md) |
+| Expose the server over HTTP with auth      | [Authentication](authentication.md) -> [Configuration](configuration.md) -> [Operations](operations.md)                      |
+| Upgrade from 1.x or the official server    | [Migration](migration.md) -> [What's new in v2](whatsnew_v2.md) -> [Recipes](recipes.md)                                     |
+| Understand the CRDT and collection gate    | [Concepts](concepts.md) -> [Plan](plan.md) -> [Technical report](paper.md)                                                   |
+| Evaluate performance and compare tools     | [Benchmark report](benchmark_v2.md) -> [Concepts](concepts.md) -> [Comparison](../README.md#comparison)                      |
 
 ## Documentation set
 
 | Document                                              | What it covers                                                                                                                                                            |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [README](../README.md)                                | Project overview, quick start, high-level capabilities, sharing models, comparison, compatibility and security summary; canonical details are linked to this set          |
-| [What's new in v2](whatsnew_v2.md)                    | Highlights of the v2 line in priority order: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption        |
+| [What's new in v2](whatsnew_v2.md)                    | Highlights of the v2 line: scopes, attachments, history/provenance, retrieval, transactions, deletion, security, settings migration and adoption                          |
 | [Getting started](getting-started.md)                 | Install, connect a client, first tool calls, choosing a transport, upgrading and where to go next                                                                         |
 | [MCP tools and resources](mcp-tools.md)               | Every listed tool and grouped action (inputs, outputs, semantics, examples), resources, protocol features and HTTP surface                                                |
 | [CLI reference](cli.md)                               | `server-noonien`, `noonien` and `nooniend`: every command, option, output, exit status and example                                                                        |
@@ -55,7 +54,7 @@ for agents that never open a file.
 | [Authentication and tool profiles](authentication.md) | Transport auth modes, bearer tokens and token files, scopes, profiles and admin reload                                                                                    |
 | [Scopes and deployment](scopes.md)                    | Scope layout, store directories, certificate grants, upgrade and encryption at rest                                                                                       |
 | [Operations guide](operations.md)                     | Health, metrics, mesh view, backup/restore/verify, retention, verified deletion, quotas, maintenance, revert/audit, snapshots and limits                                  |
-| [Client setup](clients.md)                            | The single copy of client snippets and `noonien setup` usage                                                                                                              |
+| [Client setup](clients.md)                            | Client configuration snippets and `noonien setup` usage                                                                                                                   |
 | [Export format](export-format.md)                     | Versioned snapshot JSON, metadata side maps, blobs, fold digest, Markdown view and export markers                                                                         |
 | [Migration](migration.md)                             | Upgrading from 1.x to 2.x, flat-to-grouped extension mapping and mixed-version compatibility                                                                              |
 | [Wire protocol](protocol.md)                          | Normative `nooniend` HTTP/JSON protocol: routes, operation envelopes, scopes, snapshots, limits and security                                                              |
@@ -85,16 +84,8 @@ The package is designed to be usable without these files:
   `memory://alias/{name}`, `memory://quota` and `memory://blobs/{hash}`. See
   the [README resource table](../README.md#resources).
 
-## Accuracy gate
+## Documentation checks
 
-`npm run docs:check` checks that the README tools table matches the tools
-registered in `src/`, CLI commands are present in `noonien help` and the README,
-every registered `memory://` resource template prefix appears in the README,
-`docs/protocol.md` covers the wire routes and
-additive protocol capabilities, the configuration documents cover every
-setting environment variable read by the code (and the README `## Configuration`
-section only mentions documented variables), every client id from the setup
-table appears in `docs/clients.md`, and every relative Markdown link and anchor
-in the tracked Markdown resolves. `npm run test` verifies that the README tools
-table matches the server's registered tools and that the JSON snippets in
-`docs/clients.md` equal the shipped setup snippets. The same checks run in CI.
+`npm run docs:check` and the test suite verify that the documentation matches
+the code and that links and anchors resolve. See
+[contributing](../CONTRIBUTING.md) for the contributor workflow.

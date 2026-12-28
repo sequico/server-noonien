@@ -2,15 +2,19 @@
 
 # server-noonien
 
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-sequico-server-noonien-bec1b41c/badge.svg)](https://www.tensorblock.co/mcp/servers/github-sequico-server-noonien-bec1b41c)
-
-[![CI](https://github.com/sequico/server-noonien/actions/workflows/ci.yml/badge.svg)](https://github.com/sequico/server-noonien/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/sequico/server-noonien/actions/workflows/codeql.yml/badge.svg)](https://github.com/sequico/server-noonien/actions/workflows/codeql.yml)
-[![Glama](https://glama.ai/mcp/servers/sequico/server-noonien/badges/score.svg)](https://glama.ai/mcp/servers/sequico/server-noonien)
-[![mcprush](https://mcprush.com/badge/server-noonien-mcp/card.svg)](https://mcprush.com/sequico/server-noonien-mcp)
-[![npm version](https://img.shields.io/npm/v/server-noonien.svg)](https://www.npmjs.com/package/server-noonien)
-[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
-[![Node ≥ 24](https://img.shields.io/badge/node-%E2%89%A524-brightgreen.svg)](https://nodejs.org)
+<p align="center">
+  <a href="https://github.com/sequico/server-noonien/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/sequico/server-noonien/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI&labelColor=0B1220" alt="CI"></a>
+  <a href="https://github.com/sequico/server-noonien/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/sequico/server-noonien/codeql.yml?branch=main&style=flat-square&logo=github&logoColor=white&label=CodeQL&labelColor=0B1220" alt="CodeQL"></a>
+  <a href="https://www.npmjs.com/package/server-noonien"><img src="https://img.shields.io/npm/v/server-noonien?style=flat-square&logo=npm&logoColor=white&label=npm&labelColor=0B1220&color=CB3837" alt="npm"></a>
+  <a href="https://www.npmjs.com/package/server-noonien"><img src="https://img.shields.io/npm/dm/server-noonien?style=flat-square&logo=npm&logoColor=white&label=downloads&labelColor=0B1220&color=2DD4BF" alt="npm downloads"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524-339933?style=flat-square&logo=node.js&logoColor=white&labelColor=0B1220" alt="Node.js ≥ 24"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL--2.0-4F8CF7?style=flat-square&logo=mozilla&logoColor=white&labelColor=0B1220" alt="License MPL-2.0"></a>
+  <br>
+  <a href="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.sequico%2Fserver-noonien/versions/latest"><img src="https://img.shields.io/badge/MCP_Registry-server--noonien-4F8CF7?style=flat-square&logo=modelcontextprotocol&logoColor=white&labelColor=0B1220" alt="MCP Registry"></a>
+  <a href="https://glama.ai/mcp/servers/sequico/server-noonien"><img src="https://img.shields.io/badge/Glama-TDQS_A_4.4-6366F1?style=flat-square&labelColor=0B1220" alt="Glama TDQS A 4.4"></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-sequico-server-noonien-bec1b41c"><img src="https://img.shields.io/badge/TensorBlock-MCP_Index-2DD4BF?style=flat-square&labelColor=0B1220" alt="TensorBlock MCP Index"></a>
+  <a href="https://mcprush.com/to/server-noonien-mcp?ref=badge"><img src="https://img.shields.io/badge/mcprush-Security_A-4F8CF7?style=flat-square&labelColor=0B1220" alt="mcprush Security A"></a>
+</p>
 
 **Shared agent memory with safe transactions.**
 

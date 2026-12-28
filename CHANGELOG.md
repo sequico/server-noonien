@@ -8,7 +8,7 @@ version and date (`## X.Y.Z (YYYY-MM-DD)`), which the release preflight requires
 
 [rp]: https://github.com/googleapis/release-please
 
-## Unreleased
+## 2.1.1 (2026-12-28)
 
 - **Tool definitions**: clarified that `find_memory` and `edit_memory` are single grouped MCP tools whose actions are modes, not separate tools, and tightened their purpose and sibling-boundary descriptions plus action references in the official read/write descriptions and server instructions.
 

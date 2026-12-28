@@ -1,6 +1,6 @@
 {
   "name": "server-noonien",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Shared agent memory with safe transactions: a serverless, conflict-free drop-in for the MCP memory knowledge graph across your machines, with scopes, attachments, history and provenance, better retrieval, transactional writes, verified deletion, stronger security and one JSON settings file.",
   "mcpName": "io.github.sequico/server-noonien",
   "license": "MPL-2.0",
